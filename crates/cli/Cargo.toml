@@ -1,0 +1,14 @@
+[package]
+name = "icedog-cli"
+version.workspace = true
+edition.workspace = true
+description = "CLI for icedog"
+
+[[bin]]
+name = "icedog"
+path = "src/main.rs"
+
+[dependencies]
+icedog-core.workspace = true
+serde_json.workspace = true
+clap = { version = "4", features = ["derive"] }

@@ -1,0 +1,151 @@
+import { invoke } from "@tauri-apps/api/core";
+
+export type PackageKind = "skill" | "mcp";
+
+export interface PackageNode {
+  id: string;
+  name: string;
+  kind: PackageKind;
+  sourceLabel: string;
+  digest: string;
+  commit: string | null;
+  skillNames: string[];
+  configCount: number;
+  referenceCount: number;
+}
+
+export interface ConfigNode {
+  id: string;
+  name: string;
+  package: string;
+  packageKind: PackageKind;
+  enabled: boolean;
+  agentCount: number;
+}
+
+export interface AgentNode {
+  id: string;
+  label: string;
+  client: string;
+  clientLabel: string;
+  scope: "global" | "project";
+  target: string | null;
+  configs: string[];
+  status: string;
+  message: string | null;
+}
+
+export interface GraphEdge {
+  id: string;
+  source: string;
+  target: string;
+  kind: "select" | "apply";
+}
+
+export interface Diagnostic {
+  level: string;
+  message: string;
+}
+
+export interface GraphSnapshot {
+  packages: PackageNode[];
+  configs: ConfigNode[];
+  agents: AgentNode[];
+  edges: GraphEdge[];
+  diagnostics: Diagnostic[];
+}
+
+export interface ApplyReport {
+  changed: string[];
+  errors: string[];
+}
+
+export interface DoctorReport {
+  diagnostics: Diagnostic[];
+  changed: string[];
+  errors: string[];
+}
+
+export interface LayoutData {
+  nodes?: Record<string, { x: number; y: number }>;
+  viewport?: { x: number; y: number; zoom: number };
+}
+
+export function fetchGraph(): Promise<GraphSnapshot> {
+  return invoke<GraphSnapshot>("get_graph");
+}
+
+export function getStateDir(): Promise<string> {
+  return invoke<string>("get_state_dir");
+}
+
+export interface ImportOutcome {
+  snapshot: GraphSnapshot;
+  alreadyImportedInto: string | null;
+  updated: boolean;
+}
+
+export function importPackage(payload: {
+  source: string;
+  name?: string | null;
+  path?: string | null;
+}): Promise<ImportOutcome> {
+  return invoke<ImportOutcome>("import_package", payload);
+}
+
+export interface UpdateOutcome {
+  snapshot: GraphSnapshot;
+  updated: boolean;
+}
+
+export function checkPackageUpdate(packageName: string): Promise<UpdateOutcome> {
+  return invoke<UpdateOutcome>("check_package_update", { packageName });
+}
+
+export function createConfig(name: string, packageName: string): Promise<GraphSnapshot> {
+  return invoke<GraphSnapshot>("create_config", { name, package: packageName });
+}
+
+export function setConfigEnabled(name: string, enabled: boolean): Promise<GraphSnapshot> {
+  return invoke<GraphSnapshot>("set_config_enabled", { name, enabled });
+}
+
+export function deleteConfig(name: string): Promise<GraphSnapshot> {
+  return invoke<GraphSnapshot>("delete_config", { name });
+}
+
+export function deletePackage(packageName: string): Promise<GraphSnapshot> {
+  return invoke<GraphSnapshot>("delete_package", { package: packageName });
+}
+
+export function deleteAgent(agentId: string): Promise<GraphSnapshot> {
+  return invoke<GraphSnapshot>("delete_agent", { agentId });
+}
+
+export function bindAgentConfig(agentId: string, config: string): Promise<GraphSnapshot> {
+  return invoke<GraphSnapshot>("bind_agent_config", { agentId, config });
+}
+
+export function unbindAgentConfig(agentId: string, config: string): Promise<GraphSnapshot> {
+  return invoke<GraphSnapshot>("unbind_agent_config", { agentId, config });
+}
+
+export function addProjectAgent(client: string, project: string): Promise<GraphSnapshot> {
+  return invoke<GraphSnapshot>("add_project_agent", { client, project });
+}
+
+export function applyAll(): Promise<ApplyReport> {
+  return invoke<ApplyReport>("apply_all");
+}
+
+export function runDoctor(fix: boolean): Promise<DoctorReport> {
+  return invoke<DoctorReport>("doctor", { fix });
+}
+
+export function loadLayout(): Promise<LayoutData> {
+  return invoke<LayoutData>("load_layout");
+}
+
+export function saveLayout(value: LayoutData): Promise<void> {
+  return invoke("save_layout", { value });
+}

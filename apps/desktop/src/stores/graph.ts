@@ -1,0 +1,239 @@
+import { computed, ref } from "vue";
+import { acceptHMRUpdate, defineStore } from "pinia";
+import { toast } from "vue-sonner";
+import type { Edge, Node } from "@xyflow/vue";
+import {
+  fetchGraph,
+  getStateDir,
+  loadLayout,
+  saveLayout,
+  type GraphEdge,
+  type GraphSnapshot,
+  type LayoutData,
+} from "@/api";
+import { buildFlowGraph, type NewNodeAnchor } from "@/lib/layout";
+
+export const useGraphStore = defineStore("graph", () => {
+  const snapshot = ref<GraphSnapshot | null>(null);
+  const layout = ref<LayoutData>({});
+  const nodes = ref<Node[]>([]);
+  const edges = ref<Edge[]>([]);
+  const selectedId = ref<string | null>(null);
+  const selectedType = ref<"node" | "edge" | null>(null);
+  const loading = ref(false);
+  const stateDir = ref("");
+  const viewport = ref({ x: 0, y: 0, zoom: 1 });
+  let pendingAnchor: NewNodeAnchor | null = null;
+
+  function setPendingAnchor(anchor: NewNodeAnchor | null) {
+    pendingAnchor = anchor;
+  }
+
+  const selectedNode = computed(() => {
+    if (selectedType.value !== "node" || !selectedId.value || !snapshot.value) return null;
+    return nodes.value.find((n) => n.id === selectedId.value) ?? null;
+  });
+
+  const selectedEdge = computed<GraphEdge | null>(() => {
+    if (selectedType.value !== "edge" || !selectedId.value || !snapshot.value) return null;
+    return snapshot.value.edges.find((e) => e.id === selectedId.value) ?? null;
+  });
+
+  function rebuild() {
+    if (!snapshot.value || snapshot.value.packages.length === 0) {
+      nodes.value = [];
+      edges.value = [];
+      if (snapshot.value) {
+        const agentIds = new Set(snapshot.value.agents.map((a) => a.id));
+        const current = layout.value.nodes ?? {};
+        const pruned = Object.fromEntries(
+          Object.entries(current).filter(([id]) => agentIds.has(id)),
+        );
+        if (Object.keys(pruned).length !== Object.keys(current).length) {
+          layout.value = { ...layout.value, nodes: pruned };
+          void saveLayout(layout.value).catch(() => undefined);
+        }
+        clearSelection();
+      }
+      return;
+    }
+    const activeIds = new Set<string>();
+    for (const item of snapshot.value.packages) activeIds.add(item.id);
+    for (const item of snapshot.value.configs) activeIds.add(item.id);
+    for (const item of snapshot.value.agents) activeIds.add(item.id);
+    const savedNodes: Record<string, { x: number; y: number }> = {};
+    for (const [id, pos] of Object.entries(layout.value.nodes ?? {})) {
+      if (activeIds.has(id) && Number.isFinite(pos?.x) && Number.isFinite(pos?.y)) {
+        savedNodes[id] = pos;
+      }
+    }
+    const baseLayout = { ...layout.value, nodes: savedNodes };
+    const flow = buildFlowGraph(
+      snapshot.value,
+      baseLayout,
+      {
+        ...viewport.value,
+        width: window.innerWidth,
+        height: Math.max(1, window.innerHeight - 44),
+      },
+      pendingAnchor,
+    );
+    pendingAnchor = null;
+    const positions: Record<string, { x: number; y: number }> = { ...savedNodes };
+    for (const node of flow.nodes) {
+      positions[node.id] = {
+        x: Math.round(node.position.x),
+        y: Math.round(node.position.y),
+      };
+    }
+    layout.value = { ...layout.value, nodes: positions };
+    nodes.value = flow.nodes;
+    edges.value = flow.edges;
+    void saveLayout(layout.value).catch(() => undefined);
+    if (
+      selectedType.value === "node" &&
+      selectedId.value &&
+      !nodes.value.some((n) => n.id === selectedId.value)
+    ) {
+      clearSelection();
+    }
+    if (
+      selectedType.value === "edge" &&
+      selectedId.value &&
+      !edges.value.some((e) => e.id === selectedId.value)
+    ) {
+      clearSelection();
+    }
+  }
+
+  function setViewport(next: { x: number; y: number; zoom: number }) {
+    viewport.value = { x: next.x, y: next.y, zoom: next.zoom };
+  }
+
+  function applySnapshot(next: GraphSnapshot) {
+    const prev = snapshot.value;
+    snapshot.value = next;
+    if (pendingAnchor && prev && layout.value.nodes) {
+      const kind = pendingAnchor.kind;
+      const before = new Set(
+        kind === "package"
+          ? prev.packages.map((p) => p.id)
+          : kind === "config"
+            ? prev.configs.map((c) => c.id)
+            : prev.agents.map((a) => a.id),
+      );
+      const added = (
+        kind === "package" ? next.packages : kind === "config" ? next.configs : next.agents
+      )
+        .map((item) => item.id)
+        .filter((id) => !before.has(id));
+      if (added.length > 0) {
+        const nodes = { ...layout.value.nodes };
+        let changed = false;
+        for (const id of added) {
+          if (id in nodes) {
+            delete nodes[id];
+            changed = true;
+          }
+        }
+        if (changed) layout.value = { ...layout.value, nodes };
+      }
+    }
+    rebuild();
+  }
+
+  async function refresh() {
+    loading.value = true;
+    try {
+      const next = await fetchGraph();
+      applySnapshot(next);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      toast.error(`读取状态失败：${message}`);
+    } finally {
+      loading.value = false;
+    }
+  }
+
+  async function init() {
+    try {
+      layout.value = await loadLayout();
+    } catch {
+      layout.value = {};
+    }
+    try {
+      stateDir.value = await getStateDir();
+    } catch {
+      stateDir.value = "";
+    }
+    await refresh();
+  }
+
+  async function runAction(
+    action: () => Promise<GraphSnapshot>,
+    successMessage?: string,
+  ): Promise<boolean> {
+    try {
+      const next = await action();
+      applySnapshot(next);
+      if (successMessage) toast.success(successMessage);
+      return true;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      toast.error(message);
+      return false;
+    }
+  }
+
+  function selectNode(id: string) {
+    selectedType.value = "node";
+    selectedId.value = id;
+  }
+
+  function selectEdge(id: string) {
+    selectedType.value = "edge";
+    selectedId.value = id;
+  }
+
+  function clearSelection() {
+    selectedType.value = null;
+    selectedId.value = null;
+  }
+
+  function savePositions() {
+    const positions: Record<string, { x: number; y: number }> = {};
+    for (const node of nodes.value) {
+      positions[node.id] = { x: Math.round(node.position.x), y: Math.round(node.position.y) };
+    }
+    layout.value = { ...layout.value, nodes: positions };
+    saveLayout(layout.value).catch(() => undefined);
+  }
+
+  return {
+    snapshot,
+    layout,
+    nodes,
+    edges,
+    selectedId,
+    selectedType,
+    selectedNode,
+    selectedEdge,
+    loading,
+    stateDir,
+    viewport,
+    setViewport,
+    setPendingAnchor,
+    init,
+    refresh,
+    applySnapshot,
+    runAction,
+    selectNode,
+    selectEdge,
+    clearSelection,
+    savePositions,
+  };
+});
+
+if (import.meta.hot) {
+  import.meta.hot.accept(acceptHMRUpdate(useGraphStore, import.meta.hot));
+}
