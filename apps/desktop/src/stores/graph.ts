@@ -12,6 +12,7 @@ import {
   type LayoutData,
 } from "@/api";
 import { buildFlowGraph, type NewNodeAnchor } from "@/lib/layout";
+import { t } from "@/lib/i18n";
 
 export const useGraphStore = defineStore("graph", () => {
   const snapshot = ref<GraphSnapshot | null>(null);
@@ -149,7 +150,7 @@ export const useGraphStore = defineStore("graph", () => {
       applySnapshot(next);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      toast.error(`读取状态失败：${message}`);
+      toast.error(t("toast.loadFailed", { message }));
     } finally {
       loading.value = false;
     }

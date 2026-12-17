@@ -4,6 +4,7 @@ import { Handle, Position } from "@xyflow/vue";
 import { Bot } from "@lucide/vue";
 import { cn } from "@/lib/utils";
 import type { AgentNode } from "@/api";
+import { agentDisplayLabel, t } from "@/lib/i18n";
 import HintTooltip from "@/components/HintTooltip.vue";
 
 const props = defineProps<{
@@ -33,15 +34,15 @@ const statusColor = computed(() => {
 const statusLabel = computed(() => {
   switch (item.value.status) {
     case "ok":
-      return "已同步";
+      return t("status.ok");
     case "missing":
-      return "缺少写入";
+      return t("status.missing");
     case "drifted":
-      return "存在漂移";
+      return t("status.drifted");
     case "conflict":
-      return "存在冲突";
+      return t("status.conflict");
     default:
-      return "未绑定";
+      return t("status.unbound");
   }
 });
 </script>
@@ -64,16 +65,16 @@ const statusLabel = computed(() => {
       </div>
       <div class="min-w-0 flex-1">
         <div class="flex items-center justify-between gap-2">
-          <span class="truncate text-sm font-medium">{{ item.label }}</span>
+          <span class="truncate text-sm font-medium">{{ agentDisplayLabel(item) }}</span>
           <HintTooltip :content="statusLabel">
             <span class="size-2 shrink-0 rounded-full" :class="statusColor" />
           </HintTooltip>
         </div>
         <div class="mt-0.5 truncate text-[11px] text-muted-foreground">
-          {{ item.scope === "global" ? "全局" : item.target || "项目" }}
+          {{ item.scope === "global" ? t("scope.global") : item.target || t("scope.project") }}
         </div>
         <div class="mt-1 text-[10px] text-muted-foreground">
-          {{ item.configs.length }} 个配置 · {{ statusLabel }}
+          {{ t("node.configsCount", { count: item.configs.length }) }} · {{ statusLabel }}
         </div>
       </div>
     </div>

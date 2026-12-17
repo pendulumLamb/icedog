@@ -24,6 +24,7 @@ import {
   type PackageNode,
 } from "@/api";
 import { useGraphStore } from "@/stores/graph";
+import { agentDisplayLabel, t } from "@/lib/i18n";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -111,25 +112,25 @@ const agentBindableConfigs = computed(() => {
 
 const deleteButtonLabel = computed(() => {
   const data = nodeData.value;
-  if (!data) return "删除";
+  if (!data) return t("inspector.delete");
   switch (data.kind) {
     case "package":
-      return "删除包";
+      return t("inspector.deletePackage");
     case "config":
-      return "删除配置";
+      return t("inspector.deleteConfig");
     default:
-      return "删除 Agent";
+      return t("inspector.deleteAgent");
   }
 });
 
 function edgeEndpointLabel(id: string): string {
   if (!store.snapshot) return id;
   const pkg = store.snapshot.packages.find((p) => p.id === id);
-  if (pkg) return `包 ${pkg.name}`;
+  if (pkg) return t("inspector.edgePackage", { name: pkg.name });
   const cfg = store.snapshot.configs.find((c) => c.id === id);
-  if (cfg) return `配置 ${cfg.name}`;
+  if (cfg) return t("inspector.edgeConfig", { name: cfg.name });
   const agent = store.snapshot.agents.find((a) => a.id === id);
-  if (agent) return `Agent ${agent.label}`;
+  if (agent) return t("inspector.edgeAgent", { name: agentDisplayLabel(agent) });
   return id;
 }
 
@@ -148,30 +149,32 @@ function askDelete() {
   if (!data) return;
   if (data.kind === "package") {
     confirmDelete.value = {
-      title: `删除包 ${data.item.name}？`,
-      description: "将删除该包及其本地快照；如果仍有配置引用它，删除会被拒绝。",
-      label: "删除包",
+      title: t("inspector.packageDeleteTitle", { name: data.item.name }),
+      description: t("inspector.packageDeleteDescription"),
+      label: t("inspector.deletePackage"),
       run: () => deletePackage(data.item.name),
-      successMessage: `已删除包 ${data.item.name}`,
+      successMessage: t("inspector.deletedPackage", { name: data.item.name }),
     };
   } else if (data.kind === "config") {
     confirmDelete.value = {
-      title: `删除配置 ${data.item.name}？`,
-      description: "将删除这个原子配置；如果仍绑定在 Agent 上，删除前需要先解绑。",
-      label: "删除配置",
+      title: t("inspector.configDeleteTitle", { name: data.item.name }),
+      description: t("inspector.configDeleteDescription"),
+      label: t("inspector.deleteConfig"),
       run: () => deleteConfig(data.item.name),
-      successMessage: `已删除配置 ${data.item.name}`,
+      successMessage: t("inspector.deletedConfig", { name: data.item.name }),
     };
   } else {
+    const label = agentDisplayLabel(data.item);
     confirmDelete.value = {
-      title: `删除 Agent ${data.item.label}？`,
-      description:
+      title: t("inspector.agentDeleteTitle", { label }),
+      description: t(
         data.item.scope === "global"
-          ? "将清理该 Agent 中由 icedog 写入的托管内容并移除节点；全局 Agent 删除后不会自动再次出现。"
-          : "将清理该 Agent 中由 icedog 写入的托管内容并移除节点。",
-      label: "删除 Agent",
+          ? "inspector.agentDeleteDescriptionGlobal"
+          : "inspector.agentDeleteDescription",
+      ),
+      label: t("inspector.deleteAgent"),
       run: () => deleteAgent(data.item.id.replace("agent:", "")),
-      successMessage: `已删除 Agent ${data.item.label}`,
+      successMessage: t("inspector.deletedAgent", { label }),
     };
   }
 }
@@ -193,16 +196,16 @@ async function toggleSelectedConfig(enabled: boolean) {
   if (!data || data.kind !== "config") return;
   await store.runAction(
     () => setConfigEnabled(data.item.name, enabled),
-    enabled ? `已启用配置 ${data.item.name}` : `已停用配置 ${data.item.name}`,
+    t(enabled ? "config.enabledToast" : "config.disabledToast", { name: data.item.name }),
   );
 }
 
 async function bindConfigToAgent(agentId: string, config: string) {
-  await store.runAction(() => bindAgentConfig(agentId, config), "已绑定");
+  await store.runAction(() => bindAgentConfig(agentId, config), t("toast.bound"));
 }
 
 async function unbindConfig(agentId: string, config: string) {
-  await store.runAction(() => unbindAgentConfig(agentId, config), "已解除绑定");
+  await store.runAction(() => unbindAgentConfig(agentId, config), t("toast.unbound"));
 }
 
 async function checkPackageUpdateAction() {
@@ -214,9 +217,9 @@ async function checkPackageUpdateAction() {
     const outcome = await checkPackageUpdate(name);
     store.applySnapshot(outcome.snapshot);
     if (outcome.updated) {
-      toast.success(`已更新到最新版：${name}`);
+      toast.success(t("package.updatedToast", { name }));
     } else {
-      toast.info(`已经是最新版：${name}`);
+      toast.info(t("package.latestToast", { name }));
     }
   } catch (err) {
     toast.error(err instanceof Error ? err.message : String(err));
@@ -231,7 +234,7 @@ async function removeApplyEdge() {
   const config = edge.source.startsWith("cfg:") ? edge.source.slice(4) : "";
   const agent = edge.target.startsWith("agent:") ? edge.target.slice(6) : "";
   if (!config || !agent) return;
-  await store.runAction(() => unbindAgentConfig(agent, config), "已解除绑定");
+  await store.runAction(() => unbindAgentConfig(agent, config), t("toast.unbound"));
   store.clearSelection();
 }
 </script>
@@ -254,7 +257,7 @@ async function removeApplyEdge() {
             <SheetTitle class="text-base">
               <template v-if="nodeData.kind === 'package'">{{ nodeData.item.name }}</template>
               <template v-else-if="nodeData.kind === 'config'">{{ nodeData.item.name }}</template>
-              <template v-else>{{ nodeData.item.label }}</template>
+              <template v-else>{{ agentDisplayLabel(nodeData.item) }}</template>
             </SheetTitle>
             <Badge v-if="nodeData.kind === 'package'" variant="outline">
               {{ nodeData.item.kind === "skill" ? "skill" : "MCP" }}
@@ -263,11 +266,11 @@ async function removeApplyEdge() {
           <SheetDescription>
             <template v-if="nodeData.kind === 'package'">{{ nodeData.item.sourceLabel }}</template>
             <template v-else-if="nodeData.kind === 'config'">
-              对应包：{{ nodeData.item.package }}
+              {{ t("inspector.packageFor", { name: nodeData.item.package }) }}
             </template>
             <template v-else>
               {{ nodeData.item.clientLabel }} ·
-              {{ nodeData.item.scope === "global" ? "全局" : nodeData.item.target }}
+              {{ nodeData.item.scope === "global" ? t("scope.global") : nodeData.item.target }}
             </template>
           </SheetDescription>
         </SheetHeader>
@@ -277,7 +280,7 @@ async function removeApplyEdge() {
           <template v-if="nodeData.kind === 'package'">
             <div class="flex flex-wrap items-center gap-2">
               <Badge v-if="nodeData.item.skillNames?.length > 1" variant="secondary">
-                {{ nodeData.item.skillNames.length }} 个 skill
+                {{ t("package.skillsCount", { count: nodeData.item.skillNames.length }) }}
               </Badge>
               <Button
                 size="xs"
@@ -286,11 +289,11 @@ async function removeApplyEdge() {
                 @click="checkPackageUpdateAction"
               >
                 <RefreshCw class="size-3" :class="checkingUpdate && 'animate-spin'" />
-                {{ checkingUpdate ? "检查中…" : "检查更新" }}
+                {{ checkingUpdate ? t("package.checking") : t("package.checkUpdate") }}
               </Button>
             </div>
             <div v-if="nodeData.item.skillNames?.length > 1" class="space-y-1.5">
-              <div class="text-xs font-medium text-muted-foreground">包含的 skill</div>
+              <div class="text-xs font-medium text-muted-foreground">{{ t("package.includesSkills") }}</div>
               <div class="flex flex-wrap gap-1.5">
                 <Badge
                   v-for="name in nodeData.item.skillNames"
@@ -303,19 +306,19 @@ async function removeApplyEdge() {
               </div>
             </div>
             <div class="space-y-1.5">
-              <div class="text-xs font-medium text-muted-foreground">版本</div>
+              <div class="text-xs font-medium text-muted-foreground">{{ t("package.version") }}</div>
               <div class="break-all rounded-md bg-muted px-3 py-2 font-mono text-[11px]">
                 {{ nodeData.item.digest }}
               </div>
             </div>
             <div v-if="nodeData.item.commit" class="space-y-1.5">
-              <div class="text-xs font-medium text-muted-foreground">提交</div>
+              <div class="text-xs font-medium text-muted-foreground">{{ t("package.commit") }}</div>
               <div class="break-all rounded-md bg-muted px-3 py-2 font-mono text-[11px]">
                 {{ nodeData.item.commit }}
               </div>
             </div>
             <p class="text-xs leading-relaxed text-muted-foreground">
-              点击“检查更新”会从来源重新获取内容并替换现有快照，已绑定的 Agent 会自动更新。
+              {{ t("package.updateHint") }}
             </p>
           </template>
 
@@ -323,9 +326,9 @@ async function removeApplyEdge() {
           <template v-else-if="nodeData.kind === 'config'">
             <div class="flex items-center justify-between rounded-md border border-border px-3 py-2.5">
               <div>
-                <div class="text-sm font-medium">启用此配置</div>
+                <div class="text-sm font-medium">{{ t("inspector.enableConfig") }}</div>
                 <div class="text-xs text-muted-foreground">
-                  停用后保留绑定关系，但会从各 Agent 清理已写入内容
+                  {{ t("inspector.enableConfigDescription") }}
                 </div>
               </div>
               <Switch
@@ -338,7 +341,7 @@ async function removeApplyEdge() {
 
             <div class="space-y-2">
               <div class="flex items-center justify-between">
-                <div class="text-xs font-medium text-muted-foreground">绑定的 Agent</div>
+                <div class="text-xs font-medium text-muted-foreground">{{ t("inspector.boundAgents") }}</div>
                 <Badge variant="secondary">{{ boundAgents.length }}</Badge>
               </div>
               <div
@@ -347,9 +350,9 @@ async function removeApplyEdge() {
                 class="flex items-center justify-between gap-2 rounded-md border border-border px-3 py-2"
               >
                 <div class="min-w-0">
-                  <div class="truncate text-sm">{{ agent.label }}</div>
+                  <div class="truncate text-sm">{{ agentDisplayLabel(agent) }}</div>
                   <div class="truncate text-[11px] text-muted-foreground">
-                    {{ agent.target || "全局" }}
+                    {{ agent.target || t("scope.global") }}
                   </div>
                 </div>
                 <Button
@@ -357,26 +360,26 @@ async function removeApplyEdge() {
                   variant="outline"
                   @click="unbindConfig(agent.id.replace('agent:', ''), nodeData.item.name)"
                 >
-                  <Unplug class="size-3" /> 解绑
+                  <Unplug class="size-3" /> {{ t("inspector.unbind") }}
                 </Button>
               </div>
               <div
                 v-if="boundAgents.length === 0"
                 class="rounded-md border border-dashed border-border px-3 py-4 text-center text-xs text-muted-foreground"
               >
-                还没有绑定 Agent，可从节点尾巴拉线或在下方绑定
+                {{ t("inspector.noBoundAgents") }}
               </div>
             </div>
 
             <div v-if="bindableAgents.length > 0" class="space-y-2">
-              <div class="text-xs font-medium text-muted-foreground">绑定到 Agent</div>
+              <div class="text-xs font-medium text-muted-foreground">{{ t("inspector.bindToAgent") }}</div>
               <div
                 v-for="agent in bindableAgents"
                 :key="agent.id"
                 class="flex items-center justify-between gap-2 rounded-md border border-border px-3 py-2"
               >
                 <div class="min-w-0">
-                  <div class="truncate text-sm">{{ agent.label }}</div>
+                  <div class="truncate text-sm">{{ agentDisplayLabel(agent) }}</div>
                   <div class="font-mono text-[10px] text-muted-foreground">{{ agent.id }}</div>
                 </div>
                 <Button
@@ -384,13 +387,13 @@ async function removeApplyEdge() {
                   variant="outline"
                   @click="bindConfigToAgent(agent.id.replace('agent:', ''), nodeData.item.name)"
                 >
-                  <Link2 class="size-3" /> 绑定
+                  <Link2 class="size-3" /> {{ t("inspector.bind") }}
                 </Button>
               </div>
             </div>
 
             <p v-if="nodeData.item.agentCount > 0" class="text-[11px] text-muted-foreground">
-              仍被 {{ nodeData.item.agentCount }} 个 Agent 绑定，解绑后才能删除。
+              {{ t("inspector.unbindBeforeDelete", { count: nodeData.item.agentCount }) }}
             </p>
           </template>
 
@@ -398,7 +401,7 @@ async function removeApplyEdge() {
           <template v-else-if="nodeData.kind === 'agent'">
             <div class="flex items-center justify-between rounded-md border border-border px-3 py-2.5">
               <div>
-                <div class="text-sm font-medium">状态</div>
+                <div class="text-sm font-medium">{{ t("inspector.status") }}</div>
                 <div class="text-xs text-muted-foreground">
                   {{ nodeData.item.message || nodeData.item.status }}
                 </div>
@@ -410,9 +413,9 @@ async function removeApplyEdge() {
               </Badge>
             </div>
             <div class="space-y-1">
-              <div class="text-xs font-medium text-muted-foreground">写入目标位置</div>
+              <div class="text-xs font-medium text-muted-foreground">{{ t("inspector.writeTarget") }}</div>
               <div class="break-all rounded-md bg-muted px-3 py-2 font-mono text-[11px]">
-                {{ nodeData.item.target || "由客户端全局目录决定" }}
+                {{ nodeData.item.target || t("inspector.globalTargetDefault") }}
               </div>
             </div>
 
@@ -420,7 +423,7 @@ async function removeApplyEdge() {
 
             <div class="space-y-2">
               <div class="flex items-center justify-between">
-                <div class="text-xs font-medium text-muted-foreground">已绑定配置</div>
+                <div class="text-xs font-medium text-muted-foreground">{{ t("inspector.boundConfigs") }}</div>
                 <Badge variant="secondary">{{ agentBoundConfigs.length }}</Badge>
               </div>
               <div
@@ -432,7 +435,7 @@ async function removeApplyEdge() {
                   <div class="truncate text-sm">{{ cfg.name }}</div>
                   <div class="truncate text-[11px] text-muted-foreground">
                     {{ cfg.package }}
-                    {{ cfg.enabled ? "" : " · 已停用" }}
+                    {{ cfg.enabled ? "" : ` · ${t("status.disabled")}` }}
                   </div>
                 </div>
                 <Button
@@ -440,19 +443,19 @@ async function removeApplyEdge() {
                   variant="outline"
                   @click="unbindConfig(nodeData.item.id.replace('agent:', ''), cfg.name)"
                 >
-                  <Unplug class="size-3" /> 解绑
+                  <Unplug class="size-3" /> {{ t("inspector.unbind") }}
                 </Button>
               </div>
               <div
                 v-if="agentBoundConfigs.length === 0"
                 class="rounded-md border border-dashed border-border px-3 py-4 text-center text-xs text-muted-foreground"
               >
-                尚未绑定配置
+                {{ t("inspector.noBoundConfigs") }}
               </div>
             </div>
 
             <div v-if="agentBindableConfigs.length > 0" class="space-y-2">
-              <div class="text-xs font-medium text-muted-foreground">绑定配置</div>
+              <div class="text-xs font-medium text-muted-foreground">{{ t("inspector.bindConfigs") }}</div>
               <div
                 v-for="cfg in agentBindableConfigs"
                 :key="cfg.id"
@@ -469,7 +472,7 @@ async function removeApplyEdge() {
                   variant="outline"
                   @click="bindConfigToAgent(nodeData.item.id.replace('agent:', ''), cfg.name)"
                 >
-                  <Link2 class="size-3" /> 绑定
+                  <Link2 class="size-3" /> {{ t("inspector.bind") }}
                 </Button>
               </div>
             </div>
@@ -486,7 +489,7 @@ async function removeApplyEdge() {
         <SheetHeader class="border-b border-border p-5">
           <div class="flex items-center gap-2">
             <Link2 class="size-4" />
-            <SheetTitle class="text-base">连线</SheetTitle>
+            <SheetTitle class="text-base">{{ t("inspector.edge") }}</SheetTitle>
           </div>
           <SheetDescription>
             {{ selectedEdgeInfo.sourceLabel }} → {{ selectedEdgeInfo.targetLabel }}
@@ -498,8 +501,8 @@ async function removeApplyEdge() {
             <span class="text-xs text-muted-foreground">
               {{
                 selectedEdgeInfo.kind === "select"
-                  ? "配置使用该包"
-                  : "配置应用到 Agent"
+                  ? t("inspector.edgeSelect")
+                  : t("inspector.edgeApply")
               }}
             </span>
           </div>
@@ -509,7 +512,7 @@ async function removeApplyEdge() {
             size="sm"
             @click="removeApplyEdge"
           >
-            <Unplug class="size-3.5" /> 解除绑定
+            <Unplug class="size-3.5" /> {{ t("inspector.removeBinding") }}
           </Button>
         </div>
       </template>
@@ -533,7 +536,7 @@ async function removeApplyEdge() {
           :disabled="deleting"
           @click="confirmDelete = null"
         >
-          取消
+          {{ t("inspector.cancel") }}
         </Button>
         <Button
           type="button"
@@ -542,7 +545,7 @@ async function removeApplyEdge() {
           :disabled="deleting"
           @click="confirmDeletion"
         >
-          {{ deleting ? "删除中…" : (confirmDelete?.label ?? "删除") }}
+          {{ deleting ? t("inspector.deleting") : (confirmDelete?.label ?? t("inspector.delete")) }}
         </Button>
       </DialogFooter>
     </DialogContent>

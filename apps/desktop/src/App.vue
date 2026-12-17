@@ -21,6 +21,7 @@ import {
   Power,
   RefreshCw,
   Scan,
+  Settings as SettingsIcon,
   Square,
   Stethoscope,
   X,
@@ -37,6 +38,15 @@ import {
   setConfigEnabled,
 } from "@/api";
 import { useGraphStore } from "@/stores/graph";
+import { agentDisplayLabel, t } from "@/lib/i18n";
+import {
+  locale,
+  setLocale,
+  setTheme,
+  theme,
+  type Locale,
+  type Theme,
+} from "@/lib/settings";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
@@ -68,6 +78,17 @@ const appWindow = getCurrentWindow();
 const isMaximized = ref(false);
 let unlistenResize: (() => void) | null = null;
 
+const settingsOpen = ref(false);
+const languageLabel = computed(() => (locale.value === "zh" ? "中文" : "English"));
+const themeLabel = computed(() =>
+  t(
+    theme.value === "system"
+      ? "settings.themeSystem"
+      : theme.value === "dark"
+        ? "settings.themeDark"
+        : "settings.themeLight",
+  ),
+);
 const importOpen = ref(false);
 const importForm = ref({ source: "", name: "" });
 const creatingImport = ref(false);
@@ -146,11 +167,14 @@ const directTargetAction = computed<{ label: string; run: () => Promise<void> } 
   if (source.kind === "config" && target.kind === "agent") {
     if (target.item.configs.includes(source.item.name)) return null;
     return {
-      label: `绑定配置 ${source.item.name} 到 ${target.item.label}`,
+      label: t("menu.bindConfigTo", {
+        config: source.item.name,
+        agent: agentDisplayLabel(target.item),
+      }),
       run: async () => {
         const ok = await store.runAction(
           () => bindAgentConfig(target.item.id.replace("agent:", ""), source.item.name),
-          "已绑定",
+          t("toast.bound"),
         );
         if (ok) closeMenus();
       },
@@ -353,7 +377,7 @@ async function pickLocalFolder() {
     const selected = await open({
       directory: true,
       multiple: false,
-      title: "选择 skill 或 MCP 包目录",
+      title: t("import.pickFolderTitle"),
     });
     if (typeof selected === "string") {
       importForm.value.source = selected;
@@ -365,7 +389,7 @@ async function pickLocalFolder() {
 
 async function submitImport() {
   if (!importForm.value.source.trim()) {
-    toast.error("请输入地址，或选择一个本地文件夹");
+    toast.error(t("import.sourceRequired"));
     return;
   }
   creatingImport.value = true;
@@ -385,7 +409,7 @@ async function submitImport() {
           setup() {
             return () =>
               h("span", { class: "inline-flex items-center gap-1.5" }, [
-                h("span", "相关 skill 已经导入到"),
+                h("span", t("import.alreadyIn")),
                 h(
                   "span",
                   {
@@ -399,7 +423,7 @@ async function submitImport() {
         }),
       );
     } else {
-      toast.success(outcome.updated ? "包已更新" : "包已导入");
+      toast.success(t(outcome.updated ? "import.updated" : "import.imported"));
     }
     importOpen.value = false;
     importForm.value = { source: "", name: "" };
@@ -414,7 +438,7 @@ async function submitImport() {
 async function submitCreateConfig() {
   const { name, package: pkg } = createForm.value;
   if (!name.trim() || !pkg) {
-    toast.error("请填写配置名并选择包");
+    toast.error(t("config.required"));
     return;
   }
   creatingConfig.value = true;
@@ -424,7 +448,7 @@ async function submitCreateConfig() {
     }
     const ok = await store.runAction(
       () => createConfig(name.trim(), pkg),
-      "配置已创建",
+      t("config.created"),
     );
     if (!ok) store.setPendingAnchor(null);
     if (ok) createOpen.value = false;
@@ -439,7 +463,7 @@ async function submitCreateConfig() {
 async function submitAddProject() {
   const { client, project } = projectForm.value;
   if (!project.trim()) {
-    toast.error("请输入项目目录路径");
+    toast.error(t("project.required"));
     return;
   }
   addingProject.value = true;
@@ -449,7 +473,7 @@ async function submitAddProject() {
     }
     const ok = await store.runAction(
       () => addProjectAgent(client, project.trim()),
-      "项目 Agent 已添加",
+      t("project.added"),
     );
     if (!ok) store.setPendingAnchor(null);
     if (ok) {
@@ -470,7 +494,9 @@ async function menuToggleConfig() {
   closeMenus();
   await store.runAction(
     () => setConfigEnabled(data.item.name, !data.item.enabled),
-    !data.item.enabled ? `已启用配置 ${data.item.name}` : `已停用配置 ${data.item.name}`,
+    t(!data.item.enabled ? "config.enabledToast" : "config.disabledToast", {
+      name: data.item.name,
+    }),
   );
 }
 
@@ -478,7 +504,7 @@ async function menuBindAgent(agentId: string) {
   const data = actionNodeData.value;
   if (!data || data.kind !== "config") return;
   closeMenus();
-  await store.runAction(() => bindAgentConfig(agentId, data.item.name), "已绑定");
+  await store.runAction(() => bindAgentConfig(agentId, data.item.name), t("toast.bound"));
 }
 
 async function menuBindConfig(configName: string) {
@@ -487,7 +513,7 @@ async function menuBindConfig(configName: string) {
   closeMenus();
   await store.runAction(
     () => bindAgentConfig(data.item.id.replace("agent:", ""), configName),
-    "已绑定",
+    t("toast.bound"),
   );
 }
 
@@ -497,12 +523,12 @@ async function applyEverything() {
     const report = await applyAll();
     await store.refresh();
     if (report.errors.length > 0) {
-      toast.error(`应用完成，但有 ${report.errors.length} 个错误`);
+      toast.error(t("toast.applyErrors", { count: report.errors.length }));
       for (const err of report.errors.slice(0, 3)) toast.error(err);
     } else if (report.changed.length > 0) {
-      toast.success(`已应用 ${report.changed.length} 项变更`);
+      toast.success(t("toast.applied", { count: report.changed.length }));
     } else {
-      toast.info("所有 Agent 已是最新状态");
+      toast.info(t("toast.upToDate"));
     }
   } catch (err) {
     toast.error(err instanceof Error ? err.message : String(err));
@@ -521,9 +547,9 @@ async function checkDoctor() {
     if (report.errors.length > 0) {
       toast.error(report.errors[0]);
     } else if (report.changed.length > 0) {
-      toast.success(`已修复 ${report.changed.length} 项`);
+      toast.success(t("toast.doctorFixed", { count: report.changed.length }));
     } else if (report.diagnostics.length === 0) {
-      toast.success("未发现配置漂移或冲突");
+      toast.success(t("toast.doctorClean"));
     }
   } catch (err) {
     toast.error(err instanceof Error ? err.message : String(err));
@@ -540,7 +566,7 @@ async function checkDoctor() {
     >
       <div class="pointer-events-none flex min-w-0 items-center gap-2.5">
         <span class="text-sm font-semibold tracking-tight">icedog</span>
-        <Badge variant="secondary">本地控制台</Badge>
+        <Badge variant="secondary">{{ t("app.localConsole") }}</Badge>
         <HintTooltip v-if="store.stateDir" :content="store.stateDir" side="bottom">
           <span
             class="pointer-events-auto hidden truncate font-mono text-[11px] text-muted-foreground xl:inline"
@@ -553,30 +579,40 @@ async function checkDoctor() {
         <div class="flex items-center gap-1.5">
           <Button variant="ghost" size="sm" :disabled="store.loading" @click="store.refresh()">
             <RefreshCw class="size-3.5" :class="store.loading && 'animate-spin'" />
-            刷新
+            {{ t("actions.refresh") }}
           </Button>
           <Button variant="ghost" size="sm" @click="checkDoctor">
-            <Stethoscope class="size-3.5" /> 体检
+            <Stethoscope class="size-3.5" /> {{ t("actions.doctor") }}
           </Button>
           <Button size="sm" :disabled="applying" @click="applyEverything">
-            <Play class="size-3.5" /> 应用
+            <Play class="size-3.5" /> {{ t("actions.apply") }}
           </Button>
-        </div>
-        <div class="flex h-full items-stretch">
-          <HintTooltip content="最小化" side="bottom">
+          <HintTooltip :content="t('actions.settings')" side="bottom">
             <button
               type="button"
-              aria-label="最小化"
+              :aria-label="t('actions.settings')"
+              class="flex size-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+              @click.stop="settingsOpen = true"
+            >
+              <SettingsIcon class="size-4" />
+            </button>
+          </HintTooltip>
+        </div>
+        <div class="flex h-full items-stretch">
+          <HintTooltip :content="t('tooltip.minimize')" side="bottom">
+            <button
+              type="button"
+              :aria-label="t('tooltip.minimize')"
               class="flex h-11 w-11 items-center justify-center text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
               @click.stop="minimizeWindow"
             >
               <Minus class="size-4" />
             </button>
           </HintTooltip>
-          <HintTooltip :content="isMaximized ? '还原' : '最大化'" side="bottom">
+          <HintTooltip :content="t(isMaximized ? 'tooltip.restore' : 'tooltip.maximize')" side="bottom">
             <button
               type="button"
-              :aria-label="isMaximized ? '还原' : '最大化'"
+              :aria-label="t(isMaximized ? 'tooltip.restore' : 'tooltip.maximize')"
               class="flex h-11 w-11 items-center justify-center text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
               @click.stop="toggleMaximizeWindow"
             >
@@ -584,10 +620,10 @@ async function checkDoctor() {
               <Square v-else class="size-3.5" />
             </button>
           </HintTooltip>
-          <HintTooltip content="关闭" side="bottom">
+          <HintTooltip :content="t('tooltip.close')" side="bottom">
             <button
               type="button"
-              aria-label="关闭"
+              :aria-label="t('tooltip.close')"
               class="flex h-11 w-11 items-center justify-center text-muted-foreground transition-colors hover:bg-destructive hover:text-white"
               @click.stop="closeWindow"
             >
@@ -635,10 +671,10 @@ async function checkDoctor() {
         </template>
         <Background />
         <Panel position="bottom-left" class="vue-flow__controls">
-          <HintTooltip content="放大" side="right">
+          <HintTooltip :content="t('tooltip.zoomIn')" side="right">
             <button
               type="button"
-              aria-label="放大"
+              :aria-label="t('tooltip.zoomIn')"
               class="vue-flow__controls-button"
               :aria-disabled="store.viewport.zoom >= 2"
               @click="zoomInCanvas"
@@ -646,10 +682,10 @@ async function checkDoctor() {
               <Plus />
             </button>
           </HintTooltip>
-          <HintTooltip content="缩小" side="right">
+          <HintTooltip :content="t('tooltip.zoomOut')" side="right">
             <button
               type="button"
-              aria-label="缩小"
+              :aria-label="t('tooltip.zoomOut')"
               class="vue-flow__controls-button"
               :aria-disabled="store.viewport.zoom <= 0.25"
               @click="zoomOutCanvas"
@@ -657,10 +693,10 @@ async function checkDoctor() {
               <Minus />
             </button>
           </HintTooltip>
-          <HintTooltip content="全览" side="right">
+          <HintTooltip :content="t('tooltip.fitView')" side="right">
             <button
               type="button"
-              aria-label="全览"
+              :aria-label="t('tooltip.fitView')"
               class="vue-flow__controls-button"
               @click="fitCanvasView"
             >
@@ -675,7 +711,7 @@ async function checkDoctor() {
         v-if="store.snapshot && store.snapshot.packages.length === 0"
         class="pointer-events-none absolute inset-0 flex items-center justify-center bg-muted/40"
       >
-        <div class="text-base font-medium text-foreground/85">右击空白处添加包</div>
+        <div class="text-base font-medium text-foreground/85">{{ t("canvas.emptyHint") }}</div>
       </div>
     </main>
 
@@ -693,7 +729,7 @@ async function checkDoctor() {
         class="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm hover:bg-accent hover:text-accent-foreground"
         @click="openImportDialog"
       >
-        <Plus class="size-3.5" /> 添加包
+        <Plus class="size-3.5" /> {{ t("canvas.addPackage") }}
       </button>
     </div>
 
@@ -707,7 +743,7 @@ async function checkDoctor() {
       @contextmenu.prevent
     >
       <div class="px-2 py-1 text-[11px] font-medium text-muted-foreground">
-        {{ actionNodeData.kind }} · {{ actionNode?.id }}
+        {{ t(`kind.${actionNodeData.kind}`) }} · {{ actionNode?.id }}
       </div>
 
       <button
@@ -727,14 +763,14 @@ async function checkDoctor() {
           class="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm hover:bg-accent"
           @click="openCreateConfig(actionNodeData.item.name)"
         >
-          <Plus class="size-3.5" /> 新建配置
+          <Plus class="size-3.5" /> {{ t("menu.newConfig") }}
         </button>
         <button
           type="button"
           class="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm hover:bg-accent"
           @click="openNodePanel"
         >
-          <Eye class="size-3.5" /> 查看详情
+          <Eye class="size-3.5" /> {{ t("menu.viewDetails") }}
         </button>
       </template>
 
@@ -746,12 +782,12 @@ async function checkDoctor() {
           @click="menuToggleConfig"
         >
           <Power class="size-3.5" />
-          {{ actionNodeData.item.enabled ? "停用配置" : "启用配置" }}
+          {{ t(actionNodeData.item.enabled ? "menu.disableConfig" : "menu.enableConfig") }}
         </button>
 
         <template v-if="configBindableAgents.length > 0">
           <div class="my-1 h-px bg-border" />
-          <div class="px-2 py-1 text-[11px] text-muted-foreground">绑定到 Agent</div>
+          <div class="px-2 py-1 text-[11px] text-muted-foreground">{{ t("menu.bindToAgent") }}</div>
           <button
             v-for="agent in configBindableAgents"
             :key="agent.id"
@@ -760,7 +796,7 @@ async function checkDoctor() {
             @click="menuBindAgent(agent.id.replace('agent:', ''))"
           >
             <Link2 class="size-3.5 shrink-0" />
-            <span class="truncate">{{ agent.label }}</span>
+            <span class="truncate">{{ agentDisplayLabel(agent) }}</span>
           </button>
         </template>
 
@@ -770,21 +806,21 @@ async function checkDoctor() {
           class="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm hover:bg-accent"
           @click="openAddProject"
         >
-          <FolderPlus class="size-3.5" /> 添加项目 Agent…
+          <FolderPlus class="size-3.5" /> {{ t("menu.addProjectAgent") }}
         </button>
         <button
           type="button"
           class="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm hover:bg-accent"
           @click="openNodePanel"
         >
-          <Eye class="size-3.5" /> 打开配置面板
+          <Eye class="size-3.5" /> {{ t("menu.openConfigPanel") }}
         </button>
       </template>
 
       <!-- Agent -->
       <template v-else-if="actionNodeData.kind === 'agent'">
         <template v-if="agentBindableConfigs.length > 0">
-          <div class="px-2 py-1 text-[11px] text-muted-foreground">绑定配置</div>
+          <div class="px-2 py-1 text-[11px] text-muted-foreground">{{ t("menu.bindConfigs") }}</div>
           <button
             v-for="cfg in agentBindableConfigs"
             :key="cfg.id"
@@ -801,21 +837,21 @@ async function checkDoctor() {
             </span>
           </button>
         </template>
-        <div v-else class="px-2 py-1.5 text-xs text-muted-foreground">暂无可绑定的配置</div>
+        <div v-else class="px-2 py-1.5 text-xs text-muted-foreground">{{ t("menu.noBindableConfigs") }}</div>
         <div class="my-1 h-px bg-border" />
         <button
           type="button"
           class="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm hover:bg-accent"
           @click="openAddProject"
         >
-          <FolderPlus class="size-3.5" /> 添加项目 Agent…
+          <FolderPlus class="size-3.5" /> {{ t("menu.addProjectAgent") }}
         </button>
         <button
           type="button"
           class="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm hover:bg-accent"
           @click="openNodePanel"
         >
-          <Eye class="size-3.5" /> 查看详情
+          <Eye class="size-3.5" /> {{ t("menu.viewDetails") }}
         </button>
       </template>
     </div>
@@ -825,34 +861,32 @@ async function checkDoctor() {
     <Dialog v-model:open="importOpen">
       <DialogContent class="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>添加包</DialogTitle>
-          <DialogDescription>
-            从本地目录或 GitHub / git 仓库导入 skill（含 SKILL.md）或 MCP（含 mcp.toml）包；通过 ../ 互相引用的同级 skill 会自动收进同一个包。远程来源默认安装最新版本，重复导入同一包名会更新现有安装。
-          </DialogDescription>
+          <DialogTitle>{{ t("import.title") }}</DialogTitle>
+          <DialogDescription>{{ t("import.description") }}</DialogDescription>
         </DialogHeader>
         <div class="space-y-3">
           <div class="space-y-1.5">
-            <label class="text-xs font-medium">来源地址</label>
+            <label class="text-xs font-medium">{{ t("import.source") }}</label>
             <div class="flex gap-2">
               <Input
                 v-model="importForm.source"
                 class="flex-1"
-                placeholder="输入本地目录、owner/repo 或 GitHub 链接"
+                :placeholder="t('import.sourcePlaceholder')"
               />
               <Button type="button" variant="outline" size="sm" @click="pickLocalFolder">
-                <FolderOpen class="size-3.5" /> 选择文件夹
+                <FolderOpen class="size-3.5" /> {{ t("import.pickFolder") }}
               </Button>
             </div>
           </div>
           <div class="space-y-1.5">
-            <label class="text-xs font-medium">包名（可选）</label>
-            <Input v-model="importForm.name" placeholder="默认取目录名、公共前缀或仓库名" />
+            <label class="text-xs font-medium">{{ t("import.name") }}</label>
+            <Input v-model="importForm.name" :placeholder="t('import.namePlaceholder')" />
           </div>
         </div>
         <DialogFooter>
-          <Button variant="outline" size="sm" @click="importOpen = false">取消</Button>
+          <Button variant="outline" size="sm" @click="importOpen = false">{{ t("import.cancel") }}</Button>
           <Button size="sm" :disabled="creatingImport" @click="submitImport">
-            {{ creatingImport ? "导入中…" : "导入" }}
+            {{ creatingImport ? t("import.importing") : t("import.submit") }}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -861,21 +895,19 @@ async function checkDoctor() {
     <Dialog v-model:open="createOpen">
       <DialogContent class="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>新建原子配置</DialogTitle>
-          <DialogDescription>
-            一个配置只对应一个包，可启用或停用，并可绑定到多个 Agent。
-          </DialogDescription>
+          <DialogTitle>{{ t("config.title") }}</DialogTitle>
+          <DialogDescription>{{ t("config.description") }}</DialogDescription>
         </DialogHeader>
         <div class="space-y-3">
           <div class="space-y-1.5">
-            <label class="text-xs font-medium">配置名</label>
-            <Input v-model="createForm.name" placeholder="例如 ponytail-default" />
+            <label class="text-xs font-medium">{{ t("config.name") }}</label>
+            <Input v-model="createForm.name" :placeholder="t('config.namePlaceholder')" />
           </div>
           <div class="space-y-1.5">
-            <label class="text-xs font-medium">包</label>
+            <label class="text-xs font-medium">{{ t("config.package") }}</label>
             <Select v-model="createForm.package">
               <SelectTrigger class="w-full">
-                <SelectValue placeholder="选择包" />
+                <SelectValue :placeholder="t('config.packagePlaceholder')" />
               </SelectTrigger>
               <SelectContent>
                 <SelectItem
@@ -890,9 +922,9 @@ async function checkDoctor() {
           </div>
         </div>
         <DialogFooter>
-          <Button variant="outline" size="sm" @click="createOpen = false">取消</Button>
+          <Button variant="outline" size="sm" @click="createOpen = false">{{ t("config.cancel") }}</Button>
           <Button size="sm" :disabled="creatingConfig" @click="submitCreateConfig">
-            {{ creatingConfig ? "创建中…" : "创建" }}
+            {{ creatingConfig ? t("config.creating") : t("config.create") }}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -901,17 +933,15 @@ async function checkDoctor() {
     <Dialog v-model:open="projectOpen">
       <DialogContent class="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>添加项目 Agent</DialogTitle>
-          <DialogDescription>
-            为某个项目内的客户端添加 Agent 节点，之后可绑定原子配置。
-          </DialogDescription>
+          <DialogTitle>{{ t("project.title") }}</DialogTitle>
+          <DialogDescription>{{ t("project.description") }}</DialogDescription>
         </DialogHeader>
         <div class="space-y-3">
           <div class="space-y-1.5">
-            <label class="text-xs font-medium">客户端</label>
+            <label class="text-xs font-medium">{{ t("project.client") }}</label>
             <Select v-model="projectForm.client">
               <SelectTrigger class="w-full">
-                <SelectValue placeholder="选择客户端" />
+                <SelectValue :placeholder="t('project.clientPlaceholder')" />
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="claude-code">Claude Code</SelectItem>
@@ -920,15 +950,60 @@ async function checkDoctor() {
             </Select>
           </div>
           <div class="space-y-1.5">
-            <label class="text-xs font-medium">项目目录</label>
-            <Input v-model="projectForm.project" placeholder="D:\\work\\my-project" />
+            <label class="text-xs font-medium">{{ t("project.path") }}</label>
+            <Input v-model="projectForm.project" :placeholder="t('project.pathPlaceholder')" />
           </div>
         </div>
         <DialogFooter>
-          <Button variant="outline" size="sm" @click="projectOpen = false">取消</Button>
+          <Button variant="outline" size="sm" @click="projectOpen = false">{{ t("project.cancel") }}</Button>
           <Button size="sm" :disabled="addingProject" @click="submitAddProject">
-            {{ addingProject ? "添加中…" : "添加" }}
+            {{ addingProject ? t("project.adding") : t("project.add") }}
           </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+
+    <Dialog v-model:open="settingsOpen">
+      <DialogContent class="sm:max-w-sm">
+        <DialogHeader>
+          <DialogTitle>{{ t("settings.title") }}</DialogTitle>
+          <DialogDescription>{{ t("settings.description") }}</DialogDescription>
+        </DialogHeader>
+        <div class="divide-y divide-border">
+          <div class="flex items-center justify-between gap-3 pb-4">
+            <div>
+              <div class="text-sm font-medium">{{ t("settings.language") }}</div>
+              <div class="text-xs text-muted-foreground">{{ t("settings.languageDescription") }}</div>
+            </div>
+            <Select :model-value="locale" @update:model-value="(value: any) => setLocale(value as Locale)">
+              <SelectTrigger class="w-[140px]">
+                <SelectValue>{{ languageLabel }}</SelectValue>
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="zh">中文</SelectItem>
+                <SelectItem value="en">English</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <div class="flex items-center justify-between gap-3 pt-4">
+            <div>
+              <div class="text-sm font-medium">{{ t("settings.theme") }}</div>
+              <div class="text-xs text-muted-foreground">{{ t("settings.themeDescription") }}</div>
+            </div>
+            <Select :model-value="theme" @update:model-value="(value: any) => setTheme(value as Theme)">
+              <SelectTrigger class="w-[140px]">
+                <SelectValue>{{ themeLabel }}</SelectValue>
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="system">{{ t("settings.themeSystem") }}</SelectItem>
+                <SelectItem value="dark">{{ t("settings.themeDark") }}</SelectItem>
+                <SelectItem value="light">{{ t("settings.themeLight") }}</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+        </div>
+        <DialogFooter>
+          <Button size="sm" @click="settingsOpen = false">{{ t("settings.done") }}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -972,21 +1047,31 @@ async function checkDoctor() {
 .vue-flow__controls-button[aria-disabled="true"]:hover {
   background: var(--card);
 }
+:root {
+  --icedog-cursor-grab: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='26'%20height='26'%20viewBox='0%200%2024%2024'%20fill='none'%3E%3Cg%20stroke='%23ffffff'%20stroke-width='4'%20stroke-linecap='round'%20stroke-linejoin='round'%3E%3Cpath%20d='M18%2011V6a2%202%200%200%200-2-2%202%202%200%200%200-2%202'/%3E%3Cpath%20d='M14%2010V4a2%202%200%200%200-2-2%202%202%200%200%200-2%202v2'/%3E%3Cpath%20d='M10%2010.5V6a2%202%200%200%200-2-2%202%202%200%200%200-2%202v8'/%3E%3Cpath%20d='M18%208a2%202%200%201%201%204%200v6a8%208%200%200%201-8%208h-2c-2.8%200-4.5-.86-5.99-2.34l-3.6-3.6a2%202%200%200%201%202.83-2.82L7%2015'/%3E%3C/g%3E%3Cg%20stroke='%23141414'%20stroke-width='1.8'%20stroke-linecap='round'%20stroke-linejoin='round'%3E%3Cpath%20d='M18%2011V6a2%202%200%200%200-2-2%202%202%200%200%200-2%202'/%3E%3Cpath%20d='M14%2010V4a2%202%200%200%200-2-2%202%202%200%200%200-2%202v2'/%3E%3Cpath%20d='M10%2010.5V6a2%202%200%200%200-2-2%202%202%200%200%200-2%202v8'/%3E%3Cpath%20d='M18%208a2%202%200%201%201%204%200v6a8%208%200%200%201-8%208h-2c-2.8%200-4.5-.86-5.99-2.34l-3.6-3.6a2%202%200%200%201%202.83-2.82L7%2015'/%3E%3C/g%3E%3C/svg%3E") 10 8, grab;
+  --icedog-cursor-grabbing: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='26'%20height='26'%20viewBox='0%200%2024%2024'%20fill='none'%3E%3Cg%20stroke='%23ffffff'%20stroke-width='4'%20stroke-linecap='round'%20stroke-linejoin='round'%3E%3Cpath%20d='M18%2011.5V9a2%202%200%200%200-2-2%202%202%200%200%200-2%202v1.4'/%3E%3Cpath%20d='M14%2010V8a2%202%200%200%200-2-2%202%202%200%200%200-2%202v2'/%3E%3Cpath%20d='M10%209.9V9a2%202%200%200%200-2-2%202%202%200%200%200-2%202v5'/%3E%3Cpath%20d='M6%2014a2%202%200%200%200-2-2%202%202%200%200%200-2%202'/%3E%3Cpath%20d='M18%2011a2%202%200%201%201%204%200v3a8%208%200%200%201-8%208h-4a8%208%200%200%201-8-8%202%202%200%201%201%204%200'/%3E%3C/g%3E%3Cg%20stroke='%23141414'%20stroke-width='1.8'%20stroke-linecap='round'%20stroke-linejoin='round'%3E%3Cpath%20d='M18%2011.5V9a2%202%200%200%200-2-2%202%202%200%200%200-2%202v1.4'/%3E%3Cpath%20d='M14%2010V8a2%202%200%200%200-2-2%202%202%200%200%200-2%202v2'/%3E%3Cpath%20d='M10%209.9V9a2%202%200%200%200-2-2%202%202%200%200%200-2%202v5'/%3E%3Cpath%20d='M6%2014a2%202%200%200%200-2-2%202%202%200%200%200-2%202'/%3E%3Cpath%20d='M18%2011a2%202%200%201%201%204%200v3a8%208%200%200%201-8%208h-4a8%208%200%200%201-8-8%202%202%200%201%201%204%200'/%3E%3C/g%3E%3C/svg%3E") 10 8, grabbing;
+  --icedog-cursor-pointer: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='26'%20height='26'%20viewBox='0%200%2024%2024'%20fill='none'%3E%3Cg%20stroke='%23ffffff'%20stroke-width='4'%20stroke-linecap='round'%20stroke-linejoin='round'%3E%3Cpath%20d='M4%202%20L4%2018%20L9%2013.5%20L12%2021%20L15%2019.5%20L12%2012%20L19%2012%20Z'/%3E%3C/g%3E%3Cg%20stroke='%23141414'%20stroke-width='1.8'%20stroke-linecap='round'%20stroke-linejoin='round'%3E%3Cpath%20d='M4%202%20L4%2018%20L9%2013.5%20L12%2021%20L15%2019.5%20L12%2012%20L19%2012%20Z'/%3E%3C/g%3E%3C/svg%3E") 5 3, pointer;
+}
+.dark {
+  --icedog-cursor-grab: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='26'%20height='26'%20viewBox='0%200%2024%2024'%20fill='none'%3E%3Cg%20stroke='%23111111'%20stroke-width='4'%20stroke-linecap='round'%20stroke-linejoin='round'%3E%3Cpath%20d='M18%2011V6a2%202%200%200%200-2-2%202%202%200%200%200-2%202'/%3E%3Cpath%20d='M14%2010V4a2%202%200%200%200-2-2%202%202%200%200%200-2%202v2'/%3E%3Cpath%20d='M10%2010.5V6a2%202%200%200%200-2-2%202%202%200%200%200-2%202v8'/%3E%3Cpath%20d='M18%208a2%202%200%201%201%204%200v6a8%208%200%200%201-8%208h-2c-2.8%200-4.5-.86-5.99-2.34l-3.6-3.6a2%202%200%200%201%202.83-2.82L7%2015'/%3E%3C/g%3E%3Cg%20stroke='%23f4f4f5'%20stroke-width='1.8'%20stroke-linecap='round'%20stroke-linejoin='round'%3E%3Cpath%20d='M18%2011V6a2%202%200%200%200-2-2%202%202%200%200%200-2%202'/%3E%3Cpath%20d='M14%2010V4a2%202%200%200%200-2-2%202%202%200%200%200-2%202v2'/%3E%3Cpath%20d='M10%2010.5V6a2%202%200%200%200-2-2%202%202%200%200%200-2%202v8'/%3E%3Cpath%20d='M18%208a2%202%200%201%201%204%200v6a8%208%200%200%201-8%208h-2c-2.8%200-4.5-.86-5.99-2.34l-3.6-3.6a2%202%200%200%201%202.83-2.82L7%2015'/%3E%3C/g%3E%3C/svg%3E") 10 8, grab;
+  --icedog-cursor-grabbing: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='26'%20height='26'%20viewBox='0%200%2024%2024'%20fill='none'%3E%3Cg%20stroke='%23111111'%20stroke-width='4'%20stroke-linecap='round'%20stroke-linejoin='round'%3E%3Cpath%20d='M18%2011.5V9a2%202%200%200%200-2-2%202%202%200%200%200-2%202v1.4'/%3E%3Cpath%20d='M14%2010V8a2%202%200%200%200-2-2%202%202%200%200%200-2%202v2'/%3E%3Cpath%20d='M10%209.9V9a2%202%200%200%200-2-2%202%202%200%200%200-2%202v5'/%3E%3Cpath%20d='M6%2014a2%202%200%200%200-2-2%202%202%200%200%200-2%202'/%3E%3Cpath%20d='M18%2011a2%202%200%201%201%204%200v3a8%208%200%200%201-8%208h-4a8%208%200%200%201-8-8%202%202%200%201%201%204%200'/%3E%3C/g%3E%3Cg%20stroke='%23f4f4f5'%20stroke-width='1.8'%20stroke-linecap='round'%20stroke-linejoin='round'%3E%3Cpath%20d='M18%2011.5V9a2%202%200%200%200-2-2%202%202%200%200%200-2%202v1.4'/%3E%3Cpath%20d='M14%2010V8a2%202%200%200%200-2-2%202%202%200%200%200-2%202v2'/%3E%3Cpath%20d='M10%209.9V9a2%202%200%200%200-2-2%202%202%200%200%200-2%202v5'/%3E%3Cpath%20d='M6%2014a2%202%200%200%200-2-2%202%202%200%200%200-2%202'/%3E%3Cpath%20d='M18%2011a2%202%200%201%201%204%200v3a8%208%200%200%201-8%208h-4a8%208%200%200%201-8-8%202%202%200%201%201%204%200'/%3E%3C/g%3E%3C/svg%3E") 10 8, grabbing;
+  --icedog-cursor-pointer: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='26'%20height='26'%20viewBox='0%200%2024%2024'%20fill='none'%3E%3Cg%20stroke='%23111111'%20stroke-width='4'%20stroke-linecap='round'%20stroke-linejoin='round'%3E%3Cpath%20d='M4%202%20L4%2018%20L9%2013.5%20L12%2021%20L15%2019.5%20L12%2012%20L19%2012%20Z'/%3E%3C/g%3E%3Cg%20stroke='%23f4f4f5'%20stroke-width='1.8'%20stroke-linecap='round'%20stroke-linejoin='round'%3E%3Cpath%20d='M4%202%20L4%2018%20L9%2013.5%20L12%2021%20L15%2019.5%20L12%2012%20L19%2012%20Z'/%3E%3C/g%3E%3C/svg%3E") 5 3, pointer;
+}
 .is-connecting,
 .is-connecting *,
 .is-connecting .vue-flow__pane::before {
-  cursor: grabbing !important;
+  cursor: var(--icedog-cursor-grabbing) !important;
 }
 .is-pan-pressed .vue-flow__pane,
 .is-pan-pressed .vue-flow__pane::before {
-  cursor: grabbing !important;
+  cursor: var(--icedog-cursor-grabbing) !important;
 }
 .vue-flow__pane,
 .vue-flow__pane::before {
-  cursor: grab;
+  cursor: var(--icedog-cursor-grab);
 }
 .vue-flow__pane.dragging::before {
-  cursor: grabbing;
+  cursor: var(--icedog-cursor-grabbing);
 }
 .vue-flow__node,
 .vue-flow__node.selectable,
@@ -998,14 +1083,17 @@ async function checkDoctor() {
 }
 .vue-flow__minimap,
 .vue-flow__minimap * {
-  cursor: pointer;
+  cursor: var(--icedog-cursor-pointer);
+}
+.vue-flow__edge.cursor-pointer {
+  cursor: var(--icedog-cursor-pointer);
 }
 .vue-flow__handle.icedog-tail-handle {
   width: 20px;
   height: 20px;
   border: none;
   background: transparent;
-  cursor: grab;
+  cursor: var(--icedog-cursor-grab);
 }
 .vue-flow__handle.icedog-tail-handle::after {
   content: "";
@@ -1032,7 +1120,7 @@ async function checkDoctor() {
     0 0 16px color-mix(in oklab, var(--foreground) 14%, transparent);
 }
 .vue-flow__handle.icedog-tail-handle:hover {
-  cursor: grab;
+  cursor: var(--icedog-cursor-grab);
 }
 .vue-flow__controls-button svg {
   width: 16px;

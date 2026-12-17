@@ -4,6 +4,7 @@ import { Handle, Position } from "@xyflow/vue";
 import { Package, Wrench } from "@lucide/vue";
 import { cn } from "@/lib/utils";
 import type { PackageNode } from "@/api";
+import { t } from "@/lib/i18n";
 import { Badge } from "@/components/ui/badge";
 
 const props = defineProps<{
@@ -44,11 +45,11 @@ const item = computed(() => props.data.item as PackageNode);
     </div>
     <div class="mt-2.5 grid grid-cols-2 divide-x divide-border/60 border-t border-border/60 px-3.5 pb-2.5 pt-2 text-[11px] leading-4">
       <div class="flex items-baseline justify-between pr-2.5">
-        <span class="text-muted-foreground">配置数</span>
+        <span class="text-muted-foreground">{{ t("node.configsLabel") }}</span>
         <span class="font-mono font-medium tabular-nums text-foreground">{{ item.configCount }}</span>
       </div>
       <div class="flex items-baseline justify-between pl-2.5">
-        <span class="text-muted-foreground">引用数</span>
+        <span class="text-muted-foreground">{{ t("node.refsLabel") }}</span>
         <span class="font-mono font-medium tabular-nums text-foreground">{{ item.referenceCount }}</span>
       </div>
     </div>

@@ -4,6 +4,7 @@ import { Handle, Position } from "@xyflow/vue";
 import { SlidersHorizontal } from "@lucide/vue";
 import { cn } from "@/lib/utils";
 import type { ConfigNode } from "@/api";
+import { t } from "@/lib/i18n";
 import HintTooltip from "@/components/HintTooltip.vue";
 
 const props = defineProps<{
@@ -36,7 +37,7 @@ const item = computed(() => props.data.item as ConfigNode);
       <div class="min-w-0 flex-1">
         <div class="flex items-center justify-between gap-2">
           <span class="truncate text-sm font-medium">{{ item.name }}</span>
-          <HintTooltip :content="item.enabled ? '已启用' : '已停用'">
+          <HintTooltip :content="t(item.enabled ? 'status.enabled' : 'status.disabled')">
             <span
               class="size-2 shrink-0 rounded-full"
               :class="item.enabled ? 'bg-green-500' : 'bg-red-500'"
@@ -49,8 +50,8 @@ const item = computed(() => props.data.item as ConfigNode);
         <div class="mt-1 flex items-center gap-2 text-[10px] text-muted-foreground">
           <span>{{ item.packageKind === "skill" ? "skill" : "MCP" }}</span>
           <span>·</span>
-          <span>{{ item.agentCount }} 个 Agent</span>
-          <span v-if="!item.enabled">· 已停用</span>
+          <span>{{ t("node.agentsCount", { count: item.agentCount }) }}</span>
+          <span v-if="!item.enabled">· {{ t("status.disabled") }}</span>
         </div>
       </div>
     </div>
