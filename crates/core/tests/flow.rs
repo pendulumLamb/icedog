@@ -475,3 +475,93 @@ fn accepts_unicode_package_and_config_names() {
     assert_eq!(graph.packages[0].name, "web设计");
     assert_eq!(graph.configs[0].name, "默认配置");
 }
+
+#[test]
+fn parses_launch_command_inputs() {
+    use icedog_core::store::{command_package_name, command_repo, command_tokens};
+
+    assert!(command_tokens("https://github.com/tavily-ai/tavily-mcp").is_none());
+    assert!(command_tokens("owner/repo").is_none());
+    assert!(command_tokens("npx -y tavily-mcp@latest").is_some());
+    assert_eq!(
+        command_package_name("npx -y tavily-mcp@latest"),
+        "tavily-mcp"
+    );
+    assert_eq!(command_package_name("uvx mcp-server-fetch"), "mcp-server-fetch");
+
+    let tokens = command_tokens("npx -y tavily-mcp@latest").unwrap();
+    assert!(command_repo(&tokens).is_none());
+    let tokens = command_tokens("npx -y @scope/pkg").unwrap();
+    assert!(command_repo(&tokens).is_none());
+    let tokens = command_tokens("npx -y some-server D:/work/data").unwrap();
+    assert!(command_repo(&tokens).is_none());
+    let tokens = command_tokens("npx skills add https://github.com/foo/bar").unwrap();
+    assert_eq!(
+        command_repo(&tokens).as_deref(),
+        Some("https://github.com/foo/bar")
+    );
+    let tokens = command_tokens("npx skills add foo/bar").unwrap();
+    assert_eq!(command_repo(&tokens).as_deref(), Some("foo/bar"));
+}
+
+#[test]
+fn imports_launch_command_as_mcp_package() {
+    let (_tmp, env) = make_env();
+    let outcome = ops::import_package(&env, "npx -y tavily-mcp@latest", None, None).unwrap();
+    assert!(outcome.already_imported_into.is_none());
+    let graph = ops::get_graph(&env).unwrap();
+    assert_eq!(graph.packages.len(), 1);
+    let pkg = &graph.packages[0];
+    assert_eq!(pkg.name, "tavily-mcp");
+    assert_eq!(pkg.kind, icedog_core::model::PackageKind::Mcp);
+    let manifest =
+        icedog_core::store::mcp_manifest(&env.paths.store_dir().join("tavily-mcp")).unwrap();
+    assert_eq!(manifest["command"], "npx");
+    assert_eq!(manifest["args"][0], "-y");
+    assert_eq!(manifest["args"][1], "tavily-mcp@latest");
+}
+
+#[test]
+fn infers_mcp_command_from_readme_config() {
+    let (tmp, env) = make_env();
+    let repo = tmp.path().join("tavily-mcp");
+    fs::create_dir_all(&repo).unwrap();
+    fs::write(
+        repo.join("README.md"),
+        "# Tavily\n\n```json\n{\n  \"mcpServers\": {\n    \"tavily-mcp\": {\n      \"command\": \"npx\",\n      \"args\": [\"-y\", \"tavily-mcp@latest\"],\n      \"env\": { \"TAVILY_API_KEY\": \"your-api-key-here\" }\n    }\n  }\n}\n```\n",
+    )
+    .unwrap();
+
+    ops::import_package(&env, &repo.to_string_lossy(), None, None).unwrap();
+    let graph = ops::get_graph(&env).unwrap();
+    let pkg = &graph.packages[0];
+    assert_eq!(pkg.kind, icedog_core::model::PackageKind::Mcp);
+    assert_eq!(pkg.name, "tavily-mcp");
+    let manifest =
+        icedog_core::store::mcp_manifest(&env.paths.store_dir().join("tavily-mcp")).unwrap();
+    assert_eq!(manifest["command"], "npx");
+    assert_eq!(manifest["args"][1], "tavily-mcp@latest");
+    assert_eq!(manifest["env"]["TAVILY_API_KEY"], "your-api-key-here");
+}
+
+#[test]
+fn infers_mcp_command_from_package_json() {
+    let (tmp, env) = make_env();
+    let repo = tmp.path().join("demo-mcp-server");
+    fs::create_dir_all(&repo).unwrap();
+    fs::write(
+        repo.join("package.json"),
+        "{\n  \"name\": \"demo-mcp-server\",\n  \"version\": \"1.0.0\",\n  \"bin\": { \"demo-mcp-server\": \"build/index.js\" },\n  \"dependencies\": { \"@modelcontextprotocol/sdk\": \"^1.0.0\" }\n}\n",
+    )
+    .unwrap();
+
+    ops::import_package(&env, &repo.to_string_lossy(), None, None).unwrap();
+    let graph = ops::get_graph(&env).unwrap();
+    let pkg = &graph.packages[0];
+    assert_eq!(pkg.kind, icedog_core::model::PackageKind::Mcp);
+    assert_eq!(pkg.name, "demo-mcp-server");
+    let manifest =
+        icedog_core::store::mcp_manifest(&env.paths.store_dir().join("demo-mcp-server")).unwrap();
+    assert_eq!(manifest["command"], "npx");
+    assert_eq!(manifest["args"][1], "demo-mcp-server");
+}

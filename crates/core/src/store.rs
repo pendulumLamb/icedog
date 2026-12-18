@@ -159,16 +159,280 @@ pub fn clone_url(source: &PackageSource) -> Option<String> {
     match source {
         PackageSource::Github { repo, .. } => Some(format!("https://github.com/{repo}.git")),
         PackageSource::Git { url, .. } => Some(url.clone()),
-        PackageSource::Local { .. } => None,
+        PackageSource::Local { .. } | PackageSource::Command { .. } => None,
     }
 }
 
 fn is_git_source(source: &PackageSource) -> bool {
-    !matches!(source, PackageSource::Local { .. })
+    matches!(
+        source,
+        PackageSource::Github { .. } | PackageSource::Git { .. }
+    )
 }
 
-fn run_command(mut command: Command, label: &str) -> Result<String> {
-    let output = command
+const COMMAND_RUNNERS: [&str; 15] = [
+    "npx", "bunx", "pnpx", "uvx", "uv", "pipx", "node", "python", "python3", "deno", "docker",
+    "npm", "pnpm", "yarn", "cargo",
+];
+
+pub fn split_command(input: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut quote: Option<char> = None;
+    let mut pending = false;
+    for ch in input.chars() {
+        match quote {
+            Some(q) if ch == q => quote = None,
+            Some(_) => current.push(ch),
+            None if ch == '"' || ch == '\'' => {
+                quote = Some(ch);
+                pending = true;
+            }
+            None if ch.is_whitespace() => {
+                if pending {
+                    tokens.push(std::mem::take(&mut current));
+                    pending = false;
+                }
+            }
+            None => {
+                current.push(ch);
+                pending = true;
+            }
+        }
+    }
+    if pending {
+        tokens.push(current);
+    }
+    tokens
+}
+
+/// Returns the tokenized launch command when the input is a shell command rather
+/// than a package address.
+pub fn command_tokens(input: &str) -> Option<Vec<String>> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() || trimmed.lines().count() > 1 || Path::new(trimmed).exists() {
+        return None;
+    }
+    let tokens = split_command(trimmed);
+    if tokens.len() < 2 {
+        return None;
+    }
+    let exe = tokens[0].rsplit(['/', '\\']).next().unwrap_or(&tokens[0]);
+    let exe = exe.trim_end_matches(".exe");
+    (COMMAND_RUNNERS.contains(&exe) || exe == "sh" || exe == "bash").then_some(tokens)
+}
+
+/// Picks a repository address out of a launch command, e.g. `npx skills add <url>`.
+pub fn command_repo(tokens: &[String]) -> Option<String> {
+    tokens.iter().skip(1).find_map(|token| {
+        if token.starts_with("http://") || token.starts_with("https://") || token.starts_with("git@")
+        {
+            return Some(token.clone());
+        }
+        if token.starts_with('-')
+            || token.starts_with('@')
+            || token.starts_with('.')
+            || token.contains(':')
+            || token.contains('\\')
+        {
+            return None;
+        }
+        let parts: Vec<&str> = token.split('/').collect();
+        if parts.len() == 2
+            && !parts[0].is_empty()
+            && !parts[1].is_empty()
+            && !parts[0].contains('.')
+            && !parts[1].contains('.')
+        {
+            return Some(token.clone());
+        }
+        None
+    })
+}
+
+pub fn command_package_name(command: &str) -> String {
+    let tokens = split_command(command);
+    for token in tokens.iter().skip(1) {
+        if token.starts_with('-') {
+            continue;
+        }
+        let base = token.rsplit('/').next().unwrap_or(token);
+        let base = base.split('@').next().unwrap_or(base);
+        let base = base.trim_end_matches(".exe");
+        if !base.is_empty() {
+            return sanitize_id(base);
+        }
+    }
+    format!("mcp-{}", &hash_text(command)[..8])
+}
+
+pub fn stage_command_package(command: &str, cache_dir: &Path) -> Result<StagedPackage> {
+    let tokens = split_command(command);
+    let exe = tokens
+        .first()
+        .cloned()
+        .ok_or_else(|| CoreError::msg("package source is empty"))?;
+    let mut manifest = toml::value::Table::new();
+    manifest.insert("command".to_string(), toml::Value::String(exe));
+    manifest.insert(
+        "args".to_string(),
+        toml::Value::Array(
+            tokens[1..]
+                .iter()
+                .cloned()
+                .map(toml::Value::String)
+                .collect(),
+        ),
+    );
+    let text = toml::to_string(&toml::Value::Table(manifest))
+        .map_err(|err| CoreError::msg(err.to_string()))?;
+    let temp = unique_temp_dir(cache_dir, "stage")?;
+    if let Err(err) = fs::write(temp.join("mcp.toml"), text) {
+        let _ = fs::remove_dir_all(&temp);
+        return Err(err.into());
+    }
+    let digest = digest_dir(&temp)?;
+    Ok(StagedPackage {
+        dir: temp,
+        kind: PackageKind::Mcp,
+        digest,
+        commit: None,
+        default_name: Some(command_package_name(command)),
+    })
+}
+
+fn json_to_toml(value: &serde_json::Value) -> Option<toml::Value> {
+    Some(match value {
+        serde_json::Value::String(text) => toml::Value::String(text.clone()),
+        serde_json::Value::Bool(flag) => toml::Value::Boolean(*flag),
+        serde_json::Value::Number(number) => {
+            if let Some(int) = number.as_i64() {
+                toml::Value::Integer(int)
+            } else {
+                toml::Value::Float(number.as_f64()?)
+            }
+        }
+        serde_json::Value::Array(items) => toml::Value::Array(
+            items.iter().map(json_to_toml).collect::<Option<Vec<_>>>()?,
+        ),
+        serde_json::Value::Object(map) => toml::Value::Table(
+            map.iter()
+                .map(|(key, item)| json_to_toml(item).map(|value| (key.clone(), value)))
+                .collect::<Option<toml::value::Table>>()?,
+        ),
+        serde_json::Value::Null => return None,
+    })
+}
+
+fn server_entry(value: &serde_json::Value) -> Option<serde_json::Value> {
+    let map = value.as_object()?;
+    if map.contains_key("command") || map.contains_key("url") {
+        return Some(value.clone());
+    }
+    if let Some(servers) = map.get("mcpServers").and_then(|item| item.as_object()) {
+        if let Some(entry) = servers.values().next() {
+            return server_entry(entry);
+        }
+    }
+    map.values().find_map(server_entry)
+}
+
+fn mcp_manifest_from_text(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    for (index, byte) in bytes.iter().enumerate() {
+        if *byte != b'{' {
+            continue;
+        }
+        let mut depth = 0usize;
+        let mut end = None;
+        for (offset, current) in bytes[index..].iter().enumerate() {
+            match current {
+                b'{' => depth += 1,
+                b'}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = Some(index + offset + 1);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(end) = end else { continue };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&text[index..end]) else {
+            continue;
+        };
+        let Some(entry) = server_entry(&value) else {
+            continue;
+        };
+        let Some(table) = entry.as_object() else {
+            continue;
+        };
+        let toml_value = table
+            .iter()
+            .map(|(key, item)| json_to_toml(item).map(|value| (key.clone(), value)))
+            .collect::<Option<toml::value::Table>>()?;
+        if let Ok(rendered) = toml::to_string(&toml::Value::Table(toml_value)) {
+            return Some(rendered);
+        }
+    }
+    None
+}
+
+/// Derives an MCP manifest from a repository that ships no `mcp.toml`, using
+/// `package.json` first and documented `mcpServers` snippets second.
+fn repo_mcp_manifest(src: &Path) -> Option<String> {
+    if let Some(manifest) = npm_mcp_manifest(src) {
+        return Some(manifest);
+    }
+    let Ok(entries) = fs::read_dir(src) else {
+        return None;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let is_markdown = matches!(
+            path.extension().and_then(|e| e.to_str()),
+            Some("md") | Some("MD") | Some("markdown")
+        );
+        if !is_markdown {
+            continue;
+        }
+        let name = path
+            .file_name()
+            .map(|value| value.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        if !name.starts_with("readme") {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(&path) else {
+            continue;
+        };
+        if let Some(manifest) = mcp_manifest_from_text(&text) {
+            return Some(manifest);
+        }
+    }
+    None
+}
+
+fn npm_mcp_manifest(src: &Path) -> Option<String> {
+    let text = fs::read_to_string(src.join("package.json")).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let name = value.get("name")?.as_str()?.trim();
+    if name.is_empty() {
+        return None;
+    }
+    let has_bin = value.get("bin").is_some();
+    let mentions_mcp = text.contains("modelcontextprotocol") || text.contains("\"mcp\"");
+    if !has_bin && !mentions_mcp {
+        return None;
+    }
+    Some(format!(
+        "command = \"npx\"\nargs = [\"-y\", {}]\n",
+        toml::Value::String(name.to_string())
+    ))
+}
+
+fn run_command(mut command: Command, label: &str) -> Result<String> {    let output = command
         .output()
         .map_err(|e| CoreError::msg(format!("{label} failed to start: {e}")))?;
     if !output.status.success() {
@@ -566,6 +830,8 @@ fn populate_staging(src: &Path, dest: &Path) -> Result<()> {
                     copy_source_tree(&dir, &dest.join(name))?;
                 }
             }
+        } else if let Some(manifest) = repo_mcp_manifest(src) {
+            fs::write(dest.join("mcp.toml"), manifest)?;
         } else {
             return Err(CoreError::msg("package must contain SKILL.md or mcp.toml"));
         }

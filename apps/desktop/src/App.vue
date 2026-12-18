@@ -930,6 +930,19 @@ async function checkDoctor() {
           <DialogDescription>{{ t("import.description") }}</DialogDescription>
         </DialogHeader>
         <div class="space-y-3">
+          <div
+            class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs leading-relaxed text-muted-foreground"
+          >
+            <span class="font-medium text-foreground/80">{{ t("import.hintAddressLabel") }}</span>
+            <span>{{ t("import.hintAddress") }}</span>
+            <span class="font-medium text-foreground/80">{{ t("import.hintCommandLabel") }}</span>
+            <span>
+              {{ t("import.hintCommand") }}
+              <code class="rounded bg-muted px-1 py-0.5 font-mono text-[11px] text-foreground">npx -y tavily-mcp</code>
+            </span>
+            <span class="font-medium text-foreground/80">{{ t("import.hintInferLabel") }}</span>
+            <span>{{ t("import.hintInfer") }}</span>
+          </div>
           <div class="space-y-1.5">
             <label class="text-xs font-medium">{{ t("import.source") }}</label>
             <div class="flex gap-2">

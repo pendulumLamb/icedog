@@ -27,6 +27,9 @@ pub enum PackageSource {
         #[serde(default = "default_subpath")]
         path: String,
     },
+    Command {
+        command: String,
+    },
 }
 
 fn default_subpath() -> String {
@@ -36,7 +39,7 @@ fn default_subpath() -> String {
 impl PackageSource {
     pub fn subpath(&self) -> &str {
         match self {
-            PackageSource::Local { .. } => ".",
+            PackageSource::Local { .. } | PackageSource::Command { .. } => ".",
             PackageSource::Github { path, .. } | PackageSource::Git { path, .. } => path,
         }
     }
@@ -58,6 +61,7 @@ impl PackageSource {
                     format!("git: {url}/{path}")
                 }
             }
+            PackageSource::Command { command } => format!("cmd: {command}"),
         }
     }
 }

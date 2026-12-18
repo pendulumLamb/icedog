@@ -6,7 +6,7 @@
 
 ## 当前能力
 
-- 导入本地目录或 git/GitHub 仓库中的 skill（`SKILL.md`）与 MCP（`mcp.toml`）包；目录下有多个 skill 子目录时会合成一个多 skill 包（如 `apifox-*` → `apifox`）；远程来源默认安装最新 tag，重复导入同名包会更新现有快照
+- 导入本地目录或 git/GitHub 仓库中的 skill（`SKILL.md`）与 MCP（`mcp.toml`）包；也可以直接粘贴启动命令（`npx -y tavily-mcp`），仓库缺少 `mcp.toml` 时会从 `package.json` / README 里推断启动命令；目录下有多个 skill 子目录时会合成一个多 skill 包（如 `apifox-*` → `apifox`）；远程来源默认安装最新 tag，重复导入同名包会更新现有快照
 - 原子配置：一个配置只对应一个包，可启用/停用，可绑定多个 Agent；skill 包可在配置内逐个开关具体 skill（新建配置只需填写配置名）
 - 写入 Kimi Code / Claude Code：包内每个 skill 分别通过目录链接写入（Windows junction / Unix symlink），MCP 合并托管条目并保留原配置
 - 桌面端：右键画布添加包；节点尾巴拉线松开弹出操作菜单；点击节点/连线打开右侧抽屉；抽屉底部带删除确认

@@ -62,11 +62,13 @@
 - 导入时把内容复制到 `store/<package>/`，之后不依赖原路径。
 - 远程来源默认安装**最新版本**：从仓库 tags 中选创建时间最新的非 prerelease tag；若仓库没有 tag，则使用默认分支 HEAD。
 - **skill 包**：
-  - 单 skill：根目录直接包含 `SKILL.md`。导入时扫描同一父目录下其他含 `SKILL.md` 的同级 skill 目录的 Markdown，按 `../<skill>/SKILL.md` 这类相对引用建立无向关系，把与入口 skill 连通的同级 skill 自动收进同一个多 skill 包；未显式指定包名时默认取共同前缀（如 `apifox-*` → `apifox`）。
-  - 多 skill 集合：所选目录根下没有 `SKILL.md`/`mcp.toml`，但有多个带 `SKILL.md` 的直接子目录，则整体作为一个包导入。
+  - 单 skill：根目录直接包含 `SKILL.md`，整个目录作为一个包导入，不再扫描同级 skill 的 Markdown 引用关系。
+  - 多 skill 集合：所选目录根下没有 `SKILL.md`/`mcp.toml`，但有多个带 `SKILL.md` 的直接子目录，则整体作为一个包导入；未显式指定包名时默认取共同前缀（如 `apifox-*` → `apifox`）。
   - 插件 / 嵌套仓库：根目录没有 `SKILL.md`/`mcp.toml` 且直接子目录也不是 skill 时，会读取 `.claude-plugin/plugin.json`、`.kimi-plugin/plugin.json`、`.codex-plugin/plugin.json` 里的 `skills` 路径，或依次尝试 `.claude/skills`、`.agents/skills`、`skills`，把其中的 skill 集合整体收进一个多 skill 包；未显式指定包名时优先使用插件清单的 `name`，否则取仓库/目录名。
   - 多 skill 包快照布局为 `store/<package>/<skill-name>/...`。
 - **MCP 包**：目录内包含 `mcp.toml`（含 `command` 或 `url`）；`name`、`description` 不写入 Agent 配置，其余字段转换为 MCP server 条目。
+- **直接粘贴启动命令**：来源字段也可以是一条启动命令（`npx`、`uvx`、`docker`、`node`、`python` 等作为首个 token）。命令里带仓库地址（URL 或 `owner/repo`）时按该仓库导入；否则用命令本身生成 MCP 包，`mcp.toml` 写入 `command` 与其余 token 作为 `args`，包名取命令里第一个非选项参数（如 `npx -y tavily-mcp@latest` → `tavily-mcp`）。
+- **仓库缺少 `mcp.toml`**：导入 MCP 源码仓库时先看根目录 `package.json`（有 `bin` 或依赖含 `modelcontextprotocol` 时用 `npx -y <name>`），再在根目录 README 里找 `mcpServers` 配置片段（`command`/`args`/`env` 或 `url`），据此生成 `mcp.toml`。
 - 同时存在 `SKILL.md` 与 `mcp.toml`，或都不满足以上任一条件时，导入失败。
 - 重新导入同名包：类型必须一致，先生成新快照再原子替换 store 目录与 state 中的 digest/commit，并自动 apply 到已绑定的 Agent。
 - 旧版 `state.toml`（带 `versions` 字段的四层模型）加载时会自动迁移：选择其中一个版本目录提升为 `store/<package>/`，去掉配置里的 `version` 字段并写入 `schema_version = 2`。

@@ -253,6 +253,7 @@ fn derive_package_name(input: &str, name: Option<String>, source: &PackageSource
                     .to_string()
             }
         }
+        PackageSource::Command { command } => store::command_package_name(command),
     };
     let _ = input;
     store::sanitize_id(&candidate)
@@ -314,11 +315,26 @@ fn stage_source(env: &AdapterEnv, source: &PackageSource) -> Result<store::Stage
         PackageSource::Local { path } => {
             store::stage_local_package(path, ".", &env.paths.cache_dir())
         }
+        PackageSource::Command { command } => {
+            store::stage_command_package(command, &env.paths.cache_dir())
+        }
         _ => {
             let latest = store::latest_remote_tag(source, &env.paths.cache_dir())?;
             store::stage_git_package(source, latest.as_deref(), &env.paths.cache_dir())
         }
     }
+}
+
+fn import_source(input: &str, subpath: Option<String>) -> Result<PackageSource> {
+    if let Some(tokens) = store::command_tokens(input) {
+        if let Some(repo) = store::command_repo(&tokens) {
+            return store::parse_source(&repo, subpath);
+        }
+        return Ok(PackageSource::Command {
+            command: input.trim().to_string(),
+        });
+    }
+    store::parse_source(input, subpath)
 }
 
 fn replace_store_snapshot(
@@ -361,7 +377,7 @@ pub fn import_package(
     name: Option<String>,
     subpath: Option<String>,
 ) -> Result<ImportOutcome> {
-    let source = store::parse_source(input, subpath)?;
+    let source = import_source(input, subpath)?;
     let explicit_name = name
         .as_deref()
         .map(str::trim)
