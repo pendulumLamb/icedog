@@ -3,8 +3,11 @@ import { computed, ref } from "vue";
 import { toast } from "vue-sonner";
 import {
   Bot,
+  ChevronDown,
+  FileText,
   Link2,
   Package,
+  Pencil,
   RefreshCw,
   SlidersHorizontal,
   Trash2,
@@ -17,16 +20,19 @@ import {
   deleteAgent,
   deleteConfig,
   deletePackage,
+  renameConfig,
   setConfigEnabled,
+  setConfigSkillEnabled,
   unbindAgentConfig,
   type AgentNode,
   type ConfigNode,
   type PackageNode,
 } from "@/api";
 import { useGraphStore } from "@/stores/graph";
-import { agentDisplayLabel, t } from "@/lib/i18n";
+import { agentDisplayLabel, localizeError, t } from "@/lib/i18n";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import {
   Dialog,
   DialogContent,
@@ -73,6 +79,71 @@ const confirmDelete = ref<{
 } | null>(null);
 const deleting = ref(false);
 const checkingUpdate = ref(false);
+const togglingSkill = ref<string | null>(null);
+const expandedSkills = ref<Record<string, boolean>>({});
+
+function toggleSkillExpanded(name: string) {
+  expandedSkills.value = { ...expandedSkills.value, [name]: !expandedSkills.value[name] };
+}
+const renameOpen = ref(false);
+const renameValue = ref("");
+const renaming = ref(false);
+
+function openRenameConfig() {
+  const data = nodeData.value;
+  if (!data || data.kind !== "config") return;
+  renameValue.value = data.item.name;
+  renameOpen.value = true;
+}
+
+async function submitRenameConfig() {
+  const data = nodeData.value;
+  if (!data || data.kind !== "config" || renaming.value) return;
+  const next = renameValue.value.trim();
+  if (!next) {
+    toast.error(t("config.required"));
+    return;
+  }
+  if (next === data.item.name) {
+    renameOpen.value = false;
+    return;
+  }
+  renaming.value = true;
+  try {
+    const ok = await store.runAction(
+      () => renameConfig(data.item.name, next),
+      t("inspector.renamedConfig", { name: next }),
+    );
+    if (ok) {
+      renameOpen.value = false;
+      store.selectNode(`cfg:${next}`);
+    }
+  } finally {
+    renaming.value = false;
+  }
+}
+
+const configPackage = computed<PackageNode | null>(() => {
+  const data = nodeData.value;
+  if (!data || data.kind !== "config" || !store.snapshot) return null;
+  return store.snapshot.packages.find((pkg) => pkg.name === data.item.package) ?? null;
+});
+
+const configSkills = computed(() => {
+  const data = nodeData.value;
+  const pkg = configPackage.value;
+  if (!data || data.kind !== "config" || !pkg || pkg.kind !== "skill") return [];
+  const disabled = new Set(data.item.disabledSkills ?? []);
+  return (pkg.skillNames ?? []).map((name) => ({
+    name,
+    description: pkg.skillDescriptions?.[name] ?? "",
+    enabled: !disabled.has(name),
+  }));
+});
+
+const enabledSkillCount = computed(
+  () => configSkills.value.filter((skill) => skill.enabled).length,
+);
 
 const boundAgents = computed(() => {
   const data = nodeData.value;
@@ -200,6 +271,17 @@ async function toggleSelectedConfig(enabled: boolean) {
   );
 }
 
+async function toggleConfigSkill(skill: string, enabled: boolean) {
+  const data = nodeData.value;
+  if (!data || data.kind !== "config" || togglingSkill.value) return;
+  togglingSkill.value = skill;
+  await store.runAction(
+    () => setConfigSkillEnabled(data.item.name, skill, enabled),
+    t(enabled ? "config.skillEnabledToast" : "config.skillDisabledToast", { name: skill }),
+  );
+  togglingSkill.value = null;
+}
+
 async function bindConfigToAgent(agentId: string, config: string) {
   await store.runAction(() => bindAgentConfig(agentId, config), t("toast.bound"));
 }
@@ -222,7 +304,7 @@ async function checkPackageUpdateAction() {
       toast.info(t("package.latestToast", { name }));
     }
   } catch (err) {
-    toast.error(err instanceof Error ? err.message : String(err));
+    toast.error(localizeError(err));
   } finally {
     checkingUpdate.value = false;
   }
@@ -259,6 +341,17 @@ async function removeApplyEdge() {
               <template v-else-if="nodeData.kind === 'config'">{{ nodeData.item.name }}</template>
               <template v-else>{{ agentDisplayLabel(nodeData.item) }}</template>
             </SheetTitle>
+            <Button
+              v-if="nodeData.kind === 'config'"
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              :aria-label="t('inspector.renameConfig')"
+              :title="t('inspector.renameConfig')"
+              @click="openRenameConfig"
+            >
+              <Pencil class="size-3" />
+            </Button>
             <Badge v-if="nodeData.kind === 'package'" variant="outline">
               {{ nodeData.item.kind === "skill" ? "skill" : "MCP" }}
             </Badge>
@@ -335,6 +428,54 @@ async function removeApplyEdge() {
                 :model-value="nodeData.item.enabled"
                 @update:model-value="toggleSelectedConfig"
               />
+            </div>
+
+            <div v-if="configSkills.length > 0" class="space-y-2">
+              <div class="flex items-center justify-between">
+                <div class="text-xs font-medium text-muted-foreground">{{ t("inspector.skills") }}</div>
+                <span class="text-[11px] tabular-nums text-muted-foreground">
+                  {{ enabledSkillCount }} / {{ configSkills.length }}
+                </span>
+              </div>
+              <div class="divide-y divide-border rounded-md border border-border">
+                <div
+                  v-for="skill in configSkills"
+                  :key="skill.name"
+                  class="flex items-start justify-between gap-3 px-3 py-2.5"
+                >
+                  <div class="flex min-w-0 items-start gap-2">
+                    <FileText class="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
+                    <div class="min-w-0">
+                      <button
+                        type="button"
+                        class="flex w-full cursor-pointer items-center gap-1 text-left"
+                        :aria-expanded="!!expandedSkills[skill.name]"
+                        @click="toggleSkillExpanded(skill.name)"
+                      >
+                        <span class="truncate font-mono text-xs font-medium">{{ skill.name }}</span>
+                        <ChevronDown
+                          v-if="skill.description"
+                          class="size-3 shrink-0 text-muted-foreground transition-transform"
+                          :class="expandedSkills[skill.name] && 'rotate-180'"
+                        />
+                      </button>
+                      <div
+                        v-if="skill.description"
+                        class="mt-0.5 text-[11px] leading-relaxed text-muted-foreground"
+                        :class="!expandedSkills[skill.name] && 'line-clamp-2'"
+                      >
+                        {{ skill.description }}
+                      </div>
+                    </div>
+                  </div>
+                  <Switch
+                    :model-value="skill.enabled"
+                    :disabled="togglingSkill !== null"
+                    :aria-label="skill.name"
+                    @update:model-value="(value: boolean) => toggleConfigSkill(skill.name, value)"
+                  />
+                </div>
+              </div>
             </div>
 
             <Separator />
@@ -518,6 +659,37 @@ async function removeApplyEdge() {
       </template>
     </SheetContent>
   </Sheet>
+
+  <Dialog
+    :open="renameOpen"
+    @update:open="(navOpen: boolean) => { if (!navOpen && !renaming) renameOpen = false }"
+  >
+    <DialogContent class="sm:max-w-sm">
+      <DialogHeader>
+        <DialogTitle>{{ t("inspector.renameConfigTitle") }}</DialogTitle>
+        <DialogDescription>{{ t("inspector.renameConfigDescription") }}</DialogDescription>
+      </DialogHeader>
+      <Input
+        v-model="renameValue"
+        :placeholder="t('config.namePlaceholder')"
+        @keydown.enter="submitRenameConfig"
+      />
+      <DialogFooter>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          :disabled="renaming"
+          @click="renameOpen = false"
+        >
+          {{ t("inspector.cancel") }}
+        </Button>
+        <Button type="button" size="sm" :disabled="renaming" @click="submitRenameConfig">
+          {{ renaming ? t("inspector.saving") : t("inspector.save") }}
+        </Button>
+      </DialogFooter>
+    </DialogContent>
+  </Dialog>
 
   <Dialog
     :open="confirmDelete !== null"

@@ -297,46 +297,37 @@ configs = ["demo-cfg"]
 }
 
 #[test]
-fn groups_referenced_sibling_skills_into_one_bundle() {
+fn config_can_toggle_individual_skills() {
     let (tmp, env) = make_env();
     let skills_root = tmp.path().join("skills");
-    let branch = skills_root.join("apifox-branch");
-    let cli = skills_root.join("apifox-cli");
-    let test_case = skills_root.join("apifox-test-case");
-    let other = skills_root.join("unrelated-skill");
-    write_skill(&branch, "apifox-branch");
+    let alpha = skills_root.join("bundle-alpha");
+    let beta = skills_root.join("bundle-beta");
+    fs::create_dir_all(&alpha).unwrap();
     fs::write(
-        branch.join("SKILL.md"),
-        "---\nname: apifox-branch\n---\n\n先阅读 `../apifox-cli/SKILL.md`。\n",
+        alpha.join("SKILL.md"),
+        "---\nname: bundle-alpha\ndescription: \"Alpha 功能\"\n---\n\nSee ../bundle-beta/SKILL.md\n",
     )
     .unwrap();
-    write_skill(&cli, "apifox-cli");
-    write_skill(&test_case, "apifox-test-case");
+    fs::create_dir_all(&beta).unwrap();
     fs::write(
-        test_case.join("SKILL.md"),
-        "---\nname: apifox-test-case\n---\n\n参考 `../apifox-cli/SKILL.md`。\n",
+        beta.join("SKILL.md"),
+        "---\nname: bundle-beta\ndescription: >\n  Beta folded\n  description\n---\n\nHello\n",
     )
     .unwrap();
-    write_skill(&other, "unrelated-skill");
 
-    let first = ops::import_package(&env, &branch.to_string_lossy(), None, None).unwrap();
-    assert!(first.already_imported_into.is_none());
-    assert!(!first.updated);
-    let duplicate = ops::import_package(&env, &test_case.to_string_lossy(), None, None).unwrap();
-    assert_eq!(duplicate.already_imported_into.as_deref(), Some("apifox"));
+    let imported = ops::import_package(&env, &skills_root.to_string_lossy(), None, None).unwrap();
+    assert!(imported.already_imported_into.is_none());
     let graph = ops::get_graph(&env).unwrap();
-    assert_eq!(graph.packages.len(), 1);
     let pkg = &graph.packages[0];
-    assert_eq!(pkg.name, "apifox");
-    assert_eq!(pkg.kind, icedog_core::model::PackageKind::Skill);
+    assert_eq!(pkg.name, "bundle");
     assert_eq!(
-        pkg.skill_names,
-        vec!["apifox-branch", "apifox-cli", "apifox-test-case"]
+        pkg.skill_descriptions.get("bundle-alpha").map(String::as_str),
+        Some("Alpha 功能")
     );
-    let snapshot = env.paths.store_dir().join("apifox");
-    assert!(snapshot.join("apifox-branch").join("SKILL.md").is_file());
-    assert!(snapshot.join("apifox-cli").join("SKILL.md").is_file());
-    assert!(!snapshot.join("unrelated-skill").exists());
+    assert_eq!(
+        pkg.skill_descriptions.get("bundle-beta").map(String::as_str),
+        Some("Beta folded description")
+    );
 
     let project = tmp.path().join("project");
     fs::create_dir_all(&project).unwrap();
@@ -345,20 +336,126 @@ fn groups_referenced_sibling_skills_into_one_bundle() {
         "claude-code:project:{}",
         icedog_core::store::path_string(&project.canonicalize().unwrap())
     );
-    ops::create_config(&env, "apifox-cfg", "apifox").unwrap();
-    ops::bind_agent_config(&env, &agent_id, "apifox-cfg").unwrap();
+    ops::create_config(&env, "bundle-cfg", "bundle").unwrap();
+    ops::bind_agent_config(&env, &agent_id, "bundle-cfg").unwrap();
     let skills_dir = project.join(".claude").join("skills");
-    for name in ["apifox-branch", "apifox-cli", "apifox-test-case"] {
-        assert!(skills_dir.join(name).join("SKILL.md").is_file());
-    }
-    assert!(!skills_dir.join("unrelated-skill").exists());
+    assert!(skills_dir.join("bundle-alpha").join("SKILL.md").is_file());
+    assert!(skills_dir.join("bundle-beta").join("SKILL.md").is_file());
 
-    ops::set_config_enabled(&env, "apifox-cfg", false).unwrap();
-    for name in ["apifox-branch", "apifox-cli", "apifox-test-case"] {
-        assert!(!skills_dir.join(name).exists());
-    }
-    ops::set_config_enabled(&env, "apifox-cfg", true).unwrap();
-    assert!(skills_dir.join("apifox-cli").join("SKILL.md").is_file());
+    let graph = ops::set_config_skill_enabled(&env, "bundle-cfg", "bundle-beta", false).unwrap();
+    assert_eq!(graph.configs[0].disabled_skills, vec!["bundle-beta"]);
+    assert!(skills_dir.join("bundle-alpha").join("SKILL.md").is_file());
+    assert!(!skills_dir.join("bundle-beta").exists());
+    let agent = graph
+        .agents
+        .iter()
+        .find(|a| a.id == format!("agent:{agent_id}"))
+        .unwrap();
+    assert_eq!(agent.status, "ok");
+
+    assert!(ops::set_config_skill_enabled(&env, "bundle-cfg", "nope", false).is_err());
+
+    let graph = ops::set_config_skill_enabled(&env, "bundle-cfg", "bundle-alpha", false).unwrap();
+    let agent = graph
+        .agents
+        .iter()
+        .find(|a| a.id == format!("agent:{agent_id}"))
+        .unwrap();
+    assert_eq!(agent.status, "empty");
+    assert!(!skills_dir.join("bundle-alpha").exists());
+
+    let graph = ops::set_config_skill_enabled(&env, "bundle-cfg", "bundle-alpha", true).unwrap();
+    assert!(graph.configs[0].disabled_skills.contains(&"bundle-beta".to_string()));
+    assert!(!graph.configs[0].disabled_skills.contains(&"bundle-alpha".to_string()));
+    assert!(skills_dir.join("bundle-alpha").join("SKILL.md").is_file());
+    assert!(!skills_dir.join("bundle-beta").exists());
+}
+
+#[test]
+fn rename_config_updates_agent_bindings() {
+    let (tmp, env) = make_env();
+    let skill_src = tmp.path().join("src-skill");
+    write_skill(&skill_src, "demo");
+    ops::import_package(
+        &env,
+        &skill_src.to_string_lossy(),
+        Some("demo".to_string()),
+        None,
+    )
+    .unwrap();
+    let project = tmp.path().join("project");
+    fs::create_dir_all(&project).unwrap();
+    ops::add_project_agent(&env, "claude-code", &project.to_string_lossy()).unwrap();
+    let agent_id = format!(
+        "claude-code:project:{}",
+        icedog_core::store::path_string(&project.canonicalize().unwrap())
+    );
+    ops::create_config(&env, "old-cfg", "demo").unwrap();
+    ops::bind_agent_config(&env, &agent_id, "old-cfg").unwrap();
+
+    let graph = ops::rename_config(&env, "old-cfg", "new-cfg").unwrap();
+    assert_eq!(graph.configs.len(), 1);
+    assert_eq!(graph.configs[0].name, "new-cfg");
+    assert_eq!(graph.configs[0].id, "cfg:new-cfg");
+    let agent = graph
+        .agents
+        .iter()
+        .find(|a| a.id == format!("agent:{agent_id}"))
+        .unwrap();
+    assert_eq!(agent.configs, vec!["new-cfg"]);
+    assert!(project
+        .join(".claude")
+        .join("skills")
+        .join("demo")
+        .join("SKILL.md")
+        .is_file());
+
+    assert!(ops::rename_config(&env, "missing", "x").is_err());
+    ops::create_config(&env, "other", "demo").unwrap();
+    assert!(ops::rename_config(&env, "new-cfg", "other").is_err());
+    assert!(ops::rename_config(&env, "new-cfg", "new-cfg").is_err());
+}
+
+#[test]
+fn imports_plugin_root_with_nested_skill_collection() {
+    let (tmp, env) = make_env();
+    let repo = tmp.path().join("ui-ux-pro-max-skill");
+    fs::create_dir_all(repo.join(".claude-plugin")).unwrap();
+    fs::write(
+        repo.join(".claude-plugin/plugin.json"),
+        r#"{ "name": "ui-ux-pro-max", "skills": "./.claude/skills/" }"#,
+    )
+    .unwrap();
+    let skills = repo.join(".claude/skills");
+    write_skill(&skills.join("ui-ux-pro-max"), "ui-ux-pro-max");
+    write_skill(&skills.join("brand"), "brand");
+
+    let outcome = ops::import_package(&env, &repo.to_string_lossy(), None, None).unwrap();
+    assert!(outcome.already_imported_into.is_none());
+    let graph = ops::get_graph(&env).unwrap();
+    assert_eq!(graph.packages.len(), 1);
+    let pkg = &graph.packages[0];
+    assert_eq!(pkg.name, "ui-ux-pro-max");
+    assert_eq!(pkg.kind, icedog_core::model::PackageKind::Skill);
+    assert_eq!(pkg.skill_names, vec!["brand", "ui-ux-pro-max"]);
+    let store_root = env.paths.store_dir().join("ui-ux-pro-max");
+    assert!(store_root.join("ui-ux-pro-max").join("SKILL.md").is_file());
+    assert!(store_root.join("brand").join("SKILL.md").is_file());
+}
+
+#[test]
+fn imports_repo_root_by_discovering_standard_skills_dir() {
+    let (tmp, env) = make_env();
+    let repo = tmp.path().join("my-skill-repo");
+    let skills = repo.join(".claude/skills");
+    write_skill(&skills.join("foo"), "foo");
+    write_skill(&skills.join("bar"), "bar");
+
+    ops::import_package(&env, &repo.to_string_lossy(), None, None).unwrap();
+    let graph = ops::get_graph(&env).unwrap();
+    let pkg = &graph.packages[0];
+    assert_eq!(pkg.name, "my-skill-repo");
+    assert_eq!(pkg.skill_names, vec!["bar", "foo"]);
 }
 
 #[test]

@@ -12,7 +12,7 @@ import {
   type LayoutData,
 } from "@/api";
 import { buildFlowGraph, type NewNodeAnchor } from "@/lib/layout";
-import { t } from "@/lib/i18n";
+import { localizeError, t } from "@/lib/i18n";
 
 export const useGraphStore = defineStore("graph", () => {
   const snapshot = ref<GraphSnapshot | null>(null);
@@ -149,8 +149,7 @@ export const useGraphStore = defineStore("graph", () => {
       const next = await fetchGraph();
       applySnapshot(next);
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      toast.error(t("toast.loadFailed", { message }));
+      toast.error(t("toast.loadFailed", { message: localizeError(err) }));
     } finally {
       loading.value = false;
     }
@@ -180,8 +179,7 @@ export const useGraphStore = defineStore("graph", () => {
       if (successMessage) toast.success(successMessage);
       return true;
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      toast.error(message);
+      toast.error(localizeError(err));
       return false;
     }
   }

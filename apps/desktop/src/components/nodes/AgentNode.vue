@@ -57,8 +57,8 @@ const statusLabel = computed(() => {
       )
     "
   >
-    <Handle type="target" :position="Position.Left" class="!size-2 !border-2 !border-background !bg-muted-foreground" />
-    <Handle type="source" :position="Position.Right" class="icedog-tail-handle" />
+    <Handle id="in" type="target" :position="Position.Left" class="!size-2 !border-2 !border-background !bg-muted-foreground" />
+    <Handle id="out" type="source" :position="Position.Right" class="icedog-tail-handle" />
     <div class="flex items-start gap-2">
       <div class="flex size-7 shrink-0 items-center justify-center rounded-md bg-secondary text-secondary-foreground">
         <Bot class="size-3.5" />

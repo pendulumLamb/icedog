@@ -68,6 +68,13 @@ enum ConfigCommand {
     Create { name: String, package: String },
     Enable { name: String },
     Disable { name: String },
+    Rename { name: String, new_name: String },
+    Skill {
+        name: String,
+        skill: String,
+        #[arg(long)]
+        disable: bool,
+    },
     Delete { name: String },
 }
 
@@ -106,11 +113,17 @@ fn print_snapshot(snapshot: &icedog_core::model::GraphSnapshot) {
     }
     println!("Configs ({}):", snapshot.configs.len());
     for cfg in &snapshot.configs {
+        let disabled = if cfg.disabled_skills.is_empty() {
+            String::new()
+        } else {
+            format!(" disabled_skills={}", cfg.disabled_skills.join(","))
+        };
         println!(
-            "  {} -> {} [{}] agents={}",
+            "  {} -> {} [{}{}] agents={}",
             cfg.name,
             cfg.package,
             if cfg.enabled { "enabled" } else { "disabled" },
+            disabled,
             cfg.agent_count
         );
     }
@@ -222,6 +235,18 @@ fn run() -> Result<(), Box<dyn Error>> {
             }
             ConfigCommand::Disable { name } => {
                 let snapshot = ops::set_config_enabled(&env, &name, false)?;
+                print_snapshot(&snapshot);
+            }
+            ConfigCommand::Rename { name, new_name } => {
+                let snapshot = ops::rename_config(&env, &name, &new_name)?;
+                print_snapshot(&snapshot);
+            }
+            ConfigCommand::Skill {
+                name,
+                skill,
+                disable,
+            } => {
+                let snapshot = ops::set_config_skill_enabled(&env, &name, &skill, !disable)?;
                 print_snapshot(&snapshot);
             }
             ConfigCommand::Delete { name } => {

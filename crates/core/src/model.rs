@@ -77,6 +77,8 @@ pub struct Config {
     pub package: String,
     #[serde(default = "default_true")]
     pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disabled_skills: Vec<String>,
 }
 
 fn default_true() -> bool {
@@ -150,6 +152,7 @@ pub struct PackageNode {
     pub digest: String,
     pub commit: Option<String>,
     pub skill_names: Vec<String>,
+    pub skill_descriptions: BTreeMap<String, String>,
     pub config_count: usize,
     pub reference_count: usize,
 }
@@ -162,6 +165,7 @@ pub struct ConfigNode {
     pub package: String,
     pub package_kind: PackageKind,
     pub enabled: bool,
+    pub disabled_skills: Vec<String>,
     pub agent_count: usize,
 }
 

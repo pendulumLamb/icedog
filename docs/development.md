@@ -18,7 +18,7 @@
 | 层 | 含义 | 关键字段 |
 |---|---|---|
 | 包 | 逻辑身份：一个 skill、一个多 skill 集合或一个 MCP；保存唯一一份最新快照 | 名称、类型（`skill` / `mcp`）、来源、digest、commit、skill 列表 |
-| 配置 | 原子配置：只对应一个包，可启用或停用 | `package`、`enabled` |
+| 配置 | 原子配置：只对应一个包，可整体启用/停用，并可逐项选择启用包内的哪些 skill | `package`、`enabled`、`disabled_skills` |
 | Agent | 实际消费者：某客户端的全局位置，或某项目内的某客户端 | 客户端、作用域（global / project）、目标路径、配置列表 |
 
 约束：
@@ -27,7 +27,7 @@
 2. **配置原子化**：一个配置只对应一个包，不混合多个包，也不能把 MCP 与 skill 放进同一配置。
 3. **一个 Agent 可以绑定多个原子配置，但每个包最多出现一次**；没有继承、优先级、覆盖、deny。
 4. **配置只保存包与启用状态**，不保存 MCP 环境变量、密钥、项目专属设置；这些内容留在各 Agent 原生配置里。
-5. **配置可以启用或停用**。停用后保留配置与 Agent 绑定关系，但停止向各 Agent 写入该项功能，并清理已写入的托管链接/条目；重新启用后自动恢复写入。
+5. **配置可以启用或停用**。停用后保留配置与 Agent 绑定关系，但停止向各 Agent 写入该项功能，并清理已写入的托管链接/条目；重新启用后自动恢复写入。skill 包还可以在配置内逐个开关具体 skill，关闭的 skill 不写入 Agent，已有链接会被清理；新导入或新增的 skill 默认启用。
 6. **被引用的对象不可删除**：被配置引用的包不可删，被 Agent 引用的配置不可删。
 7. **删除 Agent** 会清理该 Agent 中由 icedog 写入的托管内容并移除节点；全局 Agent 删除后写入 `ignored_agents`，不再自动探测显示。
 8. 图上的边只有两种，全部由状态推导：
@@ -64,6 +64,7 @@
 - **skill 包**：
   - 单 skill：根目录直接包含 `SKILL.md`。导入时扫描同一父目录下其他含 `SKILL.md` 的同级 skill 目录的 Markdown，按 `../<skill>/SKILL.md` 这类相对引用建立无向关系，把与入口 skill 连通的同级 skill 自动收进同一个多 skill 包；未显式指定包名时默认取共同前缀（如 `apifox-*` → `apifox`）。
   - 多 skill 集合：所选目录根下没有 `SKILL.md`/`mcp.toml`，但有多个带 `SKILL.md` 的直接子目录，则整体作为一个包导入。
+  - 插件 / 嵌套仓库：根目录没有 `SKILL.md`/`mcp.toml` 且直接子目录也不是 skill 时，会读取 `.claude-plugin/plugin.json`、`.kimi-plugin/plugin.json`、`.codex-plugin/plugin.json` 里的 `skills` 路径，或依次尝试 `.claude/skills`、`.agents/skills`、`skills`，把其中的 skill 集合整体收进一个多 skill 包；未显式指定包名时优先使用插件清单的 `name`，否则取仓库/目录名。
   - 多 skill 包快照布局为 `store/<package>/<skill-name>/...`。
 - **MCP 包**：目录内包含 `mcp.toml`（含 `command` 或 `url`）；`name`、`description` 不写入 Agent 配置，其余字段转换为 MCP server 条目。
 - 同时存在 `SKILL.md` 与 `mcp.toml`，或都不满足以上任一条件时，导入失败。
@@ -96,6 +97,7 @@ path = "D:\\src\\github-mcp"
 [configs.ponytail-default]
 package = "ponytail"
 enabled = true
+# disabled_skills = ["apifox-branch"]
 
 [configs."github-default"]
 package = "github-mcp"
@@ -116,7 +118,7 @@ configs = ["ponytail-default"]
 字段说明：
 
 - `packages.<name>`：`kind`、`source`、`digest`（内容摘要）、可选 `commit`。
-- `configs.<name>`：`package`（必须是已存在的包）与 `enabled`（默认 `true`）。为 `false` 时保留配置与绑定，但不写入 Agent 并清理已写入的托管产物。
+- `configs.<name>`：`package`（必须是已存在的包）、`enabled`（默认 `true`）与可选 `disabled_skills`（该配置停用的 skill 名列表，默认空即全部启用）。`enabled` 为 `false` 时保留配置与绑定，但不写入 Agent 并清理已写入的托管产物；`disabled_skills` 中的 skill 同样不写入并被清理。
 - `agents.<id>`：`client`、`scope`、项目作用域的 `target`、`configs` 列表（同一包不可重复）。
 - `ignored_agents`（可选）：不再自动探测显示的全局 Agent id 列表。
 
@@ -143,7 +145,7 @@ configs = ["ponytail-default"]
 
 规则：
 
-- 对每个 Agent，期望状态由它绑定的原子配置推导：skill 配置对应包内每个 skill 的链接（单 skill 一个，多 skill 多个），MCP 配置对应一条托管配置项；多个原子配置互不影响。停用的配置不进入期望状态，已有托管产物会被清理，绑定关系保留。
+- 对每个 Agent，期望状态由它绑定的原子配置推导：skill 配置对应包内每个未停用 skill 的链接（单 skill 一个，多 skill 多个），MCP 配置对应一条托管配置项；多个原子配置互不影响。停用的配置与配置内停用的 skill 不进入期望状态，已有托管产物会被清理，绑定关系保留。
 - **保留未托管内容**：Agent 配置文件中已有条目、环境变量等原样保留；只增删改 icedog 自己管理的条目。
 - 目标位置已存在同名的非托管 skill 或 MCP 条目时，不覆盖，记为 `conflict`。
 - 项目内生成的 skill 链接路径写入项目的 `.git/info/exclude`（若是 git 仓库）。
@@ -191,6 +193,8 @@ icedog package delete <package>
 icedog config create <name> <package>
 icedog config enable <name>
 icedog config disable <name>
+icedog config rename <name> <new-name>
+icedog config skill <name> <skill> [--disable]
 icedog config delete <name>
 icedog agent list
 icedog agent add <client> --project <path>
@@ -206,7 +210,7 @@ icedog ui
 ### 5.4 Tauri 桌面端
 
 - 前端只通过 `invoke` 调用命令，不直接读写文件；目录选择用 `dialog` 插件，打开链接用 `opener` 插件，权限按最小集合配置（`dialog:allow-open`）。
-- 命令：`get_graph`、`get_state_dir`、`import_package`、`create_config`、`set_config_enabled`、`delete_config`、`delete_package`、`delete_agent`、`bind_agent_config`、`unbind_agent_config`、`add_project_agent`、`apply_all`、`doctor`、`load_layout`、`save_layout`。
+- 命令：`get_graph`、`get_state_dir`、`import_package`、`check_package_update`、`create_config`、`rename_config`、`set_config_enabled`、`set_config_skill_enabled`、`delete_config`、`delete_package`、`delete_agent`、`bind_agent_config`、`unbind_agent_config`、`add_project_agent`、`apply_all`、`doctor`、`load_layout`、`save_layout`。
 - 每个写命令执行成功后返回最新图快照，前端直接替换 store。
 
 ## 6. 前端
@@ -225,14 +229,14 @@ icedog ui
 
 - 顶部工具栏右侧只保留 **刷新、体检、应用** 三个按钮。
 - 中间画布：首次进入且没有任何包时画布为空，用同色系浅一层底色和提示文字说明“右键添加包”，节点列表为空。
-- 右键画布弹出菜单，选项为「添加包」；点击后打开导入对话框，可输入地址、选择本地文件夹，可选包名；导入单个 skill 时按 `../` 引用关系自动合并同级 skill。
+- 右键画布弹出菜单，选项为「添加包」；点击后打开导入对话框，可输入地址、选择本地文件夹，可选包名；目录下有多个 skill 子目录时会合并成一个多 skill 包。
 - 每个节点右侧都有尾巴（source handle）；从尾巴拉线松开会在鼠标位置弹出操作选项：
   - 包：新建配置、查看详情
   - 配置：启用/停用、绑定到 Agent、添加项目 Agent、打开配置面板、删除未引用配置
   - Agent：绑定配置、添加项目 Agent、查看详情
   - 拖到目标节点上松开时，菜单顶部优先给出“配置 → Agent 绑定”等直达操作。
-- 点击节点或连线打开右侧 Sheet 抽屉：展示详情、状态、绑定列表、启停开关等；每个节点抽屉底部有删除按钮，点击后先弹出确认对话框再执行；连线抽屉中 apply 连线可解除绑定。
-- 弹窗：添加包、新建配置、添加项目 Agent、删除确认。
+- 点击节点或连线打开右侧 Sheet 抽屉：展示详情、状态、绑定列表、启停开关等；配置抽屉中按包内 skill 列出名称与描述，每个 skill 一个开关决定是否启用；配置名旁的铅笔按钮可重命名配置（同步更新已绑定 Agent 的引用）；每个节点抽屉底部有删除按钮，点击后先弹出确认对话框再执行；连线抽屉中 apply 连线可解除绑定。
+- 弹窗：添加包、新建配置（从包的节点菜单进入，只需填写配置名）、添加项目 Agent、删除确认。
 
 ### 6.3 节点与边
 

@@ -53,6 +53,6 @@ const item = computed(() => props.data.item as PackageNode);
         <span class="font-mono font-medium tabular-nums text-foreground">{{ item.referenceCount }}</span>
       </div>
     </div>
-    <Handle type="source" :position="Position.Right" class="icedog-tail-handle" />
+    <Handle id="out" type="source" :position="Position.Right" class="icedog-tail-handle" />
   </div>
 </template>

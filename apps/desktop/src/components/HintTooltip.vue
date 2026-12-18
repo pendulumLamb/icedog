@@ -21,7 +21,7 @@ withDefaults(
 
 <template>
   <TooltipProvider :delay-duration="delay">
-    <Tooltip :disable-hoverable-content="true">
+    <Tooltip :disable-hoverable-content="true" :ignore-non-keyboard-focus="true">
       <TooltipTrigger as-child>
         <slot />
       </TooltipTrigger>

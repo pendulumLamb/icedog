@@ -1,7 +1,6 @@
 use crate::error::{CoreError, Result};
 use crate::model::{PackageKind, PackageSource};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -12,6 +11,7 @@ pub struct StagedPackage {
     pub kind: PackageKind,
     pub digest: String,
     pub commit: Option<String>,
+    pub default_name: Option<String>,
 }
 
 impl StagedPackage {
@@ -283,6 +283,63 @@ pub fn skill_entries(package_dir: &Path, package_name: &str) -> Result<Vec<(Stri
     Ok(entries)
 }
 
+/// Extract the frontmatter `description` of a skill directory's SKILL.md.
+pub fn skill_description(skill_dir: &Path) -> String {
+    let Ok(text) = fs::read_to_string(skill_dir.join("SKILL.md")) else {
+        return String::new();
+    };
+    parse_frontmatter_description(&text).unwrap_or_default()
+}
+
+fn parse_frontmatter_description(text: &str) -> Option<String> {
+    let mut lines = text.lines();
+    if lines.next()?.trim() != "---" {
+        return None;
+    }
+    let mut collecting = false;
+    let mut block: Vec<String> = Vec::new();
+    for line in lines {
+        let trimmed = line.trim();
+        if trimmed == "---" {
+            break;
+        }
+        if collecting {
+            if line.starts_with(' ') || line.starts_with('\t') {
+                block.push(trimmed.to_string());
+                continue;
+            }
+            break;
+        }
+        let Some(rest) = trimmed.strip_prefix("description:") else {
+            continue;
+        };
+        let value = rest.trim();
+        if value.is_empty() || matches!(value, ">" | ">-" | "|" | "|-") {
+            collecting = true;
+        } else {
+            return Some(strip_yaml_quotes(value));
+        }
+    }
+    if block.is_empty() {
+        None
+    } else {
+        Some(block.join(" "))
+    }
+}
+
+fn strip_yaml_quotes(value: &str) -> String {
+    let v = value.trim();
+    if v.len() >= 2 {
+        let bytes = v.as_bytes();
+        let quoted = (bytes[0] == b'"' && bytes[v.len() - 1] == b'"')
+            || (bytes[0] == b'\'' && bytes[v.len() - 1] == b'\'');
+        if quoted {
+            return v[1..v.len() - 1].to_string();
+        }
+    }
+    v.to_string()
+}
+
 /// Default package name hint for a bundle: the shared prefix before `-`/`_`
 /// of its skill directory names (e.g. `apifox-*` -> `apifox`).
 pub fn bundle_name_prefix(dir: &Path) -> Option<String> {
@@ -420,153 +477,97 @@ fn hash_text(text: &str) -> String {
     hex[..16].to_string()
 }
 
-fn extract_parent_ref_names(text: &str) -> Vec<String> {
-    let bytes = text.as_bytes();
-    let mut names = Vec::new();
-    let mut i = 0usize;
-    while i + 3 <= bytes.len() {
-        if bytes[i] == b'.' && bytes[i + 1] == b'.' && bytes[i + 2] == b'/' {
-            if i > 0 && matches!(bytes[i - 1], b'.' | b'/') {
-                i += 1;
-                continue;
-            }
-            let mut segment = String::new();
-            for ch in text[i + 3..].chars() {
-                if ch.is_alphanumeric() || matches!(ch, '-' | '_' | '.') {
-                    segment.push(ch);
-                } else {
-                    break;
-                }
-            }
-            if !segment.is_empty() && segment != "." && segment != ".." {
-                names.push(segment);
-            }
-            i += 3;
-        } else {
-            i += 1;
-        }
-    }
-    names
-}
-
-fn skill_ref_targets(skill_dir: &Path) -> BTreeSet<String> {
-    let mut targets = BTreeSet::new();
-    for entry in WalkDir::new(skill_dir).follow_links(false).into_iter().flatten() {
-        if !entry.file_type().is_file() {
+fn plugin_manifest(root: &Path) -> Option<(String, Option<String>)> {
+    for rel in [
+        ".claude-plugin/plugin.json",
+        ".kimi-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+    ] {
+        let path = root.join(rel);
+        if !path.is_file() {
             continue;
         }
-        let path = entry.path();
-        if path.components().any(|c| c.as_os_str() == ".git") {
-            continue;
-        }
-        let is_markdown = matches!(
-            path.extension().and_then(|e| e.to_str()),
-            Some("md") | Some("MD") | Some("markdown")
-        );
-        if !is_markdown {
-            continue;
-        }
-        let Ok(text) = fs::read_to_string(path) else {
+        let Ok(text) = fs::read_to_string(&path) else {
             continue;
         };
-        targets.extend(extract_parent_ref_names(&text));
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+            continue;
+        };
+        let name = value
+            .get("name")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_string);
+        let skills = value
+            .get("skills")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_string);
+        if name.is_some() || skills.is_some() {
+            return Some((name.unwrap_or_default(), skills));
+        }
     }
-    targets
+    None
 }
 
-fn sibling_skill_dirs(parent: &Path) -> BTreeMap<String, PathBuf> {
-    let Ok(entries) = fs::read_dir(parent) else {
-        return BTreeMap::new();
-    };
-    let mut map = BTreeMap::new();
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with('.') {
-            continue;
-        }
-        let path = entry.path();
-        if path.is_dir() && is_skill_dir(&path) {
-            map.insert(name, path);
-        }
-    }
-    map
-}
-
-fn discover_skill_component(entry_dir: &Path) -> Result<Vec<(String, PathBuf)>> {
-    let entry_name = entry_dir
-        .file_name()
-        .and_then(|name| name.to_str())
-        .map(str::to_string)
-        .ok_or_else(|| CoreError::msg("skill directory has no usable name"))?;
-    let Some(parent) = entry_dir.parent() else {
-        return Ok(vec![(entry_name, entry_dir.to_path_buf())]);
-    };
-    let siblings = sibling_skill_dirs(parent);
-    if siblings.len() <= 1 || !siblings.contains_key(&entry_name) {
-        return Ok(vec![(entry_name, entry_dir.to_path_buf())]);
-    }
-    let mut adjacency: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for (name, dir) in &siblings {
-        for target in skill_ref_targets(dir) {
-            if target == *name || !siblings.contains_key(&target) {
-                continue;
-            }
-            adjacency.entry(name.clone()).or_default().insert(target.clone());
-            adjacency.entry(target).or_default().insert(name.clone());
-        }
-    }
-    let mut seen = BTreeSet::new();
-    let mut queue = VecDeque::new();
-    queue.push_back(entry_name.clone());
-    while let Some(current) = queue.pop_front() {
-        if !seen.insert(current.clone()) {
-            continue;
-        }
-        if let Some(neighbors) = adjacency.get(&current) {
-            for name in neighbors {
-                if !seen.contains(name) {
-                    queue.push_back(name.clone());
-                }
-            }
-        }
-    }
-    let mut entries = Vec::new();
-    for name in seen {
-        if let Some(dir) = siblings.get(&name) {
-            entries.push((name.clone(), dir.clone()));
-        }
-    }
-    if entries.len() <= 1 {
-        Ok(vec![(entry_name, entry_dir.to_path_buf())])
+fn plugin_default_name(root: &Path) -> Option<String> {
+    let (name, _) = plugin_manifest(root)?;
+    if name.is_empty() {
+        None
     } else {
-        Ok(entries)
+        Some(sanitize_id(&name))
     }
 }
 
-fn populate_staging(src: &Path, dest: &Path, discover: bool) -> Result<()> {
+fn nested_skill_collection(root: &Path) -> Option<(PathBuf, Option<String>)> {
+    let (plugin_name, manifest_skills) = plugin_manifest(root)
+        .map(|(name, skills)| ((!name.is_empty()).then_some(name), skills))
+        .unwrap_or((None, None));
+    let mut candidates = Vec::new();
+    if let Some(skills) = manifest_skills {
+        let trimmed = skills.trim().trim_start_matches("./").trim_end_matches('/');
+        if !trimmed.is_empty() && trimmed != "." {
+            candidates.push(root.join(trimmed));
+        }
+    }
+    for rel in [".claude/skills", ".agents/skills", "skills"] {
+        candidates.push(root.join(rel));
+    }
+    for dir in candidates {
+        if !dir.is_dir() {
+            continue;
+        }
+        if is_skill_dir(&dir) || !bundle_skill_dirs(&dir).is_empty() {
+            return Some((dir, plugin_name));
+        }
+    }
+    None
+}
+
+fn populate_staging(src: &Path, dest: &Path) -> Result<()> {
     fs::create_dir_all(dest)?;
     if is_skill_dir(src) {
-        let component = if discover {
-            discover_skill_component(src)?
-        } else {
-            Vec::new()
-        };
-        if component.len() > 1 {
-            for (name, dir) in component {
-                copy_source_tree(&dir, &dest.join(name))?;
-            }
-        } else {
-            copy_source_tree(src, dest)?;
-        }
+        copy_source_tree(src, dest)?;
     } else if src.join("mcp.toml").is_file() {
         copy_source_tree(src, dest)?;
     } else {
         let subs = bundle_skill_dirs(src);
-        if subs.is_empty() {
+        if !subs.is_empty() {
+            for (name, dir) in subs {
+                copy_source_tree(&dir, &dest.join(name))?;
+            }
+        } else if let Some((skills_root, _)) = nested_skill_collection(src) {
+            if is_skill_dir(&skills_root) {
+                copy_source_tree(&skills_root, dest)?;
+            } else {
+                for (name, dir) in bundle_skill_dirs(&skills_root) {
+                    copy_source_tree(&dir, &dest.join(name))?;
+                }
+            }
+        } else {
             return Err(CoreError::msg("package must contain SKILL.md or mcp.toml"));
-        }
-        for (name, dir) in subs {
-            copy_source_tree(&dir, &dest.join(name))?;
         }
     }
     Ok(())
@@ -580,7 +581,7 @@ pub fn stage_local_package(
     let root = Path::new(source_path);
     let src = resolve_subpath(root, subpath)?;
     let temp = unique_temp_dir(cache_dir, "stage")?;
-    if let Err(err) = populate_staging(&src, &temp, true) {
+    if let Err(err) = populate_staging(&src, &temp) {
         let _ = fs::remove_dir_all(&temp);
         return Err(err);
     }
@@ -592,11 +593,13 @@ pub fn stage_local_package(
         }
     };
     let digest = digest_dir(&temp)?;
+    let default_name = plugin_default_name(&src);
     Ok(StagedPackage {
         dir: temp,
         kind,
         digest,
         commit: None,
+        default_name,
     })
 }
 
@@ -636,12 +639,9 @@ pub fn stage_git_package(
             return Err(err);
         }
     };
-    let discover = fs::canonicalize(&clone_dir)
-        .ok()
-        .zip(content_src.parent())
-        .is_some_and(|(clone_root, parent)| parent.starts_with(clone_root));
+    let default_name = plugin_default_name(&content_src);
     let staging = temp.join("pkg");
-    let copy_result = populate_staging(&content_src, &staging, discover);
+    let copy_result = populate_staging(&content_src, &staging);
     let _ = fs::remove_dir_all(&clone_dir);
     if let Err(err) = copy_result {
         let _ = fs::remove_dir_all(&temp);
@@ -660,6 +660,7 @@ pub fn stage_git_package(
         kind,
         digest,
         commit,
+        default_name,
     })
 }
 

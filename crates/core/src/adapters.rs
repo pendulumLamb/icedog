@@ -174,6 +174,9 @@ fn desired_for_agent(env: &AdapterEnv, state: &State, agent: &Agent) -> Result<D
         match package.kind {
             PackageKind::Skill => {
                 for (name, dir) in store::skill_entries(&version_dir, &config.package)? {
+                    if config.disabled_skills.iter().any(|skill| skill == &name) {
+                        continue;
+                    }
                     if skills.iter().any(|item: &DesiredSkill| item.name == name) {
                         return Err(CoreError::msg(format!(
                             "skill name conflicts with another package: {name}"
@@ -377,7 +380,7 @@ pub fn inspect_agent(
         let message = if agent.configs.is_empty() {
             None
         } else {
-            Some("绑定的配置均已停用".to_string())
+            Some("绑定的配置没有启用任何内容".to_string())
         };
         return ("empty".to_string(), message);
     }

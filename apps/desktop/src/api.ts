@@ -10,6 +10,7 @@ export interface PackageNode {
   digest: string;
   commit: string | null;
   skillNames: string[];
+  skillDescriptions: Record<string, string>;
   configCount: number;
   referenceCount: number;
 }
@@ -20,6 +21,7 @@ export interface ConfigNode {
   package: string;
   packageKind: PackageKind;
   enabled: boolean;
+  disabledSkills: string[];
   agentCount: number;
 }
 
@@ -79,6 +81,14 @@ export function getStateDir(): Promise<string> {
   return invoke<string>("get_state_dir");
 }
 
+export function openStateDir(): Promise<void> {
+  return invoke("open_state_dir");
+}
+
+export function openStoreDir(): Promise<void> {
+  return invoke("open_store_dir");
+}
+
 export interface ImportOutcome {
   snapshot: GraphSnapshot;
   alreadyImportedInto: string | null;
@@ -108,6 +118,18 @@ export function createConfig(name: string, packageName: string): Promise<GraphSn
 
 export function setConfigEnabled(name: string, enabled: boolean): Promise<GraphSnapshot> {
   return invoke<GraphSnapshot>("set_config_enabled", { name, enabled });
+}
+
+export function renameConfig(name: string, newName: string): Promise<GraphSnapshot> {
+  return invoke<GraphSnapshot>("rename_config", { name, newName });
+}
+
+export function setConfigSkillEnabled(
+  name: string,
+  skill: string,
+  enabled: boolean,
+): Promise<GraphSnapshot> {
+  return invoke<GraphSnapshot>("set_config_skill_enabled", { name, skill, enabled });
 }
 
 export function deleteConfig(name: string): Promise<GraphSnapshot> {

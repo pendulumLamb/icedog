@@ -13,6 +13,24 @@ fn get_state_dir() -> String {
 }
 
 #[tauri::command]
+fn open_state_dir(app: tauri::AppHandle) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    app.opener()
+        .open_path(icedog_core::state_dir().to_string_lossy().into_owned(), None::<String>)
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn open_store_dir(app: tauri::AppHandle) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let dir = icedog_core::state_dir().join("store");
+    std::fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
+    app.opener()
+        .open_path(dir.to_string_lossy().into_owned(), None::<String>)
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
 fn get_graph() -> Result<GraphSnapshot, String> {
     map_err(ops::get_graph(&AdapterEnv::current()))
 }
@@ -55,6 +73,25 @@ fn create_config(name: String, package: String) -> Result<GraphSnapshot, String>
 #[tauri::command]
 fn set_config_enabled(name: String, enabled: bool) -> Result<GraphSnapshot, String> {
     map_err(ops::set_config_enabled(&AdapterEnv::current(), &name, enabled))
+}
+
+#[tauri::command]
+fn rename_config(name: String, new_name: String) -> Result<GraphSnapshot, String> {
+    map_err(ops::rename_config(&AdapterEnv::current(), &name, &new_name))
+}
+
+#[tauri::command]
+fn set_config_skill_enabled(
+    name: String,
+    skill: String,
+    enabled: bool,
+) -> Result<GraphSnapshot, String> {
+    map_err(ops::set_config_skill_enabled(
+        &AdapterEnv::current(),
+        &name,
+        &skill,
+        enabled,
+    ))
 }
 
 #[tauri::command]
@@ -114,11 +151,15 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             get_state_dir,
+            open_state_dir,
+            open_store_dir,
             get_graph,
             import_package,
             check_package_update,
             create_config,
             set_config_enabled,
+            rename_config,
+            set_config_skill_enabled,
             delete_config,
             delete_package,
             delete_agent,

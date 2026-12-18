@@ -29,7 +29,7 @@ const item = computed(() => props.data.item as ConfigNode);
       )
     "
   >
-    <Handle type="target" :position="Position.Left" class="!size-2 !border-2 !border-background !bg-muted-foreground" />
+    <Handle id="in" type="target" :position="Position.Left" class="!size-2 !border-2 !border-background !bg-muted-foreground" />
     <div class="flex items-start gap-2">
       <div class="flex size-7 shrink-0 items-center justify-center rounded-md bg-secondary text-secondary-foreground">
         <SlidersHorizontal class="size-3.5" />
@@ -55,6 +55,6 @@ const item = computed(() => props.data.item as ConfigNode);
         </div>
       </div>
     </div>
-    <Handle type="source" :position="Position.Right" class="icedog-tail-handle" />
+    <Handle id="out" type="source" :position="Position.Right" class="icedog-tail-handle" />
   </div>
 </template>

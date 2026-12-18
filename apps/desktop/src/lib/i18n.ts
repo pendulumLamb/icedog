@@ -1,8 +1,9 @@
 import { locale } from "@/lib/settings";
 
 const zh = {
-  "app.localConsole": "本地控制台",
   "actions.refresh": "刷新",
+  "actions.openFolder": "打开文件夹",
+  "actions.help": "使用说明",
   "actions.doctor": "体检",
   "actions.apply": "应用",
   "actions.settings": "设置",
@@ -30,7 +31,7 @@ const zh = {
   "menu.bindConfigTo": "绑定配置 {config} 到 {agent}",
   "import.title": "添加包",
   "import.description":
-    "从本地目录或 GitHub / git 仓库导入 skill（含 SKILL.md）或 MCP（含 mcp.toml）包；通过 ../ 互相引用的同级 skill 会自动收进同一个包。远程来源默认安装最新版本，重复导入同一包名会更新现有安装。",
+    "从本地目录或 GitHub / git 仓库导入 skill（含 SKILL.md）或 MCP（含 mcp.toml）包；目录下有多个 skill 子目录时会合成一个包；仓库根没有 SKILL.md 时会自动识别 .claude/skills 等嵌套技能目录或插件清单。远程来源默认安装最新版本，重复导入同一包名会更新现有安装。",
   "import.source": "来源地址",
   "import.sourcePlaceholder": "输入本地目录、owner/repo 或 GitHub 链接",
   "import.pickFolder": "选择文件夹",
@@ -45,15 +46,15 @@ const zh = {
   "import.updated": "包已更新",
   "import.alreadyIn": "相关 skill 已经导入到",
   "config.title": "新建原子配置",
-  "config.description": "一个配置只对应一个包，可启用或停用，并可绑定到多个 Agent。",
+  "config.description": "为包 {package} 新建配置，启用哪些 skill 可在配置面板中调整。",
   "config.name": "配置名",
   "config.namePlaceholder": "例如 ponytail-default",
-  "config.package": "包",
-  "config.packagePlaceholder": "选择包",
-  "config.required": "请填写配置名并选择包",
+  "config.required": "请填写配置名",
   "config.created": "配置已创建",
   "config.enabledToast": "已启用配置 {name}",
   "config.disabledToast": "已停用配置 {name}",
+  "config.skillEnabledToast": "已启用 skill {name}",
+  "config.skillDisabledToast": "已停用 skill {name}",
   "config.cancel": "取消",
   "config.create": "创建",
   "config.creating": "创建中…",
@@ -77,10 +78,17 @@ const zh = {
   "toast.doctorClean": "未发现配置漂移或冲突",
   "toast.loadFailed": "读取状态失败：{message}",
   "inspector.packageFor": "对应包：{name}",
+  "inspector.renameConfig": "重命名配置",
+  "inspector.renameConfigTitle": "重命名配置",
+  "inspector.renameConfigDescription": "修改配置名后，已绑定 Agent 的引用会同步更新。",
+  "inspector.renamedConfig": "已重命名为 {name}",
+  "inspector.save": "保存",
+  "inspector.saving": "保存中…",
   "inspector.enableConfig": "启用此配置",
   "inspector.enableConfigDescription": "停用后保留绑定关系，但会从各 Agent 清理已写入内容",
+  "inspector.skills": "启用的 skill",
   "inspector.boundAgents": "绑定的 Agent",
-  "inspector.noBoundAgents": "还没有绑定 Agent，可从节点尾巴拉线或在下方绑定",
+  "inspector.noBoundAgents": "还没有绑定 Agent，可从节点尾巴拉线操作",
   "inspector.bindToAgent": "绑定到 Agent",
   "inspector.unbind": "解绑",
   "inspector.bind": "绑定",
@@ -147,12 +155,19 @@ const zh = {
   "settings.themeSystem": "跟随系统",
   "settings.themeDark": "暗黑",
   "settings.themeLight": "白天",
-  "settings.done": "完成",
+  "help.title": "使用说明",
+  "help.description": "包的导入方式",
+  "help.recommendBefore": "给 skill 添加包时，建议填写 ",
+  "help.sourceAddress": "项目源地址",
+  "help.recommendAfter": "（GitHub / git 仓库链接），而不是从本地目录导入。",
+  "help.mergeBefore": "icedog 会把仓库内相关的 skill 统一组合成一个包：",
+  "help.mergeAfter": "各 Agent 目录里只放指向这个包的链接，不会像直接安装那样在每个 Agent 的 skills 目录存放一堆零散的skill文件。",
 };
 
 const en: Record<keyof typeof zh, string> = {
-  "app.localConsole": "Local Console",
   "actions.refresh": "Refresh",
+  "actions.openFolder": "Open folder",
+  "actions.help": "How it works",
   "actions.doctor": "Check",
   "actions.apply": "Apply",
   "actions.settings": "Settings",
@@ -180,7 +195,7 @@ const en: Record<keyof typeof zh, string> = {
   "menu.bindConfigTo": "Bind config {config} to {agent}",
   "import.title": "Add package",
   "import.description":
-    "Import a skill (with SKILL.md) or MCP (with mcp.toml) package from a local folder or a GitHub / git repository. Sibling skills referencing each other via ../ are grouped into one package. Remote sources install the latest version; re-importing the same package name updates the existing install.",
+    "Import a skill (with SKILL.md) or MCP (with mcp.toml) package from a local folder or a GitHub / git repository. Multiple skill subdirectories under one folder are bundled into a single package; when the root has no SKILL.md, nested skill collections such as .claude/skills or plugin manifests are detected. Remote sources install the latest version; re-importing the same package name updates the existing install.",
   "import.source": "Source",
   "import.sourcePlaceholder": "Local folder, owner/repo, or GitHub URL",
   "import.pickFolder": "Choose folder",
@@ -196,15 +211,15 @@ const en: Record<keyof typeof zh, string> = {
   "import.alreadyIn": "Related skills are already imported into",
   "config.title": "New atomic config",
   "config.description":
-    "A config maps to a single package, can be enabled or disabled, and can be bound to multiple agents.",
+    "Create a config for package {package}. Choose which skills it enables in the config panel.",
   "config.name": "Config name",
   "config.namePlaceholder": "e.g. ponytail-default",
-  "config.package": "Package",
-  "config.packagePlaceholder": "Select package",
-  "config.required": "Enter a config name and select a package",
+  "config.required": "Enter a config name",
   "config.created": "Config created",
   "config.enabledToast": "Enabled config {name}",
   "config.disabledToast": "Disabled config {name}",
+  "config.skillEnabledToast": "Enabled skill {name}",
+  "config.skillDisabledToast": "Disabled skill {name}",
   "config.cancel": "Cancel",
   "config.create": "Create",
   "config.creating": "Creating…",
@@ -229,9 +244,17 @@ const en: Record<keyof typeof zh, string> = {
   "toast.doctorClean": "No drift or conflicts found",
   "toast.loadFailed": "Failed to load state: {message}",
   "inspector.packageFor": "Package: {name}",
+  "inspector.renameConfig": "Rename config",
+  "inspector.renameConfigTitle": "Rename config",
+  "inspector.renameConfigDescription":
+    "Bound agent references are updated automatically after renaming.",
+  "inspector.renamedConfig": "Renamed to {name}",
+  "inspector.save": "Save",
+  "inspector.saving": "Saving…",
   "inspector.enableConfig": "Enable this config",
   "inspector.enableConfigDescription":
     "Disabling keeps bindings but removes written content from agents",
+  "inspector.skills": "Enabled skills",
   "inspector.boundAgents": "Bound agents",
   "inspector.noBoundAgents": "No agents bound yet. Drag from the node tail or bind below",
   "inspector.bindToAgent": "Bind to agent",
@@ -303,7 +326,13 @@ const en: Record<keyof typeof zh, string> = {
   "settings.themeSystem": "Follow system",
   "settings.themeDark": "Dark",
   "settings.themeLight": "Light",
-  "settings.done": "Done",
+  "help.title": "How it works",
+  "help.description": "How packages are imported",
+  "help.recommendBefore": "When adding a skill package, prefer the ",
+  "help.sourceAddress": "repository source URL",
+  "help.recommendAfter": " (a GitHub / git link) over importing from a local folder.",
+  "help.mergeBefore": "icedog bundles the related skills from that repo into this single folder:",
+  "help.mergeAfter": "agent directories only link to it, instead of each agent keeping its own scattered copy as a direct install would.",
 };
 
 export type MessageKey = keyof typeof zh;
@@ -317,6 +346,73 @@ export function t(key: MessageKey, params?: Record<string, string | number>): st
     }
   }
   return text;
+}
+
+const zhErrorPatterns: Array<[RegExp, string]> = [
+  [/^invalid package or config name: (.+)$/, "名称无效：$1"],
+  [/^config already exists: (.+)$/, "配置已存在：$1"],
+  [/^config not found: (.+)$/, "配置不存在：$1"],
+  [/^config name unchanged: (.+)$/, "配置名未变化：$1"],
+  [/^package not found: (.+)$/, "包不存在：$1"],
+  [/^package (.+) is not a skill package$/, "包 $1 不是 skill 包"],
+  [/^skill (.+) not found in package (.+)$/, "包 $2 中不存在 skill $1"],
+  [/^package (.+) already exists with a different kind$/, "包 $1 已存在且类型不同"],
+  [/^package (.+) changed kind in source$/, "包 $1 的来源类型已变化"],
+  [/^config (.+) is still bound to agent (.+)$/, "配置 $1 仍绑定在 Agent $2 上，请先解绑"],
+  [/^package (.+) is still used by config (.+)$/, "包 $1 仍被配置 $2 使用"],
+  [/^agent not found: (.+)$/, "Agent 不存在：$1"],
+  [/^agent (.+) already bound to config (.+)$/, "Agent $1 已绑定配置 $2"],
+  [
+    /^agent (.+) already has a config for package (.+): (.+)$/,
+    "Agent $1 已有包 $2 的配置：$3，请先解绑",
+  ],
+  [/^config (.+) is not bound to agent (.+)$/, "配置 $1 未绑定到 Agent $2"],
+  [/^unsupported client: (.+)$/, "不支持的客户端：$1"],
+  [/^project directory not found: (.+)$/, "项目目录不存在：$1"],
+  [/^project agent is missing target path$/, "项目 Agent 缺少目标路径"],
+  [/^skill name conflicts with another package: (.+)$/, "skill 名称与其他包冲突：$1"],
+  [/^package snapshot missing on disk: (.+)$/, "包快照在磁盘上缺失：$1"],
+  [/^package snapshot has no skill content: (.+)$/, "包快照中没有可用的 skill 内容：$1"],
+  [
+    /^refusing to overwrite unmanaged skill entry: (.+)$/,
+    "目标位置存在未托管的同名 skill，无法覆盖：$1",
+  ],
+  [/^package source is empty$/, "包来源不能为空"],
+  [/^local package subpath not found: (.+)$/, "本地包的子路径不存在：$1"],
+  [/^invalid GitHub url: (.+)$/, "GitHub 地址无效：$1"],
+  [
+    /^source not found as local path and not recognized as git repository: (.+)$/,
+    "本地路径不存在，也无法识别为 git 仓库：$1",
+  ],
+  [/^package subpath is not a directory: (.+)$/, "包子路径不是目录：$1"],
+  [/^package subpath not found in repository: (.+)$/, "仓库中不存在包子路径：$1"],
+  [/^package subpath escapes repository root: (.+)$/, "包子路径超出仓库范围：$1"],
+  [
+    /^package must contain SKILL\.md, mcp\.toml, or skill subdirectories with SKILL\.md$/,
+    "包中必须包含 SKILL.md、mcp.toml，或含 SKILL.md 的子目录",
+  ],
+  [/^package must contain SKILL\.md or mcp\.toml$/, "包中必须包含 SKILL.md 或 mcp.toml"],
+  [/^package contains both SKILL\.md and mcp\.toml$/, "包同时包含 SKILL.md 和 mcp.toml"],
+  [/^mcp\.toml must be a TOML table$/, "mcp.toml 必须是 TOML 表"],
+  [/^mcp\.toml requires command or url$/, "mcp.toml 需要提供 command 或 url"],
+  [/^local package has no remote repository$/, "本地包没有远程仓库"],
+  [/^package has no remote repository$/, "包没有远程仓库"],
+  [/^skill directory has no usable name$/, "skill 目录名称不可用"],
+  [/^invalid JSON in (.+): (.+)$/, "JSON 无效（$1）：$2"],
+  [/^MCP config root must be an object: (.+)$/, "MCP 配置根节点必须是对象：$1"],
+  [/^mcpServers must be an object in (.+)$/, "mcpServers 必须是对象：$1"],
+  [/^(.+) failed to start: (.+)$/, "命令启动失败（$1）：$2"],
+  [/^(git clone|git fetch --tags|git for-each-ref|git rev-parse) failed: (.+)$/, "git 操作失败（$1）：$2"],
+  [/^failed to create junction (.+) -> (.+): (.+)$/, "创建目录链接失败（$1 -> $2）：$3"],
+];
+
+export function localizeError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  if (locale.value !== "zh") return raw;
+  for (const [pattern, replacement] of zhErrorPatterns) {
+    if (pattern.test(raw)) return raw.replace(pattern, replacement);
+  }
+  return raw;
 }
 
 export function agentDisplayLabel(agent: {

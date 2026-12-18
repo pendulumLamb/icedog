@@ -4,6 +4,7 @@ use crate::model::*;
 use crate::state::{self, IcedogPaths};
 use crate::store;
 use serde::Serialize;
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -92,13 +93,16 @@ fn build_graph(env: &AdapterEnv, state: &State) -> Result<GraphSnapshot> {
 
     for (pkg_name, package) in &state.packages {
         let dir = env.paths.store_dir().join(pkg_name);
-        let skill_names = if package.kind == PackageKind::Skill && dir.is_dir() {
-            store::skill_entries(&dir, pkg_name)
-                .map(|entries| entries.into_iter().map(|(name, _)| name).collect())
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
+        let mut skill_names = Vec::new();
+        let mut skill_descriptions = BTreeMap::new();
+        if package.kind == PackageKind::Skill && dir.is_dir() {
+            if let Ok(entries) = store::skill_entries(&dir, pkg_name) {
+                for (name, path) in entries {
+                    skill_descriptions.insert(name.clone(), store::skill_description(&path));
+                    skill_names.push(name);
+                }
+            }
+        }
         let config_count = state
             .configs
             .values()
@@ -124,6 +128,7 @@ fn build_graph(env: &AdapterEnv, state: &State) -> Result<GraphSnapshot> {
             digest: package.digest.clone(),
             commit: package.commit.clone(),
             skill_names,
+            skill_descriptions,
             config_count,
             reference_count,
         });
@@ -159,6 +164,7 @@ fn build_graph(env: &AdapterEnv, state: &State) -> Result<GraphSnapshot> {
             package: config.package.clone(),
             package_kind,
             enabled: config.enabled,
+            disabled_skills: config.disabled_skills.clone(),
             agent_count,
         });
         edges.push(GraphEdge {
@@ -366,7 +372,9 @@ pub fn import_package(
 
     let mut package_name = derive_package_name(input, name, &source);
     if !explicit_name {
-        if let Some(prefix) = store::bundle_name_prefix(&staged.dir) {
+        if let Some(default_name) = staged.default_name.as_deref() {
+            package_name = store::sanitize_id(default_name);
+        } else if let Some(prefix) = store::bundle_name_prefix(&staged.dir) {
             package_name = store::sanitize_id(&prefix);
         }
     }
@@ -490,6 +498,7 @@ pub fn create_config(env: &AdapterEnv, name: &str, package: &str) -> Result<Grap
             Config {
                 package: package.to_string(),
                 enabled: true,
+                disabled_skills: Vec::new(),
             },
         );
         state::save_state_to(&env.paths, state)?;
@@ -505,6 +514,83 @@ pub fn set_config_enabled(env: &AdapterEnv, name: &str, enabled: bool) -> Result
             .get_mut(name)
             .ok_or_else(|| CoreError::msg(format!("config not found: {name}")))?;
         config.enabled = enabled;
+        state::save_state_to(&env.paths, state)?;
+        Ok(state.clone())
+    })?;
+    commit_state_and_snapshot(env, &mut state, true)
+}
+
+pub fn rename_config(env: &AdapterEnv, name: &str, new_name: &str) -> Result<GraphSnapshot> {
+    let new_name = new_name.trim();
+    store::validate_package_name(new_name)?;
+    let mut state = state::with_state_lock(&env.paths, |state| {
+        ensure_detected_agents(env, state);
+        if !state.configs.contains_key(name) {
+            return Err(CoreError::msg(format!("config not found: {name}")));
+        }
+        if name == new_name {
+            return Err(CoreError::msg(format!("config name unchanged: {name}")));
+        }
+        if state.configs.contains_key(new_name) {
+            return Err(CoreError::msg(format!("config already exists: {new_name}")));
+        }
+        let config = state
+            .configs
+            .remove(name)
+            .ok_or_else(|| CoreError::msg(format!("config not found: {name}")))?;
+        state.configs.insert(new_name.to_string(), config);
+        for agent in state.agents.values_mut() {
+            for bound in agent.configs.iter_mut() {
+                if bound == name {
+                    *bound = new_name.to_string();
+                }
+            }
+        }
+        state::save_state_to(&env.paths, state)?;
+        Ok(state.clone())
+    })?;
+    commit_state_and_snapshot(env, &mut state, false)
+}
+
+pub fn set_config_skill_enabled(
+    env: &AdapterEnv,
+    name: &str,
+    skill: &str,
+    enabled: bool,
+) -> Result<GraphSnapshot> {
+    let mut state = state::with_state_lock(&env.paths, |state| {
+        let package_name = state
+            .configs
+            .get(name)
+            .ok_or_else(|| CoreError::msg(format!("config not found: {name}")))?
+            .package
+            .clone();
+        let package_kind = state
+            .packages
+            .get(&package_name)
+            .map(|package| package.kind)
+            .ok_or_else(|| CoreError::msg(format!("package not found: {package_name}")))?;
+        if package_kind != PackageKind::Skill {
+            return Err(CoreError::msg(format!(
+                "package {package_name} is not a skill package"
+            )));
+        }
+        let package_dir = env.paths.store_dir().join(&package_name);
+        let entries = store::skill_entries(&package_dir, &package_name)?;
+        if !entries.iter().any(|(entry_name, _)| entry_name == skill) {
+            return Err(CoreError::msg(format!(
+                "skill {skill} not found in package {package_name}"
+            )));
+        }
+        let config = state
+            .configs
+            .get_mut(name)
+            .ok_or_else(|| CoreError::msg(format!("config not found: {name}")))?;
+        if enabled {
+            config.disabled_skills.retain(|item| item != skill);
+        } else if !config.disabled_skills.iter().any(|item| item == skill) {
+            config.disabled_skills.push(skill.to_string());
+        }
         state::save_state_to(&env.paths, state)?;
         Ok(state.clone())
     })?;
