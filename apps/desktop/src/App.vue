@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineComponent, h, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, defineComponent, h, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { storeToRefs } from "pinia";
 import { toast } from "vue-sonner";
 import {
@@ -10,6 +10,8 @@ import {
 } from "@xyflow/vue";
 import "@xyflow/vue/style.css";
 import {
+  BotMessageSquare,
+  ChevronDown,
   CircleHelp,
   Copy,
   Eye,
@@ -22,23 +24,31 @@ import {
   Power,
   RefreshCw,
   Scan,
+  ScrollText,
   Settings as SettingsIcon,
   Square,
   Stethoscope,
   X,
 } from "@lucide/vue";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
-  addProjectAgent,
   applyAll,
   bindAgentConfig,
+  connectConfigToProject,
   createConfig,
   importPackage,
   openStateDir,
   openStoreDir,
+  readLogs,
+  refreshAgents,
+  registerSelfMcp,
   runDoctor,
+  selfMcpCommand,
+  selfMcpStatus,
   setConfigEnabled,
+  type SelfMcpStatus,
 } from "@/api";
 import { useGraphStore } from "@/stores/graph";
 import { agentDisplayLabel, localizeError, t } from "@/lib/i18n";
@@ -87,9 +97,17 @@ const { nodes, edges } = storeToRefs(store);
 const appWindow = getCurrentWindow();
 const isMaximized = ref(false);
 let unlistenResize: (() => void) | null = null;
+let unlistenState: (() => void) | null = null;
 
 const settingsOpen = ref(false);
 const helpOpen = ref(false);
+const logsOpen = ref(false);
+const logsLoading = ref(false);
+const logLines = ref<string[]>([]);
+const mcpStatuses = ref<SelfMcpStatus[]>([]);
+const mcpLoading = ref(false);
+const mcpCommand = ref("icedog-desktop");
+const expandedMcpGuide = ref<string | null>(null);
 const storePath = computed(() => {
   const dir = store.stateDir;
   if (!dir) return "";
@@ -116,8 +134,14 @@ const createPackage = ref("");
 const creatingConfig = ref(false);
 
 const projectOpen = ref(false);
-const projectForm = ref({ client: "claude-code", project: "" });
+const projectForm = ref({ project: "" });
+const projectTargetConfig = ref<string | null>(null);
 const addingProject = ref(false);
+const agentConnectOpen = ref(false);
+const agentConnectConfig = ref<string | null>(null);
+const agentConnectTarget = ref("");
+const connectingAgent = ref(false);
+const refreshingAgents = ref(false);
 
 const applying = ref(false);
 const flowRef = ref<any>(null);
@@ -125,6 +149,7 @@ const connecting = ref(false);
 const connectingNodeId = ref<string | null>(null);
 const panPressed = ref(false);
 const canvasRef = ref<HTMLElement | null>(null);
+const hoveredNodeId = ref<string | null>(null);
 const pointerWorld = ref<{ x: number; y: number } | null>(null);
 const canvasMenu = ref<{ x: number; y: number } | null>(null);
 const actionMenu = ref<{
@@ -157,30 +182,19 @@ type NodeData =
   | { kind: "config"; item: import("@/api").ConfigNode }
   | { kind: "agent"; item: import("@/api").AgentNode };
 
-const configBindableAgents = computed(() => {
-  const data = actionNodeData.value;
-  if (!data || data.kind !== "config" || !store.snapshot) return [];
+const agentConnectCandidates = computed(() => {
+  const configName = agentConnectConfig.value;
+  if (!configName || !store.snapshot) return [];
+  const cfg = store.snapshot.configs.find((c) => c.name === configName);
+  if (!cfg) return [];
   return store.snapshot.agents.filter((agent) => {
-    if (agent.configs.includes(data.item.name)) return false;
+    if (agent.scope !== "global") return false;
+    if (agent.configs.includes(configName)) return false;
     return !agent.configs.some((cfgName) => {
-      const cfg = store.snapshot?.configs.find((c) => c.name === cfgName);
-      return cfg?.package === data.item.package;
+      const bound = store.snapshot?.configs.find((c) => c.name === cfgName);
+      return bound?.package === cfg.package;
     });
   });
-});
-
-const agentBindableConfigs = computed(() => {
-  const data = actionNodeData.value;
-  if (!data || data.kind !== "agent" || !store.snapshot) return [];
-  const boundNames = new Set(data.item.configs);
-  const boundPackages = new Set(
-    data.item.configs
-      .map((name) => store.snapshot?.configs.find((c) => c.name === name)?.package)
-      .filter((v): v is string => Boolean(v)),
-  );
-  return store.snapshot.configs.filter(
-    (c) => !boundNames.has(c.name) && !boundPackages.has(c.package),
-  );
 });
 
 const directTargetAction = computed<{ label: string; run: () => Promise<void> } | null>(() => {
@@ -211,6 +225,26 @@ const directTargetAction = computed<{ label: string; run: () => Promise<void> } 
   return null;
 });
 
+function hoverNode(id: string | null) {
+  hoveredNodeId.value = id;
+}
+
+function syncEdgeHighlight() {
+  const root = canvasRef.value;
+  if (!root) return;
+  const id = hoveredNodeId.value;
+  const connected = new Set(
+    id === null
+      ? []
+      : edges.value.filter((e) => e.source === id || e.target === id).map((e) => e.id),
+  );
+  root.querySelectorAll<SVGElement>(".vue-flow__edge.icedog-edge").forEach((el) => {
+    el.classList.toggle("icedog-edge-active", connected.has(el.dataset.id ?? ""));
+  });
+}
+
+watch([hoveredNodeId, edges], syncEdgeHighlight, { flush: "post" });
+
 onMounted(async () => {
   window.addEventListener("pointerdown", closeMenus);
   window.addEventListener("pointerup", stopConnecting);
@@ -224,6 +258,9 @@ onMounted(async () => {
         // ignore when not running inside Tauri
       }
     });
+    unlistenState = await listen("state-changed", () => {
+      void store.refresh();
+    });
   } catch {
     // ignore when not running inside Tauri
   }
@@ -235,6 +272,7 @@ onBeforeUnmount(() => {
   window.removeEventListener("pointerup", stopConnecting);
   window.removeEventListener("keydown", onKeydown);
   unlistenResize?.();
+  unlistenState?.();
 });
 
 async function minimizeWindow() {
@@ -382,9 +420,10 @@ function openCreateConfig(pkg: string) {
   createOpen.value = true;
 }
 
-function openAddProject() {
+function openConnectProject(configName: string) {
   closeMenus();
-  projectForm.value = { client: "claude-code", project: "" };
+  projectTargetConfig.value = configName;
+  projectForm.value = { project: "" };
   projectOpen.value = true;
 }
 
@@ -489,9 +528,25 @@ async function submitCreateConfig() {
   }
 }
 
+async function pickProjectFolder() {
+  try {
+    const selected = await open({
+      directory: true,
+      multiple: false,
+      title: t("project.pickFolderTitle"),
+    });
+    if (typeof selected === "string") {
+      projectForm.value.project = selected;
+    }
+  } catch (err) {
+    toast.error(localizeError(err));
+  }
+}
+
 async function submitAddProject() {
-  const { client, project } = projectForm.value;
-  if (!project.trim()) {
+  const { project } = projectForm.value;
+  const targetConfig = projectTargetConfig.value;
+  if (!project.trim() || !targetConfig) {
     toast.error(t("project.required"));
     return;
   }
@@ -501,13 +556,14 @@ async function submitAddProject() {
       store.setPendingAnchor({ kind: "agent", ...pointerWorld.value });
     }
     const ok = await store.runAction(
-      () => addProjectAgent(client, project.trim()),
-      t("project.added"),
+      () => connectConfigToProject(targetConfig, project.trim()),
+      t("project.connected"),
     );
     if (!ok) store.setPendingAnchor(null);
     if (ok) {
       projectOpen.value = false;
-      projectForm.value = { client: "claude-code", project: "" };
+      projectTargetConfig.value = null;
+      projectForm.value = { project: "" };
     }
   } catch (err) {
     store.setPendingAnchor(null);
@@ -529,21 +585,212 @@ async function menuToggleConfig() {
   );
 }
 
-async function menuBindAgent(agentId: string) {
-  const data = actionNodeData.value;
-  if (!data || data.kind !== "config") return;
+function openConnectAgent(configName: string) {
   closeMenus();
-  await store.runAction(() => bindAgentConfig(agentId, data.item.name), t("toast.bound"));
+  agentConnectConfig.value = configName;
+  agentConnectTarget.value = "";
+  agentConnectOpen.value = true;
+  const candidates = agentConnectCandidates.value;
+  if (candidates.length === 1) {
+    agentConnectTarget.value = candidates[0].id;
+  }
 }
 
-async function menuBindConfig(configName: string) {
-  const data = actionNodeData.value;
-  if (!data || data.kind !== "agent") return;
-  closeMenus();
-  await store.runAction(
-    () => bindAgentConfig(data.item.id.replace("agent:", ""), configName),
-    t("toast.bound"),
-  );
+async function refreshLocalAgents() {
+  refreshingAgents.value = true;
+  try {
+    const ok = await store.runAction(() => refreshAgents());
+    if (ok && !agentConnectTarget.value && agentConnectCandidates.value.length === 1) {
+      agentConnectTarget.value = agentConnectCandidates.value[0].id;
+    }
+  } finally {
+    refreshingAgents.value = false;
+  }
+}
+
+async function loadLogs() {
+  logsLoading.value = true;
+  try {
+    logLines.value = await readLogs(500);
+  } catch (err) {
+    toast.error(localizeError(err));
+  } finally {
+    logsLoading.value = false;
+  }
+}
+
+function openLogs() {
+  logsOpen.value = true;
+  void loadLogs();
+}
+
+async function loadSelfMcpStatus() {
+  mcpLoading.value = true;
+  try {
+    mcpStatuses.value = await selfMcpStatus();
+  } catch (err) {
+    toast.error(localizeError(err));
+  } finally {
+    mcpLoading.value = false;
+  }
+  try {
+    mcpCommand.value = await selfMcpCommand();
+  } catch {
+    // keep the fallback command name when not running inside Tauri
+  }
+}
+
+function toggleMcpGuide(id: string) {
+  expandedMcpGuide.value = expandedMcpGuide.value === id ? null : id;
+}
+
+const mcpGuides = computed<
+  { id: string; name: string; hint: string; cli?: string; code: string }[]
+>(() => {
+  const cmd = mcpCommand.value;
+  const quoted = JSON.stringify(cmd);
+  const mcpServers = `{
+  "mcpServers": {
+    "icedog": {
+      "command": ${quoted},
+      "args": ["mcp"]
+    }
+  }
+}`;
+  const vscode = `{
+  "servers": {
+    "icedog": {
+      "type": "stdio",
+      "command": ${quoted},
+      "args": ["mcp"]
+    }
+  }
+}`;
+  const vscodeAddMcp = JSON.stringify({ name: "icedog", command: cmd, args: ["mcp"] })
+    .split('"')
+    .join('\\"');
+  const codex = `[mcp_servers.icedog]
+command = ${quoted}
+args = ["mcp"]`;
+  const zed = `{
+  "context_servers": {
+    "icedog": {
+      "command": {
+        "path": ${quoted},
+        "args": ["mcp"]
+      }
+    }
+  }
+}`;
+  return [
+    {
+      id: "claude-code",
+      name: "Claude Code",
+      hint: t("settings.mcpGuides.claudeCode"),
+      cli: `claude mcp add icedog -- "${cmd}" mcp`,
+      code: mcpServers,
+    },
+    { id: "kimi-code", name: "Kimi Code", hint: t("settings.mcpGuides.kimiCode"), code: mcpServers },
+    { id: "cursor", name: "Cursor", hint: t("settings.mcpGuides.cursor"), code: mcpServers },
+    { id: "windsurf", name: "Windsurf", hint: t("settings.mcpGuides.windsurf"), code: mcpServers },
+    {
+      id: "vscode",
+      name: "VS Code (Copilot)",
+      hint: t("settings.mcpGuides.vscode"),
+      cli: `code --add-mcp "${vscodeAddMcp}"`,
+      code: vscode,
+    },
+    { id: "cline", name: "Cline", hint: t("settings.mcpGuides.cline"), code: mcpServers },
+    { id: "roo-code", name: "Roo Code", hint: t("settings.mcpGuides.rooCode"), code: mcpServers },
+    {
+      id: "codex",
+      name: "Codex CLI",
+      hint: t("settings.mcpGuides.codex"),
+      cli: `codex mcp add icedog -- "${cmd}" mcp`,
+      code: codex,
+    },
+    {
+      id: "gemini-cli",
+      name: "Gemini CLI",
+      hint: t("settings.mcpGuides.geminiCli"),
+      cli: `gemini mcp add --scope user icedog "${cmd}" mcp`,
+      code: mcpServers,
+    },
+    {
+      id: "qwen-code",
+      name: "Qwen Code",
+      hint: t("settings.mcpGuides.qwenCode"),
+      cli: `qwen mcp add --scope user icedog "${cmd}" mcp`,
+      code: mcpServers,
+    },
+    { id: "zed", name: "Zed", hint: t("settings.mcpGuides.zed"), code: zed },
+  ];
+});
+
+async function submitRegisterSelfMcp() {
+  mcpLoading.value = true;
+  try {
+    const statuses = await registerSelfMcp();
+    mcpStatuses.value = statuses;
+    const failed = statuses.filter(
+      (item) => item.state === "conflict" || item.state === "error",
+    ).length;
+    if (statuses.length === 0) {
+      toast.info(t("settings.mcpNoAgents"));
+    } else if (failed > 0) {
+      toast.error(t("settings.mcpRegisterConflict", { count: failed }));
+    } else {
+      toast.success(t("settings.mcpRegistered", { count: statuses.length }));
+    }
+  } catch (err) {
+    toast.error(localizeError(err));
+  } finally {
+    mcpLoading.value = false;
+  }
+}
+
+function mcpStateLabel(item: SelfMcpStatus) {
+  switch (item.state) {
+    case "ok":
+    case "added":
+      return t("settings.mcpStateOk");
+    case "missing":
+      return t("settings.mcpStateMissing");
+    case "conflict":
+      return t("settings.mcpStateConflict");
+    default:
+      return t("settings.mcpStateError");
+  }
+}
+
+watch(settingsOpen, (open) => {
+  if (open) void loadSelfMcpStatus();
+});
+
+async function submitConnectAgent() {
+  const configName = agentConnectConfig.value;
+  const targetId = agentConnectTarget.value;
+  if (!configName) return;
+  if (!targetId) {
+    toast.error(t("agentConnect.required"));
+    return;
+  }
+  connectingAgent.value = true;
+  try {
+    const ok = await store.runAction(
+      () => bindAgentConfig(targetId.replace("agent:", ""), configName),
+      t("agentConnect.connected"),
+    );
+    if (ok) {
+      agentConnectOpen.value = false;
+      agentConnectConfig.value = null;
+      agentConnectTarget.value = "";
+    }
+  } catch (err) {
+    toast.error(localizeError(err));
+  } finally {
+    connectingAgent.value = false;
+  }
 }
 
 async function revealStateDir() {
@@ -632,8 +879,16 @@ async function checkDoctor() {
       </div>
       <div class="flex h-full items-center gap-2">
         <div class="flex items-center gap-1.5">
-          <Button variant="ghost" size="sm" :disabled="store.loading" @click="store.refresh()">
-            <RefreshCw class="size-3.5" :class="store.loading && 'animate-spin'" />
+          <Button
+            variant="ghost"
+            size="sm"
+            :disabled="store.loading || refreshingAgents"
+            @click="refreshLocalAgents"
+          >
+            <RefreshCw
+              class="size-3.5"
+              :class="(store.loading || refreshingAgents) && 'animate-spin'"
+            />
             {{ t("actions.refresh") }}
           </Button>
           <Button variant="ghost" size="sm" @click="checkDoctor">
@@ -642,6 +897,16 @@ async function checkDoctor() {
           <Button size="sm" :disabled="applying" @click="applyEverything">
             <Play class="size-3.5" /> {{ t("actions.apply") }}
           </Button>
+          <HintTooltip :content="t('actions.logs')" side="bottom">
+            <button
+              type="button"
+              :aria-label="t('actions.logs')"
+              class="flex size-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+              @click.stop="openLogs"
+            >
+              <ScrollText class="size-4" />
+            </button>
+          </HintTooltip>
           <HintTooltip :content="t('actions.settings')" side="bottom">
             <button
               type="button"
@@ -711,6 +976,8 @@ async function checkDoctor() {
         @connect-start="startConnecting"
         @connect-end="onConnectEnd"
         @node-click="onNodeClick"
+        @node-mouse-enter="(e) => hoverNode(e.node.id)"
+        @node-mouse-leave="hoverNode(null)"
         @edge-click="(e) => store.selectEdge(e.edge.id)"
         @pane-click="store.clearSelection()"
         @node-drag-stop="store.savePositions()"
@@ -835,6 +1102,7 @@ async function checkDoctor() {
         >
           <Plus class="size-3.5" /> {{ t("menu.newConfig") }}
         </button>
+        <div class="my-1 h-px bg-border" />
         <button
           type="button"
           class="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm hover:bg-accent"
@@ -855,73 +1123,28 @@ async function checkDoctor() {
           {{ t(actionNodeData.item.enabled ? "menu.disableConfig" : "menu.enableConfig") }}
         </button>
 
-        <template v-if="configBindableAgents.length > 0">
-          <div class="my-1 h-px bg-border" />
-          <div class="px-2 py-1 text-[11px] text-muted-foreground">{{ t("menu.bindToAgent") }}</div>
-          <button
-            v-for="agent in configBindableAgents"
-            :key="agent.id"
-            type="button"
-            class="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm hover:bg-accent"
-            @click="menuBindAgent(agent.id.replace('agent:', ''))"
-          >
-            <Link2 class="size-3.5 shrink-0" />
-            <span class="truncate">{{ agentDisplayLabel(agent) }}</span>
-          </button>
-        </template>
-
         <div class="my-1 h-px bg-border" />
         <button
           type="button"
           class="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm hover:bg-accent"
-          @click="openAddProject"
+          @click="openConnectProject(actionNodeData.item.name)"
         >
-          <FolderPlus class="size-3.5" /> {{ t("menu.addProjectAgent") }}
+          <FolderPlus class="size-3.5" /> {{ t("menu.connectProject") }}
         </button>
+        <button
+          type="button"
+          class="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm hover:bg-accent"
+          @click="openConnectAgent(actionNodeData.item.name)"
+        >
+          <BotMessageSquare class="size-3.5" /> {{ t("menu.connectAgent") }}
+        </button>
+        <div class="my-1 h-px bg-border" />
         <button
           type="button"
           class="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm hover:bg-accent"
           @click="openNodePanel"
         >
           <Eye class="size-3.5" /> {{ t("menu.openConfigPanel") }}
-        </button>
-      </template>
-
-      <!-- Agent -->
-      <template v-else-if="actionNodeData.kind === 'agent'">
-        <template v-if="agentBindableConfigs.length > 0">
-          <div class="px-2 py-1 text-[11px] text-muted-foreground">{{ t("menu.bindConfigs") }}</div>
-          <button
-            v-for="cfg in agentBindableConfigs"
-            :key="cfg.id"
-            type="button"
-            class="flex w-full items-start gap-2 rounded-sm px-2 py-1.5 text-left text-sm hover:bg-accent"
-            @click="menuBindConfig(cfg.name)"
-          >
-            <Link2 class="mt-0.5 size-3.5 shrink-0" />
-            <span class="min-w-0">
-              <span class="block truncate">{{ cfg.name }}</span>
-              <span class="block truncate text-[10px] text-muted-foreground">
-                {{ cfg.package }}
-              </span>
-            </span>
-          </button>
-        </template>
-        <div v-else class="px-2 py-1.5 text-xs text-muted-foreground">{{ t("menu.noBindableConfigs") }}</div>
-        <div class="my-1 h-px bg-border" />
-        <button
-          type="button"
-          class="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm hover:bg-accent"
-          @click="openAddProject"
-        >
-          <FolderPlus class="size-3.5" /> {{ t("menu.addProjectAgent") }}
-        </button>
-        <button
-          type="button"
-          class="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm hover:bg-accent"
-          @click="openNodePanel"
-        >
-          <Eye class="size-3.5" /> {{ t("menu.viewDetails") }}
         </button>
       </template>
     </div>
@@ -999,31 +1222,115 @@ async function checkDoctor() {
     <Dialog v-model:open="projectOpen">
       <DialogContent class="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>{{ t("project.title") }}</DialogTitle>
-          <DialogDescription>{{ t("project.description") }}</DialogDescription>
+          <DialogTitle>
+            {{ projectTargetConfig ? t("project.connectTitle") : t("project.title") }}
+          </DialogTitle>
+          <DialogDescription>
+            {{
+              projectTargetConfig
+                ? t("project.connectDescription", { config: projectTargetConfig })
+                : t("project.description")
+            }}
+          </DialogDescription>
         </DialogHeader>
         <div class="space-y-3">
           <div class="space-y-1.5">
-            <label class="text-xs font-medium">{{ t("project.client") }}</label>
-            <Select v-model="projectForm.client">
-              <SelectTrigger class="w-full">
-                <SelectValue :placeholder="t('project.clientPlaceholder')" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="claude-code">Claude Code</SelectItem>
-                <SelectItem value="kimi-code">Kimi Code</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-          <div class="space-y-1.5">
             <label class="text-xs font-medium">{{ t("project.path") }}</label>
-            <Input v-model="projectForm.project" :placeholder="t('project.pathPlaceholder')" />
+            <div class="flex gap-2">
+              <Input
+                v-model="projectForm.project"
+                class="flex-1"
+                :placeholder="t('project.pathPlaceholder')"
+              />
+              <Button type="button" variant="outline" size="sm" @click="pickProjectFolder">
+                <FolderOpen class="size-3.5" /> {{ t("project.pickFolder") }}
+              </Button>
+            </div>
           </div>
         </div>
         <DialogFooter>
           <Button variant="outline" size="sm" @click="projectOpen = false">{{ t("project.cancel") }}</Button>
           <Button size="sm" :disabled="addingProject" @click="submitAddProject">
-            {{ addingProject ? t("project.adding") : t("project.add") }}
+            {{
+              addingProject
+                ? t(projectTargetConfig ? "project.connecting" : "project.adding")
+                : t(projectTargetConfig ? "project.connect" : "project.add")
+            }}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+
+    <Dialog v-model:open="agentConnectOpen">
+      <DialogContent class="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle class="flex items-center gap-1">
+            {{ t("agentConnect.title") }}
+            <HintTooltip :content="t('agentConnect.refresh')">
+              <button
+                type="button"
+                :aria-label="t('agentConnect.refresh')"
+                :disabled="refreshingAgents"
+                class="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
+                @click="refreshLocalAgents"
+              >
+                <RefreshCw class="size-3.5" :class="refreshingAgents && 'animate-spin'" />
+              </button>
+            </HintTooltip>
+          </DialogTitle>
+          <DialogDescription>
+            {{ t("agentConnect.description", { config: agentConnectConfig ?? "" }) }}
+          </DialogDescription>
+        </DialogHeader>
+        <div v-if="agentConnectCandidates.length > 0" class="space-y-1.5">
+          <button
+            v-for="agent in agentConnectCandidates"
+            :key="agent.id"
+            type="button"
+            class="flex w-full items-center justify-between gap-3 rounded-md border px-3 py-2 text-left transition-colors"
+            :class="
+              agentConnectTarget === agent.id
+                ? 'border-primary bg-accent'
+                : 'border-border hover:bg-accent/60'
+            "
+            @click="agentConnectTarget = agent.id"
+          >
+            <span class="flex min-w-0 items-center gap-2">
+              <BotMessageSquare class="size-3.5 shrink-0 text-muted-foreground" />
+              <span class="min-w-0">
+                <span class="block truncate text-sm font-medium">{{ agentDisplayLabel(agent) }}</span>
+                <span class="block truncate text-[11px] text-muted-foreground">
+                  {{ t("agentConnect.globalHint") }}
+                </span>
+              </span>
+            </span>
+            <span
+              class="flex size-4 shrink-0 items-center justify-center rounded-full border"
+              :class="agentConnectTarget === agent.id ? 'border-primary' : 'border-border'"
+            >
+              <span
+                v-if="agentConnectTarget === agent.id"
+                class="size-2 rounded-full bg-primary"
+              />
+            </span>
+          </button>
+        </div>
+        <div
+          v-else
+          class="rounded-md border border-dashed border-border px-3 py-4 text-center text-xs text-muted-foreground"
+        >
+          {{ t("menu.noBindableAgents") }}
+        </div>
+        <DialogFooter>
+          <Button variant="outline" size="sm" @click="agentConnectOpen = false">
+            {{ t("agentConnect.cancel") }}
+          </Button>
+          <Button
+            size="sm"
+            :disabled="connectingAgent || !agentConnectTarget"
+            @click="submitConnectAgent"
+          >
+            {{ connectingAgent ? t("agentConnect.connecting") : t("agentConnect.connect") }}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -1038,40 +1345,171 @@ async function checkDoctor() {
           </div>
           <SheetDescription>{{ t("settings.description") }}</SheetDescription>
         </SheetHeader>
-        <div class="flex-1 overflow-y-auto p-5">
-          <div class="divide-y divide-border">
-            <div class="flex items-center justify-between gap-3 pb-4">
-              <div>
-                <div class="text-sm font-medium">{{ t("settings.language") }}</div>
-                <div class="text-xs text-muted-foreground">{{ t("settings.languageDescription") }}</div>
+        <div class="flex-1 space-y-6 overflow-y-auto p-5">
+          <section>
+            <h3 class="mb-3 text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+              {{ t("settings.interface") }}
+            </h3>
+            <div class="divide-y divide-border">
+              <div class="flex items-center justify-between gap-3 pb-4">
+                <div>
+                  <div class="text-sm font-medium">{{ t("settings.language") }}</div>
+                  <div class="text-xs text-muted-foreground">{{ t("settings.languageDescription") }}</div>
+                </div>
+                <Select :model-value="locale" @update:model-value="(value: any) => setLocale(value as Locale)">
+                  <SelectTrigger class="w-[140px]">
+                    <SelectValue>{{ languageLabel }}</SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="zh">中文</SelectItem>
+                    <SelectItem value="en">English</SelectItem>
+                  </SelectContent>
+                </Select>
               </div>
-              <Select :model-value="locale" @update:model-value="(value: any) => setLocale(value as Locale)">
-                <SelectTrigger class="w-[140px]">
-                  <SelectValue>{{ languageLabel }}</SelectValue>
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="zh">中文</SelectItem>
-                  <SelectItem value="en">English</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            <div class="flex items-center justify-between gap-3 pt-4">
-              <div>
-                <div class="text-sm font-medium">{{ t("settings.theme") }}</div>
-                <div class="text-xs text-muted-foreground">{{ t("settings.themeDescription") }}</div>
+              <div class="flex items-center justify-between gap-3 pt-4">
+                <div>
+                  <div class="text-sm font-medium">{{ t("settings.theme") }}</div>
+                  <div class="text-xs text-muted-foreground">{{ t("settings.themeDescription") }}</div>
+                </div>
+                <Select :model-value="theme" @update:model-value="(value: any) => setTheme(value as Theme)">
+                  <SelectTrigger class="w-[140px]">
+                    <SelectValue>{{ themeLabel }}</SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="system">{{ t("settings.themeSystem") }}</SelectItem>
+                    <SelectItem value="dark">{{ t("settings.themeDark") }}</SelectItem>
+                    <SelectItem value="light">{{ t("settings.themeLight") }}</SelectItem>
+                  </SelectContent>
+                </Select>
               </div>
-              <Select :model-value="theme" @update:model-value="(value: any) => setTheme(value as Theme)">
-                <SelectTrigger class="w-[140px]">
-                  <SelectValue>{{ themeLabel }}</SelectValue>
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="system">{{ t("settings.themeSystem") }}</SelectItem>
-                  <SelectItem value="dark">{{ t("settings.themeDark") }}</SelectItem>
-                  <SelectItem value="light">{{ t("settings.themeLight") }}</SelectItem>
-                </SelectContent>
-              </Select>
             </div>
+          </section>
+
+          <section>
+            <h3 class="mb-3 text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+              {{ t("settings.mcp") }}
+            </h3>
+            <p class="text-xs leading-relaxed text-muted-foreground">
+              {{ t("settings.mcpDescription") }}
+            </p>
+            <div class="mt-3 flex items-center justify-between gap-2">
+              <span class="text-xs font-medium">{{ t("settings.mcpStatus") }}</span>
+              <Button
+                variant="outline"
+                size="sm"
+                class="h-7 px-2 text-xs"
+                :disabled="mcpLoading"
+                @click="submitRegisterSelfMcp"
+              >
+                {{ t("settings.mcpRegister") }}
+              </Button>
+            </div>
+            <ul v-if="mcpStatuses.length > 0" class="mt-2 space-y-2">
+              <li
+                v-for="item in mcpStatuses"
+                :key="item.client"
+                class="rounded-md border border-border px-3 py-2 text-xs"
+              >
+                <div class="flex items-center justify-between gap-2">
+                  <span class="font-medium">{{ item.clientLabel }}</span>
+                  <span
+                    class="text-[11px]"
+                    :class="
+                      item.state === 'ok' || item.state === 'added'
+                        ? 'text-foreground'
+                        : item.state === 'missing'
+                          ? 'text-muted-foreground'
+                          : 'text-destructive'
+                    "
+                  >
+                    {{ mcpStateLabel(item) }}
+                  </span>
+                </div>
+                <div class="mt-1 truncate font-mono text-[10px] text-muted-foreground" :title="item.path">
+                  {{ item.path }}
+                </div>
+                <div v-if="item.message" class="mt-1 break-all text-[10px] text-muted-foreground">
+                  {{ item.message }}
+                </div>
+              </li>
+            </ul>
+            <p v-else-if="!mcpLoading" class="mt-2 text-xs text-muted-foreground">
+              {{ t("settings.mcpNoAgents") }}
+            </p>
+            <div class="mt-4 text-xs font-medium">{{ t("settings.mcpManual") }}</div>
+            <div class="mt-1.5 divide-y divide-border overflow-hidden rounded-md border border-border">
+              <div v-for="guide in mcpGuides" :key="guide.id">
+                <button
+                  type="button"
+                  class="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs font-medium transition-colors hover:bg-accent"
+                  :aria-expanded="expandedMcpGuide === guide.id"
+                  @click="toggleMcpGuide(guide.id)"
+                >
+                  <span>{{ guide.name }}</span>
+                  <ChevronDown
+                    class="size-3.5 shrink-0 text-muted-foreground transition-transform"
+                    :class="expandedMcpGuide === guide.id && 'rotate-180'"
+                  />
+                </button>
+                <div
+                  v-if="expandedMcpGuide === guide.id"
+                  class="space-y-2 border-t border-border bg-muted/20 px-3 py-2.5"
+                >
+                  <p class="text-[11px] leading-relaxed text-muted-foreground">{{ guide.hint }}</p>
+                  <div v-if="guide.cli" class="space-y-1">
+                    <div class="text-[10px] font-medium text-muted-foreground">
+                      {{ t("settings.mcpCli") }}
+                    </div>
+                    <pre
+                      class="overflow-x-auto rounded-md border border-border bg-muted/40 px-2.5 py-2 font-mono text-[10px] leading-relaxed"
+                    >{{ guide.cli }}</pre>
+                  </div>
+                  <div class="space-y-1">
+                    <div class="text-[10px] font-medium text-muted-foreground">
+                      {{ t("settings.mcpConfig") }}
+                    </div>
+                    <pre
+                      class="overflow-x-auto rounded-md border border-border bg-muted/40 px-2.5 py-2 font-mono text-[10px] leading-relaxed"
+                    >{{ guide.code }}</pre>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <p class="mt-3 text-xs leading-relaxed text-muted-foreground">
+              {{ t("settings.mcpNote") }}
+            </p>
+          </section>
+        </div>
+      </SheetContent>
+    </Sheet>
+
+    <Sheet v-model:open="logsOpen">
+      <SheetContent side="right" class="w-[560px] gap-0 p-0 sm:max-w-[560px]">
+        <SheetHeader class="border-b border-border p-5">
+          <div class="flex items-center gap-2">
+            <ScrollText class="size-4" />
+            <SheetTitle class="text-base">{{ t("logs.title") }}</SheetTitle>
+            <Button
+              variant="ghost"
+              size="sm"
+              class="h-7 px-2 text-xs"
+              :disabled="logsLoading"
+              @click="loadLogs"
+            >
+              <RefreshCw class="size-3" :class="logsLoading && 'animate-spin'" />
+              {{ t("logs.refresh") }}
+            </Button>
           </div>
+          <SheetDescription>{{ t("logs.description") }}</SheetDescription>
+        </SheetHeader>
+        <div class="min-h-0 flex-1 overflow-y-auto p-4">
+          <p v-if="!logsLoading && logLines.length === 0" class="text-xs text-muted-foreground">
+            {{ t("logs.empty") }}
+          </p>
+          <pre
+            v-else
+            class="font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-all text-muted-foreground"
+          >{{ logLines.join("\n") }}</pre>
         </div>
       </SheetContent>
     </Sheet>
@@ -1206,6 +1644,22 @@ async function checkDoctor() {
 }
 .vue-flow__edge.cursor-pointer {
   cursor: var(--icedog-cursor-pointer);
+}
+.vue-flow__edge.icedog-edge:hover .vue-flow__edge-path,
+.vue-flow__edge.icedog-edge.icedog-edge-active .vue-flow__edge-path {
+  stroke: var(--icedog-edge-active) !important;
+  stroke-width: 3px !important;
+  filter: var(--icedog-edge-glow);
+}
+:root {
+  --icedog-edge-active: #2dd4bf;
+  --icedog-edge-glow:
+    drop-shadow(0 0 2px #5eead4) drop-shadow(0 0 6px #5eead4)
+    drop-shadow(0 0 14px rgb(153 246 228 / 0.75));
+}
+html.dark {
+  --icedog-edge-active: #14b8a6;
+  --icedog-edge-glow: drop-shadow(0 0 5px #14b8a6);
 }
 .vue-flow__handle.icedog-tail-handle {
   width: 20px;

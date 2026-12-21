@@ -55,6 +55,10 @@ enum Commands {
     },
     /// Launch the desktop app
     Ui,
+    /// Re-detect global agents and adopt unmanaged skills / MCP entries (classified via their source repos)
+    Refresh,
+    /// Run as a stdio MCP server so agents can inspect and organize icedog
+    Mcp,
 }
 
 #[derive(Subcommand)]
@@ -82,7 +86,6 @@ enum ConfigCommand {
 enum AgentCommand {
     List,
     Add {
-        client: String,
         #[arg(long)]
         project: String,
     },
@@ -193,6 +196,7 @@ fn launch_ui() -> Result<(), Box<dyn Error>> {
 fn run() -> Result<(), Box<dyn Error>> {
     let cli = Cli::parse();
     let env = AdapterEnv::current();
+    icedog_core::logging::init(&env.paths);
     match cli.command {
         Commands::Add {
             source,
@@ -271,8 +275,8 @@ fn run() -> Result<(), Box<dyn Error>> {
                     }
                 }
             }
-            AgentCommand::Add { client, project } => {
-                let snapshot = ops::add_project_agent(&env, &client, &project)?;
+            AgentCommand::Add { project } => {
+                let snapshot = ops::add_project_agent(&env, &project)?;
                 print_snapshot(&snapshot);
             }
             AgentCommand::Bind { agent_id, config } => {
@@ -332,12 +336,18 @@ fn run() -> Result<(), Box<dyn Error>> {
             }
         }
         Commands::Ui => launch_ui()?,
+        Commands::Refresh => {
+            let snapshot = ops::refresh_agents(&env)?;
+            print_snapshot(&snapshot);
+        }
+        Commands::Mcp => icedog_core::mcp::serve(&env)?,
     }
     Ok(())
 }
 
 fn main() {
     if let Err(err) = run() {
+        tracing::error!("{err}");
         eprintln!("error: {err}");
         std::process::exit(1);
     }

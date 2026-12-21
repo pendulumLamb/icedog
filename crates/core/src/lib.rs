@@ -1,7 +1,10 @@
 //! icedog core: state, store, routing, adapters and graph snapshot.
 
 pub mod adapters;
+pub mod classify;
 pub mod error;
+pub mod logging;
+pub mod mcp;
 pub mod model;
 pub mod ops;
 pub mod state;

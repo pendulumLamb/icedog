@@ -1,4 +1,5 @@
 use crate::adapters::{self, AdapterEnv};
+use crate::classify;
 use crate::error::{CoreError, Result};
 use crate::model::*;
 use crate::state::{self, IcedogPaths};
@@ -72,6 +73,12 @@ fn apply_all_state(env: &AdapterEnv, state: &State) -> ApplyReport {
             Err(err) => errors.push(format!("{id}: {err}")),
         }
     }
+    if !changed.is_empty() || !errors.is_empty() {
+        tracing::info!("apply: {} changed, {} errors", changed.len(), errors.len());
+    }
+    for error in &errors {
+        tracing::warn!("apply error: {error}");
+    }
     ApplyReport { changed, errors }
 }
 
@@ -92,6 +99,227 @@ pub fn get_graph(env: &AdapterEnv) -> Result<GraphSnapshot> {
 
 pub fn get_state(env: &AdapterEnv) -> Result<State> {
     load_detected(env)
+}
+
+/// Re-scan the machine for installed global agents and adopt what is already
+/// configured there: deleted global agents are restored, unmanaged skill
+/// directories are moved into the store and linked back, and unmanaged MCP
+/// entries are rewritten under their `icedog-` keys. Skills and MCP servers are
+/// matched to their original repositories (see `classify`) so packages keep a
+/// GitHub source. A second run is a no-op.
+pub fn refresh_agents(env: &AdapterEnv) -> Result<GraphSnapshot> {
+    refresh_agents_with(env, &classify::curl_get)
+}
+
+/// Same as [`refresh_agents`] with an injected HTTP fetcher for tests.
+pub fn refresh_agents_with(env: &AdapterEnv, fetch: classify::Fetch) -> Result<GraphSnapshot> {
+    let state = state::with_state_lock(&env.paths, |state| {
+        let packages_before = state.packages.len();
+        for client in adapters::detect_global_clients(env) {
+            state.ignored_agents.remove(&format!("{client}:global"));
+        }
+        ensure_detected_agents(env, state);
+        adopt_existing_skills(env, state, fetch)?;
+        adopt_existing_mcps(env, state, fetch)?;
+        save_and_apply(env, state, true)?;
+        tracing::info!(
+            "refresh: {} packages ({} adopted), {} configs",
+            state.packages.len(),
+            state.packages.len().saturating_sub(packages_before),
+            state.configs.len()
+        );
+        Ok(state.clone())
+    })?;
+    build_graph(env, &state)
+}
+
+fn unique_config_name(state: &State, package: &str) -> String {
+    let mut name = format!("{package}-default");
+    let mut index = 2;
+    while state.configs.contains_key(&name) {
+        name = format!("{package}-default-{index}");
+        index += 1;
+    }
+    name
+}
+
+fn skill_name_taken(env: &AdapterEnv, state: &State, name: &str) -> bool {
+    let store_dir = env.paths.store_dir();
+    state.packages.iter().any(|(package_name, package)| {
+        package.kind == PackageKind::Skill
+            && store::skill_entries(&store_dir.join(package_name), package_name)
+                .map(|entries| entries.iter().any(|(skill, _)| skill == name))
+                .unwrap_or(false)
+    })
+}
+
+fn adopt_binding(state: &mut State, agent_id: &str, package: &str, config_name: &str) {
+    state.configs.insert(
+        config_name.to_string(),
+        Config {
+            package: package.to_string(),
+            enabled: true,
+            disabled_skills: Vec::new(),
+        },
+    );
+    if let Some(agent) = state.agents.get_mut(agent_id) {
+        agent.configs.push(config_name.to_string());
+    }
+}
+
+fn adopt_existing_skills(
+    env: &AdapterEnv,
+    state: &mut State,
+    fetch: classify::Fetch,
+) -> Result<()> {
+    for client in adapters::supported_clients() {
+        let agent_id = format!("{client}:global");
+        if !state.agents.contains_key(&agent_id) {
+            continue;
+        }
+        let candidates: Vec<(String, PathBuf)> = adapters::unmanaged_global_skills(env, client)?
+            .into_iter()
+            .filter(|(name, _)| {
+                !state.packages.contains_key(name)
+                    && !skill_name_taken(env, state, name)
+                    && store::validate_package_name(name).is_ok()
+            })
+            .collect();
+        for group in classify::classify_skills(env, candidates, fetch) {
+            let available = !state.packages.contains_key(&group.package_name)
+                && store::validate_package_name(&group.package_name).is_ok()
+                && !skill_name_taken(env, state, &group.package_name);
+            if available {
+                adopt_skill_group(env, state, &agent_id, &group);
+            } else if group.items.len() > 1 {
+                for (name, path) in group.items {
+                    let single = classify::SkillGroup {
+                        package_name: name.clone(),
+                        source: classify::GroupSource::Local,
+                        items: vec![(name, path)],
+                    };
+                    adopt_skill_group(env, state, &agent_id, &single);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn adopt_skill_group(
+    env: &AdapterEnv,
+    state: &mut State,
+    agent_id: &str,
+    group: &classify::SkillGroup,
+) {
+    let package_name = group.package_name.as_str();
+    let staged = if group.items.len() == 1 {
+        store::stage_local_package(
+            &store::path_string(&group.items[0].1),
+            ".",
+            &env.paths.cache_dir(),
+        )
+    } else {
+        store::stage_skill_dirs(&group.items, &env.paths.cache_dir())
+    };
+    let Ok(staged) = staged else {
+        return;
+    };
+    let digest = staged.digest.clone();
+    let dest = env.paths.store_dir().join(package_name);
+    if staged.commit_into(&dest).is_err() {
+        return;
+    }
+    let mut removed = 0usize;
+    for (_, path) in &group.items {
+        if fs::remove_dir_all(path).is_ok() {
+            removed += 1;
+        }
+    }
+    if removed == 0 {
+        let _ = fs::remove_dir_all(&dest);
+        return;
+    }
+    let source = match &group.source {
+        classify::GroupSource::Repo { repo, path } => PackageSource::Github {
+            repo: repo.clone(),
+            path: path.clone(),
+        },
+        classify::GroupSource::Local => PackageSource::Local {
+            path: store::path_string(&group.items[0].1),
+        },
+    };
+    let config_name = unique_config_name(state, package_name);
+    state.packages.insert(
+        package_name.to_string(),
+        Package {
+            kind: PackageKind::Skill,
+            source,
+            commit: None,
+            digest,
+        },
+    );
+    adopt_binding(state, agent_id, package_name, &config_name);
+}
+
+fn adopt_existing_mcps(
+    env: &AdapterEnv,
+    state: &mut State,
+    fetch: classify::Fetch,
+) -> Result<()> {
+    let store_dir = env.paths.store_dir();
+    for client in adapters::supported_clients() {
+        let agent_id = format!("{client}:global");
+        if !state.agents.contains_key(&agent_id) {
+            continue;
+        }
+        for (name, entry) in adapters::unmanaged_global_mcps(env, client)? {
+            if state.packages.contains_key(&name) || store::validate_package_name(&name).is_err() {
+                continue;
+            }
+            let Ok(toml_value) = toml::Value::try_from(&entry) else {
+                continue;
+            };
+            let Ok(text) = toml::to_string_pretty(&toml_value) else {
+                continue;
+            };
+            let dest = store_dir.join(&name);
+            if dest.exists() {
+                continue;
+            }
+            fs::create_dir_all(&dest)?;
+            fs::write(dest.join("mcp.toml"), text)?;
+            let Ok(digest) = store::digest_dir(&dest) else {
+                let _ = fs::remove_dir_all(&dest);
+                continue;
+            };
+            if let Err(err) = adapters::remove_global_mcp_entry(env, client, &name) {
+                let _ = fs::remove_dir_all(&dest);
+                return Err(err);
+            }
+            let config_name = unique_config_name(state, &name);
+            let source = match classify::lookup_mcp_repo(&entry, fetch) {
+                Some(repo) => PackageSource::Github {
+                    repo,
+                    path: ".".to_string(),
+                },
+                None => PackageSource::Local {
+                    path: store::path_string(&adapters::global_mcp_config_path(env, client)?),
+                },
+            };
+            state.packages.insert(
+                name.clone(),
+                Package {
+                    kind: PackageKind::Mcp,
+                    source,
+                    commit: None,
+                    digest,
+                },
+            );
+            adopt_binding(state, &agent_id, &name, &config_name);
+        }
+    }
+    Ok(())
 }
 
 fn build_graph(env: &AdapterEnv, state: &State) -> Result<GraphSnapshot> {
@@ -457,6 +685,10 @@ pub fn import_package(
     }
     let (already_imported_into, updated, state) = locked?;
     let snapshot = build_graph(env, &state)?;
+    match &already_imported_into {
+        Some(owner) => tracing::info!("import {input}: skill already imported into {owner}"),
+        None => tracing::info!("imported package {package_name} ({kind:?}) updated={updated}"),
+    }
     Ok(ImportOutcome {
         snapshot,
         already_imported_into,
@@ -519,6 +751,11 @@ pub fn check_package_update(env: &AdapterEnv, package_name: &str) -> Result<Upda
     }
     let (updated, state) = locked?;
     let snapshot = build_graph(env, &state)?;
+    if updated {
+        tracing::info!("updated package {package_name}");
+    } else {
+        tracing::info!("package {package_name} already up to date");
+    }
     Ok(UpdateOutcome { snapshot, updated })
 }
 
@@ -543,6 +780,7 @@ pub fn create_config(env: &AdapterEnv, name: &str, package: &str) -> Result<Grap
         save_and_apply(env, state, true)?;
         Ok(state.clone())
     })?;
+    tracing::info!("created config {name} for package {package}");
     build_graph(env, &state)
 }
 
@@ -557,6 +795,7 @@ pub fn set_config_enabled(env: &AdapterEnv, name: &str, enabled: bool) -> Result
         save_and_apply(env, state, true)?;
         Ok(state.clone())
     })?;
+    tracing::info!("config {name} enabled={enabled}");
     build_graph(env, &state)
 }
 
@@ -589,6 +828,7 @@ pub fn rename_config(env: &AdapterEnv, name: &str, new_name: &str) -> Result<Gra
         save_and_apply(env, state, false)?;
         Ok(state.clone())
     })?;
+    tracing::info!("renamed config {name} -> {new_name}");
     build_graph(env, &state)
 }
 
@@ -635,6 +875,7 @@ pub fn set_config_skill_enabled(
         save_and_apply(env, state, true)?;
         Ok(state.clone())
     })?;
+    tracing::info!("config {name} skill {skill} enabled={enabled}");
     build_graph(env, &state)
 }
 
@@ -657,6 +898,7 @@ pub fn delete_config(env: &AdapterEnv, name: &str) -> Result<GraphSnapshot> {
         save_and_apply(env, state, true)?;
         Ok(state.clone())
     })?;
+    tracing::info!("deleted config {name}");
     build_graph(env, &state)
 }
 
@@ -679,6 +921,7 @@ pub fn delete_package(env: &AdapterEnv, package: &str) -> Result<GraphSnapshot> 
         }
         Ok(state.clone())
     })?;
+    tracing::info!("deleted package {package}");
     build_graph(env, &state)
 }
 
@@ -707,6 +950,7 @@ pub fn delete_agent(env: &AdapterEnv, agent_id: &str) -> Result<GraphSnapshot> {
         state::save_state_to(&env.paths, state)?;
         Ok(state.clone())
     })?;
+    tracing::info!("deleted agent {agent_id}");
     build_graph(env, &state)
 }
 
@@ -745,6 +989,7 @@ pub fn bind_agent_config(
         save_and_apply(env, state, true)?;
         Ok(state.clone())
     })?;
+    tracing::info!("bound config {config_name} to agent {agent_id}");
     build_graph(env, &state)
 }
 
@@ -769,13 +1014,11 @@ pub fn unbind_agent_config(
         save_and_apply(env, state, true)?;
         Ok(state.clone())
     })?;
+    tracing::info!("unbound config {config_name} from agent {agent_id}");
     build_graph(env, &state)
 }
 
-pub fn add_project_agent(env: &AdapterEnv, client: &str, project: &str) -> Result<GraphSnapshot> {
-    if !adapters::is_supported_client(client) {
-        return Err(CoreError::msg(format!("unsupported client: {client}")));
-    }
+pub fn add_project_agent(env: &AdapterEnv, project: &str) -> Result<GraphSnapshot> {
     let cleaned = project.trim().trim_matches('"');
     let raw = PathBuf::from(cleaned);
     if !raw.is_dir() {
@@ -786,11 +1029,11 @@ pub fn add_project_agent(env: &AdapterEnv, client: &str, project: &str) -> Resul
     }
     let target = fs::canonicalize(&raw)?;
     let target_str = store::path_string(&target);
-    let agent_id = format!("{client}:project:{target_str}");
+    let agent_id = format!("{}:project:{target_str}", adapters::CLIENT_ALL);
     let state = state::with_state_lock(&env.paths, |state| {
         ensure_detected_agents(env, state);
         state.agents.entry(agent_id.clone()).or_insert_with(|| Agent {
-            client: client.to_string(),
+            client: adapters::CLIENT_ALL.to_string(),
             scope: AgentScope::Project,
             target: Some(target_str.clone()),
             configs: Vec::new(),
@@ -798,6 +1041,65 @@ pub fn add_project_agent(env: &AdapterEnv, client: &str, project: &str) -> Resul
         save_and_apply(env, state, true)?;
         Ok(state.clone())
     })?;
+    tracing::info!("added project agent {agent_id}");
+    build_graph(env, &state)
+}
+
+/// Connect `config_name` to a project: create or reuse the project's agent
+/// node (client `*`, which applies to every supported client) and bind the
+/// config to it. Conflicts are validated before any mutation so a rejected
+/// binding leaves no freshly created agent behind.
+pub fn connect_config_to_project(
+    env: &AdapterEnv,
+    config_name: &str,
+    project: &str,
+) -> Result<GraphSnapshot> {
+    let cleaned = project.trim().trim_matches('"');
+    let raw = PathBuf::from(cleaned);
+    if !raw.is_dir() {
+        return Err(CoreError::msg(format!(
+            "project directory not found: {}",
+            raw.display()
+        )));
+    }
+    let target = fs::canonicalize(&raw)?;
+    let target_str = store::path_string(&target);
+    let agent_id = format!("{}:project:{target_str}", adapters::CLIENT_ALL);
+    let state = state::with_state_lock(&env.paths, |state| {
+        ensure_detected_agents(env, state);
+        let package = state
+            .configs
+            .get(config_name)
+            .ok_or_else(|| CoreError::msg(format!("config not found: {config_name}")))?
+            .package
+            .clone();
+        if let Some(agent) = state.agents.get(&agent_id) {
+            for existing in &agent.configs {
+                if existing == config_name {
+                    continue;
+                }
+                if let Some(existing_config) = state.configs.get(existing)
+                    && existing_config.package == package
+                {
+                    return Err(CoreError::msg(format!(
+                        "agent {agent_id} already has a config for package {package}: {existing}"
+                    )));
+                }
+            }
+        }
+        let agent = state.agents.entry(agent_id.clone()).or_insert_with(|| Agent {
+            client: adapters::CLIENT_ALL.to_string(),
+            scope: AgentScope::Project,
+            target: Some(target_str.clone()),
+            configs: Vec::new(),
+        });
+        if !agent.configs.iter().any(|c| c == config_name) {
+            agent.configs.push(config_name.to_string());
+        }
+        save_and_apply(env, state, true)?;
+        Ok(state.clone())
+    })?;
+    tracing::info!("connected config {config_name} to project {agent_id}");
     build_graph(env, &state)
 }
 
@@ -844,11 +1146,18 @@ pub fn doctor(env: &AdapterEnv, fix: bool) -> Result<DoctorReport> {
         changed = report.changed;
         errors = report.errors;
     }
-    Ok(DoctorReport {
+    let report = DoctorReport {
         diagnostics: snapshot.diagnostics,
         changed,
         errors,
-    })
+    };
+    tracing::info!(
+        "doctor (fix={fix}): {} diagnostics, {} fixed, {} errors",
+        report.diagnostics.len(),
+        report.changed.len(),
+        report.errors.len()
+    );
+    Ok(report)
 }
 
 pub fn load_layout(env: &AdapterEnv) -> Result<serde_json::Value> {
@@ -857,6 +1166,31 @@ pub fn load_layout(env: &AdapterEnv) -> Result<serde_json::Value> {
 
 pub fn save_layout(env: &AdapterEnv, value: &serde_json::Value) -> Result<()> {
     state::save_layout(&env.paths, value)
+}
+
+/// Read-only check whether each detected global agent has icedog's own MCP
+/// entry (`icedog mcp`) pointing at `command`.
+pub fn self_mcp_status(env: &AdapterEnv, command: &Path) -> Vec<adapters::SelfMcpStatus> {
+    adapters::self_mcp_status(env, command)
+}
+
+/// Register `command mcp` as `mcpServers.icedog` in every detected global
+/// agent. Idempotent; conflicting existing entries are reported, not replaced.
+pub fn register_self_mcp(env: &AdapterEnv, command: &Path) -> Vec<adapters::SelfMcpStatus> {
+    let statuses = adapters::register_self_mcp(env, command);
+    for item in &statuses {
+        match item.state.as_str() {
+            "added" => tracing::info!("registered self mcp {} in {}", item.client, item.path),
+            "conflict" => tracing::warn!("self mcp conflict {} in {}", item.client, item.path),
+            "error" => tracing::warn!(
+                "self mcp registration failed {}: {}",
+                item.client,
+                item.message.as_deref().unwrap_or_default()
+            ),
+            _ => {}
+        }
+    }
+    statuses
 }
 
 pub fn paths_for(env: &AdapterEnv) -> &IcedogPaths {

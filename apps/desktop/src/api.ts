@@ -77,6 +77,10 @@ export function fetchGraph(): Promise<GraphSnapshot> {
   return invoke<GraphSnapshot>("get_graph");
 }
 
+export function refreshAgents(): Promise<GraphSnapshot> {
+  return invoke<GraphSnapshot>("refresh_agents");
+}
+
 export function getStateDir(): Promise<string> {
   return invoke<string>("get_state_dir");
 }
@@ -152,8 +156,15 @@ export function unbindAgentConfig(agentId: string, config: string): Promise<Grap
   return invoke<GraphSnapshot>("unbind_agent_config", { agentId, config });
 }
 
-export function addProjectAgent(client: string, project: string): Promise<GraphSnapshot> {
-  return invoke<GraphSnapshot>("add_project_agent", { client, project });
+export function addProjectAgent(project: string): Promise<GraphSnapshot> {
+  return invoke<GraphSnapshot>("add_project_agent", { project });
+}
+
+export function connectConfigToProject(
+  config: string,
+  project: string,
+): Promise<GraphSnapshot> {
+  return invoke<GraphSnapshot>("connect_config_to_project", { config, project });
 }
 
 export function applyAll(): Promise<ApplyReport> {
@@ -170,4 +181,28 @@ export function loadLayout(): Promise<LayoutData> {
 
 export function saveLayout(value: LayoutData): Promise<void> {
   return invoke("save_layout", { value });
+}
+
+export function readLogs(maxLines?: number): Promise<string[]> {
+  return invoke<string[]>("read_logs", { maxLines: maxLines ?? null });
+}
+
+export interface SelfMcpStatus {
+  client: string;
+  clientLabel: string;
+  path: string;
+  state: "ok" | "added" | "missing" | "conflict" | "error";
+  message: string | null;
+}
+
+export function selfMcpCommand(): Promise<string> {
+  return invoke<string>("self_mcp_command");
+}
+
+export function selfMcpStatus(): Promise<SelfMcpStatus[]> {
+  return invoke<SelfMcpStatus[]>("self_mcp_status");
+}
+
+export function registerSelfMcp(): Promise<SelfMcpStatus[]> {
+  return invoke<SelfMcpStatus[]>("register_self_mcp");
 }

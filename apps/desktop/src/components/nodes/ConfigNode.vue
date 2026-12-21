@@ -5,6 +5,7 @@ import { SlidersHorizontal } from "@lucide/vue";
 import { cn } from "@/lib/utils";
 import type { ConfigNode } from "@/api";
 import { t } from "@/lib/i18n";
+import { useGraphStore } from "@/stores/graph";
 import HintTooltip from "@/components/HintTooltip.vue";
 
 const props = defineProps<{
@@ -15,7 +16,18 @@ const props = defineProps<{
 
 defineOptions({ inheritAttrs: false });
 
+const store = useGraphStore();
 const item = computed(() => props.data.item as ConfigNode);
+const bindingCounts = computed(() => {
+  let agents = 0;
+  let projects = 0;
+  for (const agent of store.snapshot?.agents ?? []) {
+    if (!agent.configs.includes(item.value.name)) continue;
+    if (agent.scope === "project") projects += 1;
+    else agents += 1;
+  }
+  return { agents, projects };
+});
 </script>
 
 <template>
@@ -50,7 +62,16 @@ const item = computed(() => props.data.item as ConfigNode);
         <div class="mt-1 flex items-center gap-2 text-[10px] text-muted-foreground">
           <span>{{ item.packageKind === "skill" ? "skill" : "MCP" }}</span>
           <span>·</span>
-          <span>{{ t("node.agentsCount", { count: item.agentCount }) }}</span>
+          <span v-if="bindingCounts.agents > 0">
+            {{ t("node.agentsCount", { count: bindingCounts.agents }) }}
+          </span>
+          <span v-if="bindingCounts.agents > 0 && bindingCounts.projects > 0">·</span>
+          <span v-if="bindingCounts.projects > 0">
+            {{ t("node.projectsCount", { count: bindingCounts.projects }) }}
+          </span>
+          <span v-if="bindingCounts.agents === 0 && bindingCounts.projects === 0">
+            {{ t("node.agentsCount", { count: 0 }) }}
+          </span>
           <span v-if="!item.enabled">· {{ t("status.disabled") }}</span>
         </div>
       </div>

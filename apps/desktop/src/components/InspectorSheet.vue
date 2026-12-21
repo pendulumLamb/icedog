@@ -2,7 +2,8 @@
 import { computed, ref } from "vue";
 import { toast } from "vue-sonner";
 import {
-  Bot,
+  BotMessageSquare,
+  Folder,
   ChevronDown,
   FileText,
   Link2,
@@ -148,13 +149,26 @@ const enabledSkillCount = computed(
 const boundAgents = computed(() => {
   const data = nodeData.value;
   if (!data || data.kind !== "config" || !store.snapshot) return [];
-  return store.snapshot.agents.filter((a) => a.configs.includes(data.item.name));
+  return store.snapshot.agents.filter(
+    (a) => a.scope === "global" && a.configs.includes(data.item.name),
+  );
 });
+
+const boundProjects = computed(() => {
+  const data = nodeData.value;
+  if (!data || data.kind !== "config" || !store.snapshot) return [];
+  return store.snapshot.agents.filter(
+    (a) => a.scope === "project" && a.configs.includes(data.item.name),
+  );
+});
+
+const boundCount = computed(() => boundAgents.value.length + boundProjects.value.length);
 
 const bindableAgents = computed(() => {
   const data = nodeData.value;
   if (!data || data.kind !== "config" || !store.snapshot) return [];
   return store.snapshot.agents.filter((agent) => {
+    if (agent.scope !== "global") return false;
     if (agent.configs.includes(data.item.name)) return false;
     return !agent.configs.some((cfgName) => {
       const cfg = store.snapshot?.configs.find((c) => c.name === cfgName);
@@ -180,6 +194,33 @@ const agentBindableConfigs = computed(() => {
     (c) => !boundNames.has(c.name) && !boundPackages.has(c.package),
   );
 });
+
+function groupConfigsByKind(configs: ConfigNode[]) {
+  return (["mcp", "skill"] as const).map((kind) => ({
+    key: kind,
+    items: configs.filter((c) => c.packageKind === kind),
+  }));
+}
+
+function agentStatusLabel(item: AgentNode) {
+  switch (item.status) {
+    case "ok":
+      return t("status.ok");
+    case "missing":
+      return t("status.missing");
+    case "drifted":
+      return t("status.drifted");
+    case "conflict":
+      return t("status.conflict");
+    case "empty":
+      return item.configs.length === 0 ? t("status.unbound") : t("status.empty");
+    default:
+      return item.status;
+  }
+}
+
+const boundConfigGroups = computed(() => groupConfigsByKind(agentBoundConfigs.value));
+const bindableConfigGroups = computed(() => groupConfigsByKind(agentBindableConfigs.value));
 
 const deleteButtonLabel = computed(() => {
   const data = nodeData.value;
@@ -335,7 +376,10 @@ async function removeApplyEdge() {
               <Wrench v-else class="size-4" />
             </template>
             <SlidersHorizontal v-else-if="nodeData.kind === 'config'" class="size-4" />
-            <Bot v-else class="size-4" />
+            <template v-else>
+              <Folder v-if="nodeData.item.scope === 'project'" class="size-4" />
+              <BotMessageSquare v-else class="size-4" />
+            </template>
             <SheetTitle class="text-base">
               <template v-if="nodeData.kind === 'package'">{{ nodeData.item.name }}</template>
               <template v-else-if="nodeData.kind === 'config'">{{ nodeData.item.name }}</template>
@@ -362,7 +406,7 @@ async function removeApplyEdge() {
               {{ t("inspector.packageFor", { name: nodeData.item.package }) }}
             </template>
             <template v-else>
-              {{ nodeData.item.clientLabel }} ·
+              {{ nodeData.item.client === "*" ? t("scope.project") : nodeData.item.clientLabel }} ·
               {{ nodeData.item.scope === "global" ? t("scope.global") : nodeData.item.target }}
             </template>
           </SheetDescription>
@@ -512,6 +556,38 @@ async function removeApplyEdge() {
               </div>
             </div>
 
+            <div class="space-y-2">
+              <div class="flex items-center justify-between">
+                <div class="text-xs font-medium text-muted-foreground">{{ t("inspector.boundProjects") }}</div>
+                <Badge variant="secondary">{{ boundProjects.length }}</Badge>
+              </div>
+              <div
+                v-for="project in boundProjects"
+                :key="project.id"
+                class="flex items-center justify-between gap-2 rounded-md border border-border px-3 py-2"
+              >
+                <div class="min-w-0">
+                  <div class="truncate text-sm">{{ agentDisplayLabel(project) }}</div>
+                  <div class="truncate text-[11px] text-muted-foreground">
+                    {{ project.target }}
+                  </div>
+                </div>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  @click="unbindConfig(project.id.replace('agent:', ''), nodeData.item.name)"
+                >
+                  <Unplug class="size-3" /> {{ t("inspector.unbind") }}
+                </Button>
+              </div>
+              <div
+                v-if="boundProjects.length === 0"
+                class="rounded-md border border-dashed border-border px-3 py-4 text-center text-xs text-muted-foreground"
+              >
+                {{ t("inspector.noBoundProjects") }}
+              </div>
+            </div>
+
             <div v-if="bindableAgents.length > 0" class="space-y-2">
               <div class="text-xs font-medium text-muted-foreground">{{ t("inspector.bindToAgent") }}</div>
               <div
@@ -533,8 +609,8 @@ async function removeApplyEdge() {
               </div>
             </div>
 
-            <p v-if="nodeData.item.agentCount > 0" class="text-[11px] text-muted-foreground">
-              {{ t("inspector.unbindBeforeDelete", { count: nodeData.item.agentCount }) }}
+            <p v-if="boundCount > 0" class="text-[11px] text-muted-foreground">
+              {{ t("inspector.unbindBeforeDelete", { count: boundCount }) }}
             </p>
           </template>
 
@@ -544,19 +620,22 @@ async function removeApplyEdge() {
               <div>
                 <div class="text-sm font-medium">{{ t("inspector.status") }}</div>
                 <div class="text-xs text-muted-foreground">
-                  {{ nodeData.item.message || nodeData.item.status }}
+                  {{ nodeData.item.message || agentStatusLabel(nodeData.item) }}
                 </div>
               </div>
               <Badge
                 :variant="nodeData.item.status === 'conflict' ? 'destructive' : 'secondary'"
               >
-                {{ nodeData.item.status }}
+                {{ agentStatusLabel(nodeData.item) }}
               </Badge>
             </div>
             <div class="space-y-1">
               <div class="text-xs font-medium text-muted-foreground">{{ t("inspector.writeTarget") }}</div>
               <div class="break-all rounded-md bg-muted px-3 py-2 font-mono text-[11px]">
                 {{ nodeData.item.target || t("inspector.globalTargetDefault") }}
+              </div>
+              <div v-if="nodeData.item.scope === 'project'" class="text-[11px] text-muted-foreground">
+                {{ t("inspector.projectAllClients") }}
               </div>
             </div>
 
@@ -568,54 +647,69 @@ async function removeApplyEdge() {
                 <Badge variant="secondary">{{ agentBoundConfigs.length }}</Badge>
               </div>
               <div
-                v-for="cfg in agentBoundConfigs"
-                :key="cfg.name"
-                class="flex items-center justify-between gap-2 rounded-md border border-border px-3 py-2"
-              >
-                <div class="min-w-0">
-                  <div class="truncate text-sm">{{ cfg.name }}</div>
-                  <div class="truncate text-[11px] text-muted-foreground">
-                    {{ cfg.package }}
-                    {{ cfg.enabled ? "" : ` · ${t("status.disabled")}` }}
-                  </div>
-                </div>
-                <Button
-                  size="xs"
-                  variant="outline"
-                  @click="unbindConfig(nodeData.item.id.replace('agent:', ''), cfg.name)"
-                >
-                  <Unplug class="size-3" /> {{ t("inspector.unbind") }}
-                </Button>
-              </div>
-              <div
                 v-if="agentBoundConfigs.length === 0"
                 class="rounded-md border border-dashed border-border px-3 py-4 text-center text-xs text-muted-foreground"
               >
                 {{ t("inspector.noBoundConfigs") }}
               </div>
+              <template v-for="group in boundConfigGroups" :key="group.key">
+                <template v-if="group.items.length > 0">
+                  <div class="flex items-center gap-1.5 pt-1 text-[11px] font-medium text-muted-foreground">
+                    <span>{{ t(`kind.${group.key}`) }}</span>
+                    <Badge variant="outline" class="h-4 px-1.5 text-[10px]">{{ group.items.length }}</Badge>
+                  </div>
+                  <div
+                    v-for="cfg in group.items"
+                    :key="cfg.name"
+                    class="flex items-center justify-between gap-2 rounded-md border border-border px-3 py-2"
+                  >
+                    <div class="min-w-0">
+                      <div class="truncate text-sm">{{ cfg.name }}</div>
+                      <div class="truncate text-[11px] text-muted-foreground">
+                        {{ cfg.package }}
+                        {{ cfg.enabled ? "" : ` · ${t("status.disabled")}` }}
+                      </div>
+                    </div>
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      @click="unbindConfig(nodeData.item.id.replace('agent:', ''), cfg.name)"
+                    >
+                      <Unplug class="size-3" /> {{ t("inspector.unbind") }}
+                    </Button>
+                  </div>
+                </template>
+              </template>
             </div>
 
             <div v-if="agentBindableConfigs.length > 0" class="space-y-2">
               <div class="text-xs font-medium text-muted-foreground">{{ t("inspector.bindConfigs") }}</div>
-              <div
-                v-for="cfg in agentBindableConfigs"
-                :key="cfg.id"
-                class="flex items-center justify-between gap-2 rounded-md border border-border px-3 py-2"
-              >
-                <div class="min-w-0">
-                  <div class="truncate text-sm">{{ cfg.name }}</div>
-                  <div class="truncate text-[11px] text-muted-foreground">
-                    {{ cfg.package }}
+              <template v-for="group in bindableConfigGroups" :key="group.key">
+                <template v-if="group.items.length > 0">
+                  <div class="pt-1 text-[11px] font-medium text-muted-foreground">
+                    {{ t(`kind.${group.key}`) }}
                   </div>
-                </div>
-                <Button
-                  size="xs"
-                  variant="outline"
-                  @click="bindConfigToAgent(nodeData.item.id.replace('agent:', ''), cfg.name)"
-                >
-                  <Link2 class="size-3" /> {{ t("inspector.bind") }}
-                </Button>
-              </div>
+                  <div
+                    v-for="cfg in group.items"
+                    :key="cfg.id"
+                    class="flex items-center justify-between gap-2 rounded-md border border-border px-3 py-2"
+                  >
+                    <div class="min-w-0">
+                      <div class="truncate text-sm">{{ cfg.name }}</div>
+                      <div class="truncate text-[11px] text-muted-foreground">
+                        {{ cfg.package }}
+                      </div>
+                    </div>
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      @click="bindConfigToAgent(nodeData.item.id.replace('agent:', ''), cfg.name)"
+                    >
+                      <Link2 class="size-3" /> {{ t("inspector.bind") }}
+                    </Button>
+                  </div>
+                </template>
+              </template>
             </div>
           </template>
         </div>

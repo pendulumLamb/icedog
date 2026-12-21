@@ -1,4 +1,5 @@
 use icedog_core::adapters::AdapterEnv;
+use icedog_core::error::{CoreError, Result};
 use icedog_core::ops;
 use std::fs;
 use tempfile::TempDir;
@@ -16,6 +17,10 @@ fn write_skill(dir: &std::path::Path, name: &str) {
         format!("---\nname: {name}\ndescription: demo skill\n---\n\nHello\n"),
     )
     .unwrap();
+}
+
+fn offline(_: &str) -> Result<String> {
+    Err(CoreError::msg("offline"))
 }
 
 fn write_mcp(dir: &std::path::Path, name: &str) {
@@ -58,9 +63,10 @@ fn local_skill_and_mcp_full_flow() {
         None,
     )
     .unwrap();
-    ops::add_project_agent(&env, "claude-code", &project.to_string_lossy()).unwrap();
+    ops::add_project_agent(&env, &project.to_string_lossy()).unwrap();
     let agent_id = format!(
-        "claude-code:project:{}",
+        "{}:project:{}",
+        icedog_core::adapters::CLIENT_ALL,
         icedog_core::store::path_string(&project.canonicalize().unwrap())
     );
     ops::create_config(&env, "demo-skill", "demo").unwrap();
@@ -118,9 +124,10 @@ fn refuses_to_overwrite_unmanaged_skill_and_reports_conflict() {
         None,
     )
     .unwrap();
-    ops::add_project_agent(&env, "claude-code", &project.to_string_lossy()).unwrap();
+    ops::add_project_agent(&env, &project.to_string_lossy()).unwrap();
     let agent_id = format!(
-        "claude-code:project:{}",
+        "{}:project:{}",
+        icedog_core::adapters::CLIENT_ALL,
         icedog_core::store::path_string(&project.canonicalize().unwrap())
     );
     ops::create_config(&env, "cfg", "demo").unwrap();
@@ -159,9 +166,10 @@ fn reimport_updates_package_in_place() {
     let first_digest = ops::get_graph(&env).unwrap().packages[0].digest.clone();
 
     ops::create_config(&env, "cfg", "demo").unwrap();
-    ops::add_project_agent(&env, "claude-code", &project.to_string_lossy()).unwrap();
+    ops::add_project_agent(&env, &project.to_string_lossy()).unwrap();
     let agent_id = format!(
-        "claude-code:project:{}",
+        "{}:project:{}",
+        icedog_core::adapters::CLIENT_ALL,
         icedog_core::store::path_string(&project.canonicalize().unwrap())
     );
     ops::bind_agent_config(&env, &agent_id, "cfg").unwrap();
@@ -197,9 +205,10 @@ fn check_package_update_installs_new_content_or_reports_latest() {
     ops::create_config(&env, "cfg", "demo").unwrap();
     let project = tmp.path().join("project");
     fs::create_dir_all(&project).unwrap();
-    ops::add_project_agent(&env, "claude-code", &project.to_string_lossy()).unwrap();
+    ops::add_project_agent(&env, &project.to_string_lossy()).unwrap();
     let agent_id = format!(
-        "claude-code:project:{}",
+        "{}:project:{}",
+        icedog_core::adapters::CLIENT_ALL,
         icedog_core::store::path_string(&project.canonicalize().unwrap())
     );
     ops::bind_agent_config(&env, &agent_id, "cfg").unwrap();
@@ -254,6 +263,275 @@ fn delete_agent_cleans_artifacts_and_hides_global_agent() {
     let graph = ops::get_graph(&env).unwrap();
     assert!(graph.packages.is_empty());
     assert!(!env.paths.store_dir().join("demo").exists());
+}
+
+#[test]
+fn refresh_agents_restores_deleted_global_agents() {
+    let (_tmp, env) = make_env();
+    fs::create_dir_all(env.real_home.join(".claude")).unwrap();
+    fs::create_dir_all(env.real_home.join(".kimi-code")).unwrap();
+
+    let graph = ops::get_graph(&env).unwrap();
+    assert!(graph.agents.iter().any(|a| a.id == "agent:claude-code:global"));
+    assert!(graph.agents.iter().any(|a| a.id == "agent:kimi-code:global"));
+
+    ops::delete_agent(&env, "claude-code:global").unwrap();
+    let graph = ops::get_graph(&env).unwrap();
+    assert!(!graph.agents.iter().any(|a| a.id == "agent:claude-code:global"));
+
+    let graph = ops::refresh_agents_with(&env, &offline).unwrap();
+    assert!(graph.agents.iter().any(|a| a.id == "agent:claude-code:global"));
+    assert!(graph.agents.iter().any(|a| a.id == "agent:kimi-code:global"));
+}
+
+#[test]
+fn refresh_agents_adopts_existing_skills_and_mcps() {
+    let (_tmp, env) = make_env();
+    fs::create_dir_all(env.real_home.join(".claude")).unwrap();
+    let skill = env.home.join(".claude").join("skills").join("my-skill");
+    write_skill(&skill, "my-skill");
+    fs::write(skill.join("notes.txt"), "keep me").unwrap();
+    let claude_json = env.home.join(".claude.json");
+    fs::write(
+        &claude_json,
+        r#"{"otherKey":true,"mcpServers":{"tavily":{"command":"npx","args":["-y","tavily-mcp"],"env":{"TAVILY_API_KEY":"x"}}}}"#,
+    )
+    .unwrap();
+
+    let graph = ops::refresh_agents_with(&env, &offline).unwrap();
+    assert!(graph
+        .packages
+        .iter()
+        .any(|p| p.name == "my-skill" && p.kind == icedog_core::model::PackageKind::Skill));
+    assert!(graph
+        .packages
+        .iter()
+        .any(|p| p.name == "tavily" && p.kind == icedog_core::model::PackageKind::Mcp));
+    let agent = graph
+        .agents
+        .iter()
+        .find(|a| a.id == "agent:claude-code:global")
+        .unwrap();
+    assert_eq!(agent.configs.len(), 2);
+    assert_eq!(agent.status, "ok");
+
+    // The skill directory moved into the store and is linked back in place.
+    assert!(env
+        .paths
+        .store_dir()
+        .join("my-skill")
+        .join("notes.txt")
+        .is_file());
+    assert!(skill.join("notes.txt").is_file());
+    // The MCP entry now lives under its icedog- key; user data stays.
+    let doc: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&claude_json).unwrap()).unwrap();
+    assert!(doc["mcpServers"].get("tavily").is_none());
+    assert_eq!(doc["mcpServers"]["icedog-tavily"]["command"], "npx");
+    assert_eq!(doc["mcpServers"]["icedog-tavily"]["env"]["TAVILY_API_KEY"], "x");
+    assert_eq!(doc["otherKey"], true);
+
+    // A second refresh adopts nothing new.
+    let again = ops::refresh_agents_with(&env, &offline).unwrap();
+    assert_eq!(again.packages.len(), graph.packages.len());
+    assert_eq!(again.configs.len(), graph.configs.len());
+}
+
+#[test]
+fn refresh_agents_groups_scattered_skills_by_prefix() {
+    let (_tmp, env) = make_env();
+    fs::create_dir_all(env.real_home.join(".claude")).unwrap();
+    let skills = env.home.join(".claude").join("skills");
+    write_skill(&skills.join("apifox-branch"), "apifox-branch");
+    write_skill(&skills.join("apifox-cli"), "apifox-cli");
+    write_skill(&skills.join("web-design-guidelines"), "web-design-guidelines");
+
+    let graph = ops::refresh_agents_with(&env, &offline).unwrap();
+    let apifox = graph.packages.iter().find(|p| p.name == "apifox").unwrap();
+    assert_eq!(
+        apifox.skill_names,
+        vec!["apifox-branch".to_string(), "apifox-cli".to_string()]
+    );
+    assert!(graph
+        .packages
+        .iter()
+        .any(|p| p.name == "web-design-guidelines"));
+    assert!(!graph.packages.iter().any(|p| p.name == "apifox-branch"));
+
+    let agent = graph
+        .agents
+        .iter()
+        .find(|a| a.id == "agent:claude-code:global")
+        .unwrap();
+    assert_eq!(agent.status, "ok");
+    assert!(skills.join("apifox-branch").join("SKILL.md").is_file());
+    assert!(env
+        .paths
+        .store_dir()
+        .join("apifox")
+        .join("apifox-cli")
+        .join("SKILL.md")
+        .is_file());
+    assert!(env
+        .paths
+        .store_dir()
+        .join("web-design-guidelines")
+        .join("SKILL.md")
+        .is_file());
+}
+
+#[test]
+fn refresh_agents_classifies_skills_and_mcps_via_repo_lookup() {
+    let (_tmp, env) = make_env();
+    fs::create_dir_all(env.real_home.join(".claude")).unwrap();
+    let skills = env.home.join(".claude").join("skills");
+    write_skill(&skills.join("banner-design"), "banner-design");
+    write_skill(&skills.join("brand"), "brand");
+    write_skill(&skills.join("ui-ux-pro-max"), "ui-ux-pro-max");
+    let claude_json = env.home.join(".claude.json");
+    fs::write(
+        &claude_json,
+        r#"{"mcpServers":{"demo":{"command":"npx","args":["-y","@acme/demo-mcp@1.0.0"]}}}"#,
+    )
+    .unwrap();
+
+    let fetch = |url: &str| -> Result<String> {
+        if url.contains("/search/repositories?q=ui-ux-pro-max") {
+            return Ok(serde_json::json!({
+                "items": [{ "full_name": "acme/ui-ux-pro-max-skill", "default_branch": "main" }]
+            })
+            .to_string());
+        }
+        if url.contains("/search/repositories") {
+            return Ok(serde_json::json!({ "items": [] }).to_string());
+        }
+        if url.contains("/repos/acme/ui-ux-pro-max-skill/git/trees/main") {
+            return Ok(serde_json::json!({
+                "tree": [
+                    { "path": ".claude/skills/banner-design/SKILL.md" },
+                    { "path": ".claude/skills/brand/SKILL.md" },
+                    { "path": ".claude/skills/ui-ux-pro-max/SKILL.md" },
+                    { "path": "cli/assets/skills/brand/SKILL.md" }
+                ]
+            })
+            .to_string());
+        }
+        if url == "https://registry.npmjs.org/%40acme%2Fdemo-mcp" {
+            return Ok(serde_json::json!({
+                "repository": { "url": "git+https://github.com/acme/demo-mcp.git" }
+            })
+            .to_string());
+        }
+        Err(CoreError::msg("unexpected url"))
+    };
+
+    let graph = ops::refresh_agents_with(&env, &fetch).unwrap();
+    let bundle = graph
+        .packages
+        .iter()
+        .find(|p| p.name == "ui-ux-pro-max-skill")
+        .expect("scattered skills grouped by source repo");
+    assert_eq!(bundle.source_label, "github: acme/ui-ux-pro-max-skill/.claude/skills");
+    assert_eq!(bundle.skill_names.len(), 3);
+    assert!(!graph.packages.iter().any(|p| p.name == "brand"));
+    let mcp = graph
+        .packages
+        .iter()
+        .find(|p| p.name == "demo" && p.kind == icedog_core::model::PackageKind::Mcp)
+        .unwrap();
+    assert_eq!(mcp.source_label, "github: acme/demo-mcp");
+
+    let agent = graph
+        .agents
+        .iter()
+        .find(|a| a.id == "agent:claude-code:global")
+        .unwrap();
+    assert_eq!(agent.status, "ok");
+    assert_eq!(agent.configs.len(), 2);
+    assert!(env
+        .paths
+        .store_dir()
+        .join("ui-ux-pro-max-skill")
+        .join("brand")
+        .join("SKILL.md")
+        .is_file());
+    assert!(skills.join("brand").join("SKILL.md").is_file());
+}
+
+#[test]
+fn register_self_mcp_writes_entries_idempotently_and_reports_conflicts() {
+    let (_tmp, env) = make_env();
+    fs::create_dir_all(env.real_home.join(".claude")).unwrap();
+    fs::create_dir_all(env.real_home.join(".kimi-code")).unwrap();
+    let claude_json = env.home.join(".claude.json");
+    fs::write(
+        &claude_json,
+        r#"{"otherKey":true,"mcpServers":{"tavily":{"command":"npx","args":["tavily-mcp"]}}}"#,
+    )
+    .unwrap();
+    let command = std::path::Path::new("C:/Program Files/icedog/icedog-desktop.exe");
+
+    let statuses = ops::register_self_mcp(&env, command);
+    assert_eq!(statuses.len(), 2);
+    assert!(statuses.iter().all(|item| item.state == "added"));
+
+    let doc: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&claude_json).unwrap()).unwrap();
+    assert_eq!(
+        doc["mcpServers"]["icedog"]["command"],
+        "C:/Program Files/icedog/icedog-desktop.exe"
+    );
+    assert_eq!(doc["mcpServers"]["icedog"]["args"][0], "mcp");
+    assert_eq!(doc["mcpServers"]["tavily"]["command"], "npx");
+    assert_eq!(doc["otherKey"], true);
+    let kimi_json = env.home.join(".kimi-code").join("mcp.json");
+    let kimi_doc: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&kimi_json).unwrap()).unwrap();
+    assert_eq!(kimi_doc["mcpServers"]["icedog"]["args"][0], "mcp");
+
+    let before = fs::read_to_string(&claude_json).unwrap();
+    let again = ops::register_self_mcp(&env, command);
+    assert!(again.iter().all(|item| item.state == "ok"));
+    assert_eq!(fs::read_to_string(&claude_json).unwrap(), before);
+    assert!(ops::self_mcp_status(&env, command)
+        .iter()
+        .all(|item| item.state == "ok"));
+
+    // A different existing command is reported as conflict and left untouched.
+    let other = std::path::Path::new("D:/other/icedog-desktop.exe");
+    let statuses = ops::register_self_mcp(&env, other);
+    let claude = statuses
+        .iter()
+        .find(|item| item.client == "claude-code")
+        .unwrap();
+    assert_eq!(claude.state, "conflict");
+    assert_eq!(
+        claude.message.as_deref(),
+        Some("command: C:/Program Files/icedog/icedog-desktop.exe")
+    );
+    assert_eq!(fs::read_to_string(&claude_json).unwrap(), before);
+}
+
+#[test]
+fn refresh_does_not_adopt_self_mcp_entry() {
+    let (_tmp, env) = make_env();
+    fs::create_dir_all(env.real_home.join(".claude")).unwrap();
+    let claude_json = env.home.join(".claude.json");
+    fs::write(
+        &claude_json,
+        r#"{"mcpServers":{"icedog":{"command":"C:/icedog/icedog-desktop.exe","args":["mcp"]},"other":{"command":"npx","args":["other-mcp"]}}}"#,
+    )
+    .unwrap();
+
+    let graph = ops::refresh_agents_with(&env, &offline).unwrap();
+    assert!(!graph.packages.iter().any(|p| p.name == "icedog"));
+    assert!(graph.packages.iter().any(|p| p.name == "other"));
+    let doc: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&claude_json).unwrap()).unwrap();
+    assert_eq!(
+        doc["mcpServers"]["icedog"]["command"],
+        "C:/icedog/icedog-desktop.exe"
+    );
 }
 
 #[test]
@@ -331,9 +609,10 @@ fn config_can_toggle_individual_skills() {
 
     let project = tmp.path().join("project");
     fs::create_dir_all(&project).unwrap();
-    ops::add_project_agent(&env, "claude-code", &project.to_string_lossy()).unwrap();
+    ops::add_project_agent(&env, &project.to_string_lossy()).unwrap();
     let agent_id = format!(
-        "claude-code:project:{}",
+        "{}:project:{}",
+        icedog_core::adapters::CLIENT_ALL,
         icedog_core::store::path_string(&project.canonicalize().unwrap())
     );
     ops::create_config(&env, "bundle-cfg", "bundle").unwrap();
@@ -385,9 +664,10 @@ fn rename_config_updates_agent_bindings() {
     .unwrap();
     let project = tmp.path().join("project");
     fs::create_dir_all(&project).unwrap();
-    ops::add_project_agent(&env, "claude-code", &project.to_string_lossy()).unwrap();
+    ops::add_project_agent(&env, &project.to_string_lossy()).unwrap();
     let agent_id = format!(
-        "claude-code:project:{}",
+        "{}:project:{}",
+        icedog_core::adapters::CLIENT_ALL,
         icedog_core::store::path_string(&project.canonicalize().unwrap())
     );
     ops::create_config(&env, "old-cfg", "demo").unwrap();
@@ -580,9 +860,10 @@ fn missing_project_dir_is_not_recreated_and_agent_can_be_deleted() {
     .unwrap();
     let project = tmp.path().join("project");
     fs::create_dir_all(&project).unwrap();
-    ops::add_project_agent(&env, "claude-code", &project.to_string_lossy()).unwrap();
+    ops::add_project_agent(&env, &project.to_string_lossy()).unwrap();
     let agent_id = format!(
-        "claude-code:project:{}",
+        "{}:project:{}",
+        icedog_core::adapters::CLIENT_ALL,
         icedog_core::store::path_string(&project.canonicalize().unwrap())
     );
     ops::create_config(&env, "cfg", "demo").unwrap();
@@ -629,9 +910,10 @@ fn project_exclude_tracks_managed_links() {
     let project = tmp.path().join("project");
     fs::create_dir_all(project.join(".git").join("info")).unwrap();
     fs::write(project.join(".git/info/exclude"), "# local ignores\n").unwrap();
-    ops::add_project_agent(&env, "claude-code", &project.to_string_lossy()).unwrap();
+    ops::add_project_agent(&env, &project.to_string_lossy()).unwrap();
     let agent_id = format!(
-        "claude-code:project:{}",
+        "{}:project:{}",
+        icedog_core::adapters::CLIENT_ALL,
         icedog_core::store::path_string(&project.canonicalize().unwrap())
     );
     ops::create_config(&env, "cfg", "demo").unwrap();
@@ -639,18 +921,22 @@ fn project_exclude_tracks_managed_links() {
 
     let exclude = project.join(".git/info/exclude");
     let entry = "/.claude/skills/demo";
+    let kimi_entry = "/.kimi-code/skills/demo";
     let text = fs::read_to_string(&exclude).unwrap();
     assert!(text.contains("# local ignores"));
     assert_eq!(text.lines().filter(|line| line.trim() == entry).count(), 1);
+    assert_eq!(text.lines().filter(|line| line.trim() == kimi_entry).count(), 1);
 
     ops::set_config_enabled(&env, "cfg", false).unwrap();
     let text = fs::read_to_string(&exclude).unwrap();
     assert!(text.contains("# local ignores"));
     assert!(!text.lines().any(|line| line.trim() == entry));
+    assert!(!text.lines().any(|line| line.trim() == kimi_entry));
 
     ops::set_config_enabled(&env, "cfg", true).unwrap();
     let text = fs::read_to_string(&exclude).unwrap();
     assert_eq!(text.lines().filter(|line| line.trim() == entry).count(), 1);
+    assert_eq!(text.lines().filter(|line| line.trim() == kimi_entry).count(), 1);
 }
 
 #[test]
@@ -667,9 +953,10 @@ fn apply_leaves_unchanged_mcp_config_untouched() {
     .unwrap();
     let project = tmp.path().join("project");
     fs::create_dir_all(&project).unwrap();
-    ops::add_project_agent(&env, "claude-code", &project.to_string_lossy()).unwrap();
+    ops::add_project_agent(&env, &project.to_string_lossy()).unwrap();
     let agent_id = format!(
-        "claude-code:project:{}",
+        "{}:project:{}",
+        icedog_core::adapters::CLIENT_ALL,
         icedog_core::store::path_string(&project.canonicalize().unwrap())
     );
     ops::create_config(&env, "cfg", "demo-mcp").unwrap();
@@ -699,9 +986,10 @@ fn invalid_mcp_servers_type_reports_conflict() {
     .unwrap();
     let project = tmp.path().join("project");
     fs::create_dir_all(&project).unwrap();
-    ops::add_project_agent(&env, "claude-code", &project.to_string_lossy()).unwrap();
+    ops::add_project_agent(&env, &project.to_string_lossy()).unwrap();
     let agent_id = format!(
-        "claude-code:project:{}",
+        "{}:project:{}",
+        icedog_core::adapters::CLIENT_ALL,
         icedog_core::store::path_string(&project.canonicalize().unwrap())
     );
     ops::create_config(&env, "cfg", "demo-mcp").unwrap();
@@ -747,4 +1035,188 @@ fn rejects_drive_paths_and_reserved_names() {
     assert!(validate_package_name("CON").is_err());
     assert!(validate_package_name("com1.txt").is_err());
     assert!(validate_package_name("console").is_ok());
+}
+
+#[test]
+fn connect_config_to_project_uses_single_project_agent() {
+    let (tmp, env) = make_env();
+    let skill_src = tmp.path().join("src-skill");
+    write_skill(&skill_src, "demo");
+    ops::import_package(
+        &env,
+        &skill_src.to_string_lossy(),
+        Some("demo".to_string()),
+        None,
+    )
+    .unwrap();
+    ops::create_config(&env, "demo-default", "demo").unwrap();
+
+    let project = tmp.path().join("project");
+    fs::create_dir_all(&project).unwrap();
+    let snapshot =
+        ops::connect_config_to_project(&env, "demo-default", &project.to_string_lossy()).unwrap();
+    let target = icedog_core::store::path_string(&project.canonicalize().unwrap());
+    assert_eq!(snapshot.agents.len(), 1);
+    let agent = &snapshot.agents[0];
+    assert_eq!(agent.id, format!("agent:*:project:{target}"));
+    assert_eq!(agent.client, "*");
+    assert_eq!(agent.scope, icedog_core::model::AgentScope::Project);
+    assert_eq!(agent.configs, vec!["demo-default".to_string()]);
+    assert_eq!(agent.status, "ok");
+    assert!(project.join(".claude").join("skills").join("demo").exists());
+    assert!(project.join(".kimi-code").join("skills").join("demo").exists());
+    assert!(!project.join(".icedog").exists());
+
+    // Connecting the same config to the same project again is a no-op.
+    let snapshot =
+        ops::connect_config_to_project(&env, "demo-default", &project.to_string_lossy()).unwrap();
+    assert_eq!(snapshot.agents.len(), 1);
+    assert_eq!(snapshot.agents[0].configs, vec!["demo-default".to_string()]);
+
+    // A second config of the same package cannot be connected to the same project.
+    ops::create_config(&env, "demo-second", "demo").unwrap();
+    assert!(
+        ops::connect_config_to_project(&env, "demo-second", &project.to_string_lossy()).is_err()
+    );
+    let graph = ops::get_graph(&env).unwrap();
+    assert_eq!(graph.agents.len(), 1);
+    assert_eq!(graph.agents[0].configs, vec!["demo-default".to_string()]);
+
+    // Missing project directory fails without creating an agent.
+    let missing = tmp.path().join("missing");
+    assert!(
+        ops::connect_config_to_project(&env, "demo-second", &missing.to_string_lossy()).is_err()
+    );
+    assert_eq!(ops::get_graph(&env).unwrap().agents.len(), 1);
+
+    // An existing project agent is reused rather than duplicated.
+    let project2 = tmp.path().join("project2");
+    fs::create_dir_all(&project2).unwrap();
+    ops::add_project_agent(&env, &project2.to_string_lossy()).unwrap();
+    let snapshot =
+        ops::connect_config_to_project(&env, "demo-default", &project2.to_string_lossy()).unwrap();
+    let target2 = icedog_core::store::path_string(&project2.canonicalize().unwrap());
+    assert_eq!(snapshot.agents.len(), 2);
+    let reused = snapshot
+        .agents
+        .iter()
+        .find(|a| a.id == format!("agent:*:project:{target2}"))
+        .unwrap();
+    assert_eq!(reused.configs, vec!["demo-default".to_string()]);
+    assert!(project2.join(".kimi-code").join("skills").join("demo").exists());
+    assert!(project2.join(".claude").join("skills").join("demo").exists());
+}
+
+#[test]
+fn migrates_per_client_project_agents_to_single_project_agent() {
+    let (tmp, env) = make_env();
+    let skill_src = tmp.path().join("src-skill");
+    write_skill(&skill_src, "demo");
+    ops::import_package(
+        &env,
+        &skill_src.to_string_lossy(),
+        Some("demo".to_string()),
+        None,
+    )
+    .unwrap();
+    ops::create_config(&env, "demo-default", "demo").unwrap();
+    let project = tmp.path().join("project");
+    fs::create_dir_all(&project).unwrap();
+    let target = icedog_core::store::path_string(&project.canonicalize().unwrap());
+    fs::create_dir_all(env.paths.root.as_path()).unwrap();
+    let legacy = format!(
+        r#"
+schema_version = 2
+
+[packages.demo]
+kind = "skill"
+digest = "sha256:legacy"
+
+[packages.demo.source]
+type = "local"
+path = "D:\\src\\demo"
+
+[configs.demo-default]
+package = "demo"
+enabled = true
+
+[agents.'claude-code:project:{target}']
+client = "claude-code"
+scope = "project"
+target = "{target_escaped}"
+configs = ["demo-default"]
+
+[agents.'kimi-code:project:{target}']
+client = "kimi-code"
+scope = "project"
+target = "{target_escaped}"
+configs = ["demo-default"]
+"#,
+        target_escaped = target.replace('\\', "\\\\"),
+    );
+    fs::write(env.paths.state_file(), legacy).unwrap();
+
+    let graph = ops::get_graph(&env).unwrap();
+    assert_eq!(graph.agents.len(), 1);
+    let agent = &graph.agents[0];
+    assert_eq!(agent.id, format!("agent:*:project:{target}"));
+    assert_eq!(agent.configs, vec!["demo-default".to_string()]);
+
+    let report = ops::apply_all(&env).unwrap();
+    assert!(report.errors.is_empty());
+    assert!(project.join(".claude").join("skills").join("demo").exists());
+    assert!(project.join(".kimi-code").join("skills").join("demo").exists());
+    let graph = ops::get_graph(&env).unwrap();
+    assert_eq!(graph.agents[0].status, "ok");
+
+    let saved = fs::read_to_string(env.paths.state_file()).unwrap();
+    assert!(saved.contains("schema_version = 3"));
+    assert!(!saved.contains("claude-code:project"));
+    assert!(!saved.contains("kimi-code:project"));
+}
+
+#[test]
+fn project_agent_cleanup_removes_links() {
+    let (tmp, env) = make_env();
+    let skill_src = tmp.path().join("src-skill");
+    write_skill(&skill_src, "demo");
+    ops::import_package(
+        &env,
+        &skill_src.to_string_lossy(),
+        Some("demo".to_string()),
+        None,
+    )
+    .unwrap();
+    ops::create_config(&env, "cfg", "demo").unwrap();
+    let project = tmp.path().join("project");
+    fs::create_dir_all(&project).unwrap();
+    let snapshot =
+        ops::connect_config_to_project(&env, "cfg", &project.to_string_lossy()).unwrap();
+    let agent_id = snapshot.agents[0]
+        .id
+        .strip_prefix("agent:")
+        .unwrap()
+        .to_string();
+
+    assert!(project
+        .join(".claude")
+        .join("skills")
+        .join("demo")
+        .join("SKILL.md")
+        .is_file());
+
+    // Disabling removes every managed link.
+    ops::set_config_enabled(&env, "cfg", false).unwrap();
+    assert!(!project.join(".claude").join("skills").join("demo").exists());
+    assert!(!project.join(".kimi-code").join("skills").join("demo").exists());
+
+    // Re-enabling restores the links.
+    ops::set_config_enabled(&env, "cfg", true).unwrap();
+    assert!(project.join(".claude").join("skills").join("demo").exists());
+    assert!(project.join(".kimi-code").join("skills").join("demo").exists());
+
+    // Deleting the agent cleans native links.
+    ops::delete_agent(&env, &agent_id).unwrap();
+    assert!(!project.join(".claude").join("skills").join("demo").exists());
+    assert!(!project.join(".kimi-code").join("skills").join("demo").exists());
 }

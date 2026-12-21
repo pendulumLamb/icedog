@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { Handle, Position } from "@xyflow/vue";
-import { Bot } from "@lucide/vue";
+import { BotMessageSquare, Folder } from "@lucide/vue";
 import { cn } from "@/lib/utils";
 import type { AgentNode } from "@/api";
 import { agentDisplayLabel, t } from "@/lib/i18n";
@@ -26,6 +26,8 @@ const statusColor = computed(() => {
       return "bg-amber-500";
     case "conflict":
       return "bg-destructive";
+    case "empty":
+      return item.value.configs.length === 0 ? "bg-muted-foreground/40" : "bg-chart-2";
     default:
       return "bg-muted-foreground/40";
   }
@@ -41,8 +43,10 @@ const statusLabel = computed(() => {
       return t("status.drifted");
     case "conflict":
       return t("status.conflict");
+    case "empty":
+      return item.value.configs.length === 0 ? t("status.unbound") : t("status.empty");
     default:
-      return t("status.unbound");
+      return item.value.status;
   }
 });
 </script>
@@ -58,10 +62,10 @@ const statusLabel = computed(() => {
     "
   >
     <Handle id="in" type="target" :position="Position.Left" class="!size-2 !border-2 !border-background !bg-muted-foreground" />
-    <Handle id="out" type="source" :position="Position.Right" class="icedog-tail-handle" />
     <div class="flex items-start gap-2">
       <div class="flex size-7 shrink-0 items-center justify-center rounded-md bg-secondary text-secondary-foreground">
-        <Bot class="size-3.5" />
+        <Folder v-if="item.scope === 'project'" class="size-3.5" />
+        <BotMessageSquare v-else class="size-3.5" />
       </div>
       <div class="min-w-0 flex-1">
         <div class="flex items-center justify-between gap-2">

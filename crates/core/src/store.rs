@@ -884,6 +884,32 @@ pub fn stage_local_package(
     })
 }
 
+/// Stage a multi-skill bundle assembled from separate skill directories
+/// (skills that an agent keeps scattered in its skills folder).
+pub fn stage_skill_dirs(skills: &[(String, PathBuf)], cache_dir: &Path) -> Result<StagedPackage> {
+    let temp = unique_temp_dir(cache_dir, "stage")?;
+    for (name, dir) in skills {
+        if let Err(err) = copy_source_tree(dir, &temp.join(name)) {
+            let _ = fs::remove_dir_all(&temp);
+            return Err(err);
+        }
+    }
+    let digest = match digest_dir(&temp) {
+        Ok(digest) => digest,
+        Err(err) => {
+            let _ = fs::remove_dir_all(&temp);
+            return Err(err);
+        }
+    };
+    Ok(StagedPackage {
+        dir: temp,
+        kind: PackageKind::Skill,
+        digest,
+        commit: None,
+        default_name: None,
+    })
+}
+
 pub fn stage_git_package(
     source: &PackageSource,
     git_ref: Option<&str>,

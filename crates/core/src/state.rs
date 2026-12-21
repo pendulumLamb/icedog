@@ -1,5 +1,6 @@
+use crate::adapters::{self, CLIENT_ALL};
 use crate::error::{CoreError, Result};
-use crate::model::{State, SCHEMA_VERSION};
+use crate::model::{Agent, AgentScope, State, SCHEMA_VERSION};
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -63,16 +64,58 @@ pub fn load_state_from(paths: &IcedogPaths) -> Result<State> {
         return migrate_legacy_state(paths, value);
     }
     let mut state: State = toml::from_str(&text)?;
-    if state.schema_version == 0 {
-        state.schema_version = SCHEMA_VERSION;
-    }
     if state.schema_version > SCHEMA_VERSION {
         return Err(CoreError::msg(format!(
             "unsupported state schema version: {} (this build supports up to {SCHEMA_VERSION})",
             state.schema_version
         )));
     }
+    if state.schema_version < SCHEMA_VERSION {
+        migrate_project_agents(&mut state);
+        state.schema_version = SCHEMA_VERSION;
+        save_state_to(paths, &state)?;
+    }
     Ok(state)
+}
+
+/// v2 → v3: per-client project agents of the same project directory are merged
+/// into one project agent with the wildcard client, which applies to every
+/// supported client.
+fn migrate_project_agents(state: &mut State) {
+    let legacy: Vec<(String, Agent)> = state
+        .agents
+        .iter()
+        .filter(|(_, agent)| {
+            agent.scope == AgentScope::Project
+                && agent.client != CLIENT_ALL
+                && adapters::is_supported_client(&agent.client)
+        })
+        .map(|(id, agent)| (id.clone(), agent.clone()))
+        .collect();
+    if legacy.is_empty() {
+        return;
+    }
+    for (id, _) in &legacy {
+        state.agents.remove(id);
+    }
+    // Legacy agents are ordered by id, so bindings merge deterministically.
+    for (_, agent) in legacy {
+        let Some(target) = agent.target else {
+            continue;
+        };
+        let project_id = format!("{CLIENT_ALL}:project:{target}");
+        let project = state.agents.entry(project_id).or_insert_with(|| Agent {
+            client: CLIENT_ALL.to_string(),
+            scope: AgentScope::Project,
+            target: Some(target),
+            configs: Vec::new(),
+        });
+        for config in agent.configs {
+            if !project.configs.contains(&config) {
+                project.configs.push(config);
+            }
+        }
+    }
 }
 
 fn migrate_legacy_state(paths: &IcedogPaths, mut value: toml::Value) -> Result<State> {
@@ -133,9 +176,11 @@ fn migrate_legacy_state(paths: &IcedogPaths, mut value: toml::Value) -> Result<S
             toml::Value::Integer(SCHEMA_VERSION as i64),
         );
     }
-    let state: State = value
+    let mut state: State = value
         .try_into()
         .map_err(|err: toml::de::Error| CoreError::TomlDe(err))?;
+    migrate_project_agents(&mut state);
+    state.schema_version = SCHEMA_VERSION;
     save_state_to(paths, &state)?;
     Ok(state)
 }

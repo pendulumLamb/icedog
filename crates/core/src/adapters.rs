@@ -7,7 +7,23 @@ use std::path::{Path, PathBuf};
 
 pub const CLIENT_KIMI: &str = "kimi-code";
 pub const CLIENT_CLAUDE: &str = "claude-code";
+/// Client of project-scoped agents: applies to every supported client.
+pub const CLIENT_ALL: &str = "*";
 pub const MCP_KEY_PREFIX: &str = "icedog-";
+/// Key of icedog's own MCP server entry (`icedog mcp`). Not managed by the
+/// package pipeline and never adopted as a package during refresh.
+pub const SELF_MCP_KEY: &str = "icedog";
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SelfMcpStatus {
+    pub client: String,
+    pub client_label: String,
+    pub path: String,
+    /// `ok` / `added` / `missing` / `conflict` / `error`.
+    pub state: String,
+    pub message: Option<String>,
+}
 
 #[derive(Debug, Clone)]
 pub struct AdapterEnv {
@@ -71,6 +87,7 @@ pub fn client_label(client: &str) -> &str {
     match client {
         CLIENT_KIMI => "Kimi Code",
         CLIENT_CLAUDE => "Claude Code",
+        CLIENT_ALL => "项目",
         _ => client,
     }
 }
@@ -84,6 +101,217 @@ pub fn detect_global_clients(env: &AdapterEnv) -> Vec<&'static str> {
         clients.push(CLIENT_CLAUDE);
     }
     clients
+}
+
+fn global_agent(client: &str) -> Agent {
+    Agent {
+        client: client.to_string(),
+        scope: AgentScope::Global,
+        target: None,
+        configs: Vec::new(),
+    }
+}
+
+fn is_link_entry(path: &Path) -> bool {
+    if fs::symlink_metadata(path)
+        .map(|meta| meta.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        junction::exists(path).unwrap_or(false)
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// Existing skill directories under the client's global skill dir that icedog
+/// does not manage yet (real directories only; links are left alone).
+pub fn unmanaged_global_skills(env: &AdapterEnv, client: &str) -> Result<Vec<(String, PathBuf)>> {
+    let agent = global_agent(client);
+    let dir = skill_dir_for(env, &agent, client)?;
+    let store_dir = env.paths.store_dir();
+    let mut out = Vec::new();
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return Ok(out);
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
+        let path = entry.path();
+        if is_link_entry(&path) || managed_link_target(&path, &store_dir).is_some() {
+            continue;
+        }
+        if path.is_dir() && store::is_skill_dir(&path) {
+            out.push((name, path));
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(out)
+}
+
+/// MCP servers already configured in the client's global MCP file that icedog
+/// does not manage (keys without the `icedog-` prefix, excluding icedog's own
+/// `icedog` entry).
+pub fn unmanaged_global_mcps(
+    env: &AdapterEnv,
+    client: &str,
+) -> Result<Vec<(String, serde_json::Value)>> {
+    let agent = global_agent(client);
+    let path = mcp_config_path_for(env, &agent, client)?;
+    let Some(doc) = read_mcp_doc(&path)? else {
+        return Ok(Vec::new());
+    };
+    let Some(servers) = doc.get("mcpServers").and_then(|value| value.as_object()) else {
+        return Ok(Vec::new());
+    };
+    Ok(servers
+        .iter()
+        .filter(|(key, _)| !key.starts_with(MCP_KEY_PREFIX) && key.as_str() != SELF_MCP_KEY)
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect())
+}
+
+fn self_mcp_entry(command: &Path) -> serde_json::Value {
+    serde_json::json!({ "command": store::path_string(command), "args": ["mcp"] })
+}
+
+fn matches_self_mcp(existing: &serde_json::Value, command: &Path) -> bool {
+    let expected = serde_json::json!([ "mcp" ]);
+    existing.get("command").and_then(|value| value.as_str())
+        == Some(store::path_string(command).as_str())
+        && existing.get("args") == Some(&expected)
+}
+
+fn self_mcp_for_client(
+    env: &AdapterEnv,
+    client: &str,
+    command: &Path,
+    write: bool,
+) -> SelfMcpStatus {
+    let mut status = SelfMcpStatus {
+        client: client.to_string(),
+        client_label: client_label(client).to_string(),
+        path: String::new(),
+        state: "error".to_string(),
+        message: None,
+    };
+    let path = match global_mcp_config_path(env, client) {
+        Ok(path) => path,
+        Err(err) => {
+            status.message = Some(err.to_string());
+            return status;
+        }
+    };
+    status.path = store::path_string(&path);
+    let mut doc = match read_mcp_doc(&path) {
+        Ok(Some(doc)) => doc,
+        Ok(None) => serde_json::json!({}),
+        Err(err) => {
+            status.state = "conflict".to_string();
+            status.message = Some(err.to_string());
+            return status;
+        }
+    };
+    if doc
+        .get("mcpServers")
+        .is_some_and(|servers| !servers.is_object())
+    {
+        status.state = "conflict".to_string();
+        status.message = Some(format!("mcpServers must be an object in {}", path.display()));
+        return status;
+    }
+    let existing = doc
+        .get("mcpServers")
+        .and_then(|servers| servers.get(SELF_MCP_KEY))
+        .cloned();
+    match existing {
+        Some(entry) if matches_self_mcp(&entry, command) => {
+            status.state = "ok".to_string();
+        }
+        Some(entry) => {
+            status.state = "conflict".to_string();
+            status.message = Some(format!(
+                "command: {}",
+                entry.get("command").and_then(|value| value.as_str()).unwrap_or("?")
+            ));
+        }
+        None if !write => {
+            status.state = "missing".to_string();
+        }
+        None => {
+            let Ok(servers) = mcp_servers_map(&mut doc, &path) else {
+                status.state = "conflict".to_string();
+                return status;
+            };
+            servers.insert(SELF_MCP_KEY.to_string(), self_mcp_entry(command));
+            let saved = (|| -> Result<()> {
+                if let Some(parent) = path.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                let text = serde_json::to_string_pretty(&doc)? + "\n";
+                atomic_write(&path, text.as_bytes())
+            })();
+            match saved {
+                Ok(()) => status.state = "added".to_string(),
+                Err(err) => {
+                    status.state = "error".to_string();
+                    status.message = Some(err.to_string());
+                }
+            }
+        }
+    }
+    status
+}
+
+/// Whether each detected global agent already has icedog's own MCP entry
+/// pointing at `command` (`ok` / `missing` / `conflict` / `error`). Read-only.
+pub fn self_mcp_status(env: &AdapterEnv, command: &Path) -> Vec<SelfMcpStatus> {
+    detect_global_clients(env)
+        .into_iter()
+        .map(|client| self_mcp_for_client(env, client, command, false))
+        .collect()
+}
+
+/// Register `command mcp` as `mcpServers.icedog` in every detected global
+/// agent. Existing entries with a different command are left untouched and
+/// reported as conflicts; identical entries are not rewritten. Returns one
+/// status per detected client (`ok` / `added` / `conflict` / `error`).
+pub fn register_self_mcp(env: &AdapterEnv, command: &Path) -> Vec<SelfMcpStatus> {
+    detect_global_clients(env)
+        .into_iter()
+        .map(|client| self_mcp_for_client(env, client, command, true))
+        .collect()
+}
+
+pub fn global_mcp_config_path(env: &AdapterEnv, client: &str) -> Result<PathBuf> {
+    mcp_config_path_for(env, &global_agent(client), client)
+}
+
+/// Remove a non-managed MCP entry from the client's global MCP file so the
+/// adopted entry can be rewritten under its `icedog-` key.
+pub fn remove_global_mcp_entry(env: &AdapterEnv, client: &str, key: &str) -> Result<()> {
+    let path = global_mcp_config_path(env, client)?;
+    let Some(mut doc) = read_mcp_doc(&path)? else {
+        return Ok(());
+    };
+    let Some(servers) = doc
+        .get_mut("mcpServers")
+        .and_then(|value| value.as_object_mut())
+    else {
+        return Ok(());
+    };
+    if servers.remove(key).is_some() {
+        let text = serde_json::to_string_pretty(&doc)? + "\n";
+        atomic_write(&path, text.as_bytes())?;
+    }
+    Ok(())
 }
 
 pub fn project_target(agent: &Agent) -> Result<PathBuf> {
@@ -100,9 +328,24 @@ pub fn project_target(agent: &Agent) -> Result<PathBuf> {
     Ok(path)
 }
 
-pub fn skill_dir(env: &AdapterEnv, agent: &Agent) -> Result<PathBuf> {
+/// Clients an agent writes to: a project agent with the wildcard client
+/// targets every supported client.
+fn agent_clients(agent: &Agent) -> Result<Vec<&'static str>> {
+    if agent.client == CLIENT_ALL {
+        if agent.scope == AgentScope::Project {
+            return Ok(supported_clients().to_vec());
+        }
+        return Err(CoreError::msg(format!("unsupported client: {}", agent.client)));
+    }
     validate_client(&agent.client)?;
-    match (agent.client.as_str(), agent.scope) {
+    Ok(supported_clients()
+        .into_iter()
+        .filter(|client| *client == agent.client)
+        .collect())
+}
+
+fn skill_dir_for(env: &AdapterEnv, agent: &Agent, client: &str) -> Result<PathBuf> {
+    match (client, agent.scope) {
         (CLIENT_KIMI, AgentScope::Global) => Ok(env.kimi_root().join("skills")),
         (CLIENT_KIMI, AgentScope::Project) => {
             Ok(project_target(agent)?.join(".kimi-code").join("skills"))
@@ -111,23 +354,36 @@ pub fn skill_dir(env: &AdapterEnv, agent: &Agent) -> Result<PathBuf> {
         (CLIENT_CLAUDE, AgentScope::Project) => {
             Ok(project_target(agent)?.join(".claude").join("skills"))
         }
-        _ => unreachable!(),
+        _ => Err(CoreError::msg(format!("unsupported client: {client}"))),
     }
 }
 
-pub fn mcp_config_path(env: &AdapterEnv, agent: &Agent) -> Result<PathBuf> {
-    validate_client(&agent.client)?;
-    match (agent.client.as_str(), agent.scope) {
+fn mcp_config_path_for(env: &AdapterEnv, agent: &Agent, client: &str) -> Result<PathBuf> {
+    match (client, agent.scope) {
         (CLIENT_KIMI, AgentScope::Global) => Ok(env.kimi_root().join("mcp.json")),
         (CLIENT_KIMI, AgentScope::Project) => {
             Ok(project_target(agent)?.join(".kimi-code").join("mcp.json"))
         }
         (CLIENT_CLAUDE, AgentScope::Global) => Ok(env.home.join(".claude.json")),
-        (CLIENT_CLAUDE, AgentScope::Project) => {
-            Ok(project_target(agent)?.join(".mcp.json"))
-        }
-        _ => unreachable!(),
+        (CLIENT_CLAUDE, AgentScope::Project) => Ok(project_target(agent)?.join(".mcp.json")),
+        _ => Err(CoreError::msg(format!("unsupported client: {client}"))),
     }
+}
+
+struct TargetPaths {
+    skill_dir: PathBuf,
+    mcp_path: PathBuf,
+}
+
+fn target_paths(env: &AdapterEnv, agent: &Agent) -> Result<Vec<TargetPaths>> {
+    let mut targets = Vec::new();
+    for client in agent_clients(agent)? {
+        targets.push(TargetPaths {
+            skill_dir: skill_dir_for(env, agent, client)?,
+            mcp_path: mcp_config_path_for(env, agent, client)?,
+        });
+    }
+    Ok(targets)
 }
 
 fn validate_client(client: &str) -> Result<()> {
@@ -157,11 +413,19 @@ fn desired_for_agent(env: &AdapterEnv, state: &State, agent: &Agent) -> Result<D
     let store_dir = env.paths.store_dir();
     let mut skills = Vec::new();
     let mut mcps = Vec::new();
+    let mut seen_packages: Vec<&str> = Vec::new();
     for config_name in &agent.configs {
         let config = state
             .configs
             .get(config_name)
             .ok_or_else(|| CoreError::msg(format!("config not found: {config_name}")))?;
+        if seen_packages.contains(&config.package.as_str()) {
+            return Err(CoreError::msg(format!(
+                "multiple configs for package {}: {config_name}",
+                config.package
+            )));
+        }
+        seen_packages.push(config.package.as_str());
         if !config.enabled {
             continue;
         }
@@ -344,10 +608,7 @@ fn inspect_skill_link(
     if managed != expected {
         return (
             Status::Drifted,
-            Some(format!(
-                "链接指向了其他版本: {}",
-                link_path.display()
-            )),
+            Some(format!("链接指向不正确: {}", link_path.display())),
         );
     }
     (Status::Ok, None)
@@ -369,6 +630,125 @@ impl Status {
             Status::Drifted => "drifted",
             Status::Conflict => "conflict",
         }
+    }
+}
+
+fn scan_stale_links(
+    skills_dir: &Path,
+    desired: &Desired,
+    store_dir: &Path,
+    dir_status: &mut Status,
+    messages: &mut Vec<String>,
+) {
+    let desired_names: Vec<&str> = desired.skills.iter().map(|s| s.name.as_str()).collect();
+    if let Ok(entries) = fs::read_dir(skills_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if desired_names.contains(&name.as_str()) {
+                continue;
+            }
+            let path = entry.path();
+            if managed_link_target(&path, store_dir).is_some() {
+                if *dir_status < Status::Drifted {
+                    *dir_status = Status::Drifted;
+                }
+                messages.push(format!("存在多余的托管 skill 链接: {path:?}"));
+            }
+        }
+    }
+}
+
+fn inspect_skill_entries(
+    target: &TargetPaths,
+    desired: &Desired,
+    store_dir: &Path,
+    status: &mut Status,
+    messages: &mut Vec<String>,
+) {
+    let mut dir_status = Status::Ok;
+    for item in &desired.skills {
+        let link_path = target.skill_dir.join(&item.name);
+        let (item_status, message) = inspect_skill_link(&link_path, &item.version_dir, store_dir);
+        if item_status > dir_status {
+            dir_status = item_status;
+        }
+        if let Some(message) = message {
+            messages.push(message);
+        }
+    }
+    if dir_status < Status::Conflict {
+        scan_stale_links(
+            &target.skill_dir,
+            desired,
+            store_dir,
+            &mut dir_status,
+            messages,
+        );
+    }
+    if dir_status > *status {
+        *status = dir_status;
+    }
+}
+
+fn inspect_mcp_config(
+    mcp_path: &Path,
+    desired: &Desired,
+    status: &mut Status,
+    messages: &mut Vec<String>,
+) {
+    let mut local = Status::Ok;
+    match read_mcp_doc(mcp_path) {
+        Err(err) => {
+            local = Status::Conflict;
+            messages.push(err.to_string());
+        }
+        Ok(doc) => {
+            let servers_value = doc.as_ref().and_then(|d| d.get("mcpServers"));
+            if servers_value.is_some_and(|value| !value.is_object()) {
+                local = Status::Conflict;
+                messages.push(format!(
+                    "mcpServers must be an object in {}",
+                    mcp_path.display()
+                ));
+            } else {
+                let servers = servers_value.and_then(|v| v.as_object());
+                for item in &desired.mcps {
+                    let existing = servers.and_then(|s| s.get(&item.key));
+                    match existing {
+                        None => {
+                            if local < Status::Missing {
+                                local = Status::Missing;
+                            }
+                            messages.push(format!("缺少 MCP 条目: {}", item.key));
+                        }
+                        Some(value) if value == &item.entry => {}
+                        Some(_) => {
+                            if local < Status::Drifted {
+                                local = Status::Drifted;
+                            }
+                            messages.push(format!("MCP 条目与期望不一致: {}", item.key));
+                        }
+                    }
+                }
+                if let Some(servers) = servers {
+                    let desired_keys: Vec<&str> =
+                        desired.mcps.iter().map(|m| m.key.as_str()).collect();
+                    for key in servers.keys() {
+                        if key.starts_with(MCP_KEY_PREFIX)
+                            && !desired_keys.contains(&key.as_str())
+                        {
+                            if local < Status::Drifted {
+                                local = Status::Drifted;
+                            }
+                            messages.push(format!("存在多余的托管 MCP 条目: {key}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if local > *status {
+        *status = local;
     }
 }
 
@@ -395,101 +775,17 @@ pub fn inspect_agent(
         return ("empty".to_string(), message);
     }
 
+    let targets = match target_paths(env, agent) {
+        Ok(targets) => targets,
+        Err(err) => return ("conflict".to_string(), Some(err.to_string())),
+    };
     let store_dir = env.paths.store_dir();
     let mut status = Status::Ok;
     let mut messages: Vec<String> = Vec::new();
 
-    let skills_dir = match skill_dir(env, agent) {
-        Ok(path) => Some(path),
-        Err(err) => return ("conflict".to_string(), Some(err.to_string())),
-    };
-    if let Some(skills_dir) = &skills_dir {
-        for item in &desired.skills {
-            let link_path = skills_dir.join(&item.name);
-            let (item_status, message) =
-                inspect_skill_link(&link_path, &item.version_dir, &store_dir);
-            if item_status > status {
-                status = item_status;
-            }
-            if let Some(message) = message {
-                messages.push(message);
-            }
-        }
-        if status < Status::Conflict {
-            let desired_names: Vec<&str> = desired.skills.iter().map(|s| s.name.as_str()).collect();
-            if let Ok(entries) = fs::read_dir(skills_dir) {
-                for entry in entries.flatten() {
-                    let name = entry.file_name().to_string_lossy().into_owned();
-                    if desired_names.contains(&name.as_str()) {
-                        continue;
-                    }
-                    let path = entry.path();
-                    if managed_link_target(&path, &store_dir).is_some() {
-                        if status < Status::Drifted {
-                            status = Status::Drifted;
-                        }
-                        messages.push(format!("存在多余的托管 skill 链接: {path:?}"));
-                    }
-                }
-            }
-        }
-    }
-
-    let mcp_path = match mcp_config_path(env, agent) {
-        Ok(path) => Some(path),
-        Err(err) => return ("conflict".to_string(), Some(err.to_string())),
-    };
-    if let Some(mcp_path) = &mcp_path {
-        match read_mcp_doc(mcp_path) {
-            Err(err) => {
-                status = Status::Conflict;
-                messages.push(err.to_string());
-            }
-            Ok(doc) => {
-                let servers_value = doc.as_ref().and_then(|d| d.get("mcpServers"));
-                if servers_value.is_some_and(|value| !value.is_object()) {
-                    status = Status::Conflict;
-                    messages.push(format!(
-                        "mcpServers must be an object in {}",
-                        mcp_path.display()
-                    ));
-                } else {
-                    let servers = servers_value.and_then(|v| v.as_object());
-                    for item in &desired.mcps {
-                        let existing = servers.and_then(|s| s.get(&item.key));
-                        match existing {
-                            None => {
-                                if status < Status::Missing {
-                                    status = Status::Missing;
-                                }
-                                messages.push(format!("缺少 MCP 条目: {}", item.key));
-                            }
-                            Some(value) if value == &item.entry => {}
-                            Some(_) => {
-                                if status < Status::Drifted {
-                                    status = Status::Drifted;
-                                }
-                                messages.push(format!("MCP 条目与期望不一致: {}", item.key));
-                            }
-                        }
-                    }
-                    if let Some(servers) = servers {
-                        let desired_keys: Vec<&str> =
-                            desired.mcps.iter().map(|m| m.key.as_str()).collect();
-                        for key in servers.keys() {
-                            if key.starts_with(MCP_KEY_PREFIX)
-                                && !desired_keys.contains(&key.as_str())
-                            {
-                                if status < Status::Drifted {
-                                    status = Status::Drifted;
-                                }
-                                messages.push(format!("存在多余的托管 MCP 条目: {key}"));
-                            }
-                        }
-                    }
-                }
-            }
-        }
+    for target in &targets {
+        inspect_skill_entries(target, &desired, &store_dir, &mut status, &mut messages);
+        inspect_mcp_config(&target.mcp_path, &desired, &mut status, &mut messages);
     }
 
     if status == Status::Ok {
@@ -507,106 +803,114 @@ pub fn inspect_agent(
 pub fn apply_agent(env: &AdapterEnv, state: &State, agent: &Agent) -> Result<Vec<String>> {
     let desired = desired_for_agent(env, state, agent)?;
     let store_dir = env.paths.store_dir();
-    let skills_dir = skill_dir(env, agent)?;
-    let mcp_path = mcp_config_path(env, agent)?;
+    let targets = target_paths(env, agent)?;
 
-    // Pre-validate conflicts before writing anything.
-    for item in &desired.skills {
-        let link_path = skills_dir.join(&item.name);
-        if path_lexists(&link_path) && managed_link_target(&link_path, &store_dir).is_none() {
+    // Pre-validate conflicts across every target before writing anything.
+    let mut mcp_docs = Vec::with_capacity(targets.len());
+    for target in &targets {
+        for item in &desired.skills {
+            let link_path = target.skill_dir.join(&item.name);
+            if path_lexists(&link_path) && managed_link_target(&link_path, &store_dir).is_none() {
+                return Err(CoreError::msg(format!(
+                    "refusing to overwrite unmanaged skill entry: {}",
+                    link_path.display()
+                )));
+            }
+        }
+        let mcp_doc = read_mcp_doc(&target.mcp_path)?;
+        if let Some(doc) = &mcp_doc
+            && let Some(servers) = doc.get("mcpServers")
+            && !servers.is_object()
+        {
             return Err(CoreError::msg(format!(
-                "refusing to overwrite unmanaged skill entry: {}",
-                link_path.display()
+                "mcpServers must be an object in {}",
+                target.mcp_path.display()
             )));
         }
-    }
-    let mut mcp_doc = read_mcp_doc(&mcp_path)?;
-    if let Some(doc) = &mcp_doc
-        && let Some(servers) = doc.get("mcpServers")
-        && !servers.is_object()
-    {
-        return Err(CoreError::msg(format!(
-            "mcpServers must be an object in {}",
-            mcp_path.display()
-        )));
+        mcp_docs.push(mcp_doc);
     }
 
     let mut changed: Vec<String> = Vec::new();
     let mut managed_relative_links: Vec<String> = Vec::new();
     let mut removed_relative_links: Vec<String> = Vec::new();
 
-    if !desired.skills.is_empty() || skills_dir.exists() {
-        fs::create_dir_all(&skills_dir)?;
-    }
-
-    for item in &desired.skills {
-        let link_path = skills_dir.join(&item.name);
-        let expected = fs::canonicalize(&item.version_dir)?;
-        let needs_create = match managed_link_target(&link_path, &store_dir) {
-            Some(existing) => existing != expected,
-            None => true,
-        };
-        if needs_create {
-            if path_lexists(&link_path) {
-                remove_dir_link(&link_path)?;
-            }
-            create_dir_link(&expected, &link_path)?;
-            changed.push(format!("link {}", link_path.display()));
+    for (target, mut mcp_doc) in targets.iter().zip(mcp_docs) {
+        let skills_dir = &target.skill_dir;
+        if !desired.skills.is_empty() || skills_dir.exists() {
+            fs::create_dir_all(skills_dir)?;
         }
-        if let Some(rel) = relative_link_path(agent, &link_path) {
-            managed_relative_links.push(rel);
-        }
-    }
 
-    // Remove stale managed skill links.
-    if let Ok(entries) = fs::read_dir(&skills_dir) {
-        let desired_names: Vec<&str> = desired.skills.iter().map(|s| s.name.as_str()).collect();
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if desired_names.contains(&name.as_str()) {
-                continue;
-            }
-            let path = entry.path();
-            if managed_link_target(&path, &store_dir).is_some() {
-                remove_dir_link(&path)?;
-                if let Some(rel) = relative_link_path(agent, &path) {
-                    removed_relative_links.push(rel);
+        for item in &desired.skills {
+            let link_path = skills_dir.join(&item.name);
+            let expected = fs::canonicalize(&item.version_dir)?;
+            let needs_create = match managed_link_target(&link_path, &store_dir) {
+                Some(existing) => existing != expected,
+                None => true,
+            };
+            if needs_create {
+                if path_lexists(&link_path) {
+                    remove_dir_link(&link_path)?;
                 }
-                changed.push(format!("remove {}", path.display()));
+                create_dir_link(&expected, &link_path)?;
+                changed.push(format!("link {}", link_path.display()));
+            }
+            if let Some(rel) = relative_link_path(agent, &link_path) {
+                managed_relative_links.push(rel);
             }
         }
-    }
 
-    // Merge MCP managed entries.
-    let desired_keys: Vec<&str> = desired.mcps.iter().map(|m| m.key.as_str()).collect();
-    let mut doc = mcp_doc
-        .take()
-        .unwrap_or_else(|| serde_json::json!({ "mcpServers": {} }));
-    let mut mcp_changed = false;
-    {
-        let servers = mcp_servers_map(&mut doc, &mcp_path)?;
-        let extra_keys: Vec<String> = servers
-            .keys()
-            .filter(|key| key.starts_with(MCP_KEY_PREFIX) && !desired_keys.contains(&key.as_str()))
-            .cloned()
-            .collect();
-        for key in extra_keys {
-            servers.remove(&key);
-            mcp_changed = true;
-            changed.push(format!("remove mcp {key}"));
-        }
-        for item in &desired.mcps {
-            if servers.get(&item.key) != Some(&item.entry) {
-                servers.insert(item.key.clone(), item.entry.clone());
-                mcp_changed = true;
-                changed.push(format!("mcp {}", item.key));
+        // Remove stale managed skill links.
+        if let Ok(entries) = fs::read_dir(skills_dir) {
+            let desired_names: Vec<&str> = desired.skills.iter().map(|s| s.name.as_str()).collect();
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if desired_names.contains(&name.as_str()) {
+                    continue;
+                }
+                let path = entry.path();
+                if managed_link_target(&path, &store_dir).is_some() {
+                    remove_dir_link(&path)?;
+                    if let Some(rel) = relative_link_path(agent, &path) {
+                        removed_relative_links.push(rel);
+                    }
+                    changed.push(format!("remove {}", path.display()));
+                }
             }
         }
-    }
-    // Only touch the user's MCP config file when a managed entry actually changed.
-    if mcp_changed {
-        let text = serde_json::to_string_pretty(&doc)? + "\n";
-        atomic_write(&mcp_path, text.as_bytes())?;
+
+        // Merge MCP managed entries into the native config file.
+        let desired_keys: Vec<&str> = desired.mcps.iter().map(|m| m.key.as_str()).collect();
+        let mut doc = mcp_doc
+            .take()
+            .unwrap_or_else(|| serde_json::json!({ "mcpServers": {} }));
+        let mut mcp_changed = false;
+        {
+            let servers = mcp_servers_map(&mut doc, &target.mcp_path)?;
+            let extra_keys: Vec<String> = servers
+                .keys()
+                .filter(|key| {
+                    key.starts_with(MCP_KEY_PREFIX) && !desired_keys.contains(&key.as_str())
+                })
+                .cloned()
+                .collect();
+            for key in extra_keys {
+                servers.remove(&key);
+                mcp_changed = true;
+                changed.push(format!("remove mcp {key}"));
+            }
+            for item in &desired.mcps {
+                if servers.get(&item.key) != Some(&item.entry) {
+                    servers.insert(item.key.clone(), item.entry.clone());
+                    mcp_changed = true;
+                    changed.push(format!("mcp {}", item.key));
+                }
+            }
+        }
+        // Only touch the user's MCP config file when a managed entry actually changed.
+        if mcp_changed {
+            let text = serde_json::to_string_pretty(&doc)? + "\n";
+            atomic_write(&target.mcp_path, text.as_bytes())?;
+        }
     }
 
     if (!managed_relative_links.is_empty() || !removed_relative_links.is_empty())

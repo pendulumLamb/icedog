@@ -138,7 +138,7 @@ export function buildFlowGraph(
     const sourceConfig = configById.get(edge.source);
     const disabled = edge.kind === "apply" && sourceConfig && !sourceConfig.enabled;
     const style: Record<string, string> = {
-      stroke: edge.kind === "apply" ? "var(--chart-2)" : "var(--primary)",
+      stroke: "var(--muted-foreground)",
       strokeWidth: "2",
       strokeDasharray: disabled ? "6 5" : "0",
       opacity: disabled ? "0.45" : "1",
@@ -151,7 +151,9 @@ export function buildFlowGraph(
       data: { kind: edge.kind },
       markerEnd: MarkerType.ArrowClosed,
       style,
-      className: edge.kind === "apply" ? "cursor-pointer" : undefined,
+      class: ["icedog-edge", edge.kind === "apply" && "cursor-pointer"]
+        .filter(Boolean)
+        .join(" "),
     };
   });
 
