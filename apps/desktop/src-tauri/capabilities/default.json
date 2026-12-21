@@ -10,9 +10,6 @@
     "core:window:allow-toggle-maximize",
     "core:window:allow-close",
     "core:window:allow-is-maximized",
-    "core:event:allow-listen",
-    "core:event:allow-unlisten",
-    "opener:default",
     "dialog:allow-open"
   ]
 }

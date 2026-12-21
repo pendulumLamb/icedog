@@ -26,9 +26,6 @@ importers:
       '@tauri-apps/plugin-dialog':
         specifier: ^2.9.0
         version: 2.9.0
-      '@tauri-apps/plugin-opener':
-        specifier: ^2.7.3
-        version: 2.7.3
       '@vueuse/core':
         specifier: ^15.1.0
         version: 15.1.0(vue@3.5.47(typescript@6.0.3))
@@ -656,9 +653,6 @@ packages:
 
   '@tauri-apps/plugin-dialog@2.9.0':
     resolution: {integrity: sha512-2IMHbcnBGurmEEe88uPd3/okUZdL9RgAkQem7N1lNWDnegsnQufHyeu79sIm+A20GeN34jZlxj5KEckAQIWk6w==}
-
-  '@tauri-apps/plugin-opener@2.7.3':
-    resolution: {integrity: sha512-Nm+v7vLBCDzYZxrmCJhpMgtPsPsKt5myMs7SMU/aBjPOmAFI1RrHfhMz7t5KlxjMOzRcelyNq1/j0pmC9SmBVA==}
 
   '@ts-morph/common@0.29.1':
     resolution: {integrity: sha512-P6hGYQ+taPsxmoY4svs0uFNiaLdOPDE+F5FqTBwoA76x8HmEggQXbEhSo78ZsyrGzUxbQfdr/5P7lHYUHF0r2Q==}
@@ -2782,10 +2776,6 @@ snapshots:
       '@tauri-apps/cli-win32-x64-msvc': 2.13.1
 
   '@tauri-apps/plugin-dialog@2.9.0':
-    dependencies:
-      '@tauri-apps/api': 2.13.0
-
-  '@tauri-apps/plugin-opener@2.7.3':
     dependencies:
       '@tauri-apps/api': 2.13.0
 

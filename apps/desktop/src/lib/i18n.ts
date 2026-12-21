@@ -360,6 +360,7 @@ export function t(key: MessageKey, params?: Record<string, string | number>): st
 
 const zhErrorPatterns: Array<[RegExp, string]> = [
   [/^invalid package or config name: (.+)$/, "名称无效：$1"],
+  [/^unsupported state schema version: (.+)$/, "状态文件版本不受支持：$1"],
   [/^config already exists: (.+)$/, "配置已存在：$1"],
   [/^config not found: (.+)$/, "配置不存在：$1"],
   [/^config name unchanged: (.+)$/, "配置名未变化：$1"],

@@ -189,6 +189,11 @@ const directTargetAction = computed<{ label: string; run: () => Promise<void> } 
   if (!source || !target || !store.snapshot) return null;
   if (source.kind === "config" && target.kind === "agent") {
     if (target.item.configs.includes(source.item.name)) return null;
+    const hasSamePackage = target.item.configs.some((cfgName) => {
+      const cfg = store.snapshot?.configs.find((c) => c.name === cfgName);
+      return cfg?.package === source.item.package;
+    });
+    if (hasSamePackage) return null;
     return {
       label: t("menu.bindConfigTo", {
         config: source.item.name,

@@ -16,7 +16,6 @@
     "@tailwindcss/vite": "^4.3.5",
     "@tauri-apps/api": "^2.13.0",
     "@tauri-apps/plugin-dialog": "^2.9.0",
-    "@tauri-apps/plugin-opener": "^2.7.3",
     "@vueuse/core": "^15.1.0",
     "@xyflow/vue": "^2.1.0",
     "class-variance-authority": "^0.7.1",

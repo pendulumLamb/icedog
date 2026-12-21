@@ -565,3 +565,186 @@ fn infers_mcp_command_from_package_json() {
     assert_eq!(manifest["command"], "npx");
     assert_eq!(manifest["args"][1], "demo-mcp-server");
 }
+
+#[test]
+fn missing_project_dir_is_not_recreated_and_agent_can_be_deleted() {
+    let (tmp, env) = make_env();
+    let skill_src = tmp.path().join("src-skill");
+    write_skill(&skill_src, "demo");
+    ops::import_package(
+        &env,
+        &skill_src.to_string_lossy(),
+        Some("demo".to_string()),
+        None,
+    )
+    .unwrap();
+    let project = tmp.path().join("project");
+    fs::create_dir_all(&project).unwrap();
+    ops::add_project_agent(&env, "claude-code", &project.to_string_lossy()).unwrap();
+    let agent_id = format!(
+        "claude-code:project:{}",
+        icedog_core::store::path_string(&project.canonicalize().unwrap())
+    );
+    ops::create_config(&env, "cfg", "demo").unwrap();
+    ops::bind_agent_config(&env, &agent_id, "cfg").unwrap();
+    assert!(project.join(".claude").join("skills").join("demo").exists());
+
+    fs::remove_dir_all(&project).unwrap();
+
+    let graph = ops::get_graph(&env).unwrap();
+    let agent = graph
+        .agents
+        .iter()
+        .find(|a| a.id == format!("agent:{agent_id}"))
+        .unwrap();
+    assert_eq!(agent.status, "conflict");
+    assert!(agent
+        .message
+        .as_deref()
+        .unwrap_or_default()
+        .contains("project directory not found"));
+
+    let report = ops::apply_all(&env).unwrap();
+    assert_eq!(report.errors.len(), 1);
+    assert!(!project.exists());
+
+    ops::delete_agent(&env, &agent_id).unwrap();
+    let graph = ops::get_graph(&env).unwrap();
+    assert!(!graph.agents.iter().any(|a| a.id == format!("agent:{agent_id}")));
+    assert!(!project.exists());
+}
+
+#[test]
+fn project_exclude_tracks_managed_links() {
+    let (tmp, env) = make_env();
+    let skill_src = tmp.path().join("src-skill");
+    write_skill(&skill_src, "demo");
+    ops::import_package(
+        &env,
+        &skill_src.to_string_lossy(),
+        Some("demo".to_string()),
+        None,
+    )
+    .unwrap();
+    let project = tmp.path().join("project");
+    fs::create_dir_all(project.join(".git").join("info")).unwrap();
+    fs::write(project.join(".git/info/exclude"), "# local ignores\n").unwrap();
+    ops::add_project_agent(&env, "claude-code", &project.to_string_lossy()).unwrap();
+    let agent_id = format!(
+        "claude-code:project:{}",
+        icedog_core::store::path_string(&project.canonicalize().unwrap())
+    );
+    ops::create_config(&env, "cfg", "demo").unwrap();
+    ops::bind_agent_config(&env, &agent_id, "cfg").unwrap();
+
+    let exclude = project.join(".git/info/exclude");
+    let entry = "/.claude/skills/demo";
+    let text = fs::read_to_string(&exclude).unwrap();
+    assert!(text.contains("# local ignores"));
+    assert_eq!(text.lines().filter(|line| line.trim() == entry).count(), 1);
+
+    ops::set_config_enabled(&env, "cfg", false).unwrap();
+    let text = fs::read_to_string(&exclude).unwrap();
+    assert!(text.contains("# local ignores"));
+    assert!(!text.lines().any(|line| line.trim() == entry));
+
+    ops::set_config_enabled(&env, "cfg", true).unwrap();
+    let text = fs::read_to_string(&exclude).unwrap();
+    assert_eq!(text.lines().filter(|line| line.trim() == entry).count(), 1);
+}
+
+#[test]
+fn apply_leaves_unchanged_mcp_config_untouched() {
+    let (tmp, env) = make_env();
+    let mcp_src = tmp.path().join("src-mcp");
+    write_mcp(&mcp_src, "demo-mcp");
+    ops::import_package(
+        &env,
+        &mcp_src.to_string_lossy(),
+        Some("demo-mcp".to_string()),
+        None,
+    )
+    .unwrap();
+    let project = tmp.path().join("project");
+    fs::create_dir_all(&project).unwrap();
+    ops::add_project_agent(&env, "claude-code", &project.to_string_lossy()).unwrap();
+    let agent_id = format!(
+        "claude-code:project:{}",
+        icedog_core::store::path_string(&project.canonicalize().unwrap())
+    );
+    ops::create_config(&env, "cfg", "demo-mcp").unwrap();
+    ops::bind_agent_config(&env, &agent_id, "cfg").unwrap();
+
+    let mcp_file = project.join(".mcp.json");
+    let compact = r#"{"mcpServers":{"other":{"url":"https://example.com"},"icedog-demo-mcp":{"command":"echo","args":["hello"]}}}"#;
+    fs::write(&mcp_file, compact).unwrap();
+
+    let report = ops::apply_all(&env).unwrap();
+    assert!(report.errors.is_empty());
+    assert!(report.changed.is_empty());
+    assert_eq!(fs::read_to_string(&mcp_file).unwrap(), compact);
+}
+
+#[test]
+fn invalid_mcp_servers_type_reports_conflict() {
+    let (tmp, env) = make_env();
+    let mcp_src = tmp.path().join("src-mcp");
+    write_mcp(&mcp_src, "demo-mcp");
+    ops::import_package(
+        &env,
+        &mcp_src.to_string_lossy(),
+        Some("demo-mcp".to_string()),
+        None,
+    )
+    .unwrap();
+    let project = tmp.path().join("project");
+    fs::create_dir_all(&project).unwrap();
+    ops::add_project_agent(&env, "claude-code", &project.to_string_lossy()).unwrap();
+    let agent_id = format!(
+        "claude-code:project:{}",
+        icedog_core::store::path_string(&project.canonicalize().unwrap())
+    );
+    ops::create_config(&env, "cfg", "demo-mcp").unwrap();
+    ops::bind_agent_config(&env, &agent_id, "cfg").unwrap();
+
+    fs::write(project.join(".mcp.json"), "{ \"mcpServers\": [] }").unwrap();
+    let graph = ops::get_graph(&env).unwrap();
+    let agent = graph
+        .agents
+        .iter()
+        .find(|a| a.id == format!("agent:{agent_id}"))
+        .unwrap();
+    assert_eq!(agent.status, "conflict");
+    assert!(agent
+        .message
+        .as_deref()
+        .unwrap_or_default()
+        .contains("mcpServers must be an object"));
+
+    let report = ops::apply_all(&env).unwrap();
+    assert_eq!(report.errors.len(), 1);
+    assert_eq!(
+        fs::read_to_string(project.join(".mcp.json")).unwrap(),
+        "{ \"mcpServers\": [] }"
+    );
+}
+
+#[test]
+fn rejects_future_schema_version() {
+    let (_tmp, env) = make_env();
+    fs::create_dir_all(env.paths.root.as_path()).unwrap();
+    fs::write(env.paths.state_file(), "schema_version = 99\n").unwrap();
+    let err = ops::get_graph(&env).unwrap_err().to_string();
+    assert!(err.contains("unsupported state schema version"));
+}
+
+#[test]
+fn rejects_drive_paths_and_reserved_names() {
+    use icedog_core::store::{parse_source, validate_package_name};
+
+    assert!(parse_source("D:/definitely-missing-icedog-dir", None).is_err());
+    assert!(parse_source("owner/repo", None).is_ok());
+    assert!(validate_package_name("CON").is_err());
+    assert!(validate_package_name("com1.txt").is_err());
+    assert!(validate_package_name("console").is_ok());
+}

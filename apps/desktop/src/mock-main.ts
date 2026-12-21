@@ -4,7 +4,7 @@ mockWindows("main");
 mockIPC((cmd) => {
   switch (cmd) {
     case "get_state_dir":
-      return "C:\Users\venue\.icedog-dev";
+      return "C:/Users/venue/.icedog-dev";
     case "load_layout":
       return {};
     case "get_graph":

@@ -2,6 +2,9 @@ use crate::error::{CoreError, Result};
 use crate::model::{State, SCHEMA_VERSION};
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone)]
 pub struct IcedogPaths {
@@ -62,6 +65,12 @@ pub fn load_state_from(paths: &IcedogPaths) -> Result<State> {
     let mut state: State = toml::from_str(&text)?;
     if state.schema_version == 0 {
         state.schema_version = SCHEMA_VERSION;
+    }
+    if state.schema_version > SCHEMA_VERSION {
+        return Err(CoreError::msg(format!(
+            "unsupported state schema version: {} (this build supports up to {SCHEMA_VERSION})",
+            state.schema_version
+        )));
     }
     Ok(state)
 }
@@ -142,12 +151,16 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
         fs::create_dir_all(parent)?;
     }
     let tmp = path.with_extension(format!(
-        "{}.{}.tmp",
+        "{}.{}.{}.tmp",
         path.extension().and_then(|v| v.to_str()).unwrap_or("tmp"),
-        std::process::id()
+        std::process::id(),
+        TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
     ));
     fs::write(&tmp, bytes)?;
-    fs::rename(&tmp, path)?;
+    if let Err(err) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err.into());
+    }
     Ok(())
 }
 
@@ -156,6 +169,7 @@ pub fn with_state_lock<T>(paths: &IcedogPaths, f: impl FnOnce(&mut State) -> Res
     fs::create_dir_all(&paths.root)?;
     let lock = OpenOptions::new()
         .create(true)
+        .truncate(false)
         .read(true)
         .write(true)
         .open(paths.lock_file())?;

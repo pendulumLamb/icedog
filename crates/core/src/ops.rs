@@ -75,6 +75,16 @@ fn apply_all_state(env: &AdapterEnv, state: &State) -> ApplyReport {
     ApplyReport { changed, errors }
 }
 
+/// Persist state and reconcile agent directories. Must be called while the
+/// state lock is held so concurrent writers cannot interleave save and apply.
+fn save_and_apply(env: &AdapterEnv, state: &mut State, auto_apply: bool) -> Result<()> {
+    state::save_state_to(&env.paths, state)?;
+    if auto_apply {
+        let _ = apply_all_state(env, state);
+    }
+    Ok(())
+}
+
 pub fn get_graph(env: &AdapterEnv) -> Result<GraphSnapshot> {
     let state = load_detected(env)?;
     build_graph(env, &state)
@@ -96,11 +106,17 @@ fn build_graph(env: &AdapterEnv, state: &State) -> Result<GraphSnapshot> {
         let mut skill_names = Vec::new();
         let mut skill_descriptions = BTreeMap::new();
         if package.kind == PackageKind::Skill && dir.is_dir() {
-            if let Ok(entries) = store::skill_entries(&dir, pkg_name) {
-                for (name, path) in entries {
-                    skill_descriptions.insert(name.clone(), store::skill_description(&path));
-                    skill_names.push(name);
+            match store::skill_entries(&dir, pkg_name) {
+                Ok(entries) => {
+                    for (name, path) in entries {
+                        skill_descriptions.insert(name.clone(), store::skill_description(&path));
+                        skill_names.push(name);
+                    }
                 }
+                Err(err) => diagnostics.push(Diagnostic {
+                    level: "error".to_string(),
+                    message: format!("包 {pkg_name} 快照不可用: {err}"),
+                }),
             }
         }
         let config_count = state
@@ -167,12 +183,14 @@ fn build_graph(env: &AdapterEnv, state: &State) -> Result<GraphSnapshot> {
             disabled_skills: config.disabled_skills.clone(),
             agent_count,
         });
-        edges.push(GraphEdge {
-            id: format!("select:{}->{}", config.package, config_name),
-            source: format!("pkg:{}", config.package),
-            target: config_node_id.clone(),
-            kind: "select".to_string(),
-        });
+        if state.packages.contains_key(&config.package) {
+            edges.push(GraphEdge {
+                id: format!("select:{}->{}", config.package, config_name),
+                source: format!("pkg:{}", config.package),
+                target: config_node_id.clone(),
+                kind: "select".to_string(),
+            });
+        }
     }
 
     for (agent_id, agent) in &state.agents {
@@ -199,6 +217,9 @@ fn build_graph(env: &AdapterEnv, state: &State) -> Result<GraphSnapshot> {
             message,
         });
         for config_name in &agent.configs {
+            if !state.configs.contains_key(config_name) {
+                continue;
+            }
             edges.push(GraphEdge {
                 id: format!("apply:{config_name}->{agent_id}"),
                 source: format!("cfg:{config_name}"),
@@ -223,7 +244,7 @@ fn build_graph(env: &AdapterEnv, state: &State) -> Result<GraphSnapshot> {
     })
 }
 
-fn derive_package_name(input: &str, name: Option<String>, source: &PackageSource) -> String {
+fn derive_package_name(name: Option<String>, source: &PackageSource) -> String {
     if let Some(name) = name.filter(|n| !n.trim().is_empty()) {
         return name.trim().to_string();
     }
@@ -255,20 +276,7 @@ fn derive_package_name(input: &str, name: Option<String>, source: &PackageSource
         }
         PackageSource::Command { command } => store::command_package_name(command),
     };
-    let _ = input;
     store::sanitize_id(&candidate)
-}
-
-fn commit_state_and_snapshot(
-    env: &AdapterEnv,
-    state: &mut State,
-    auto_apply: bool,
-) -> Result<GraphSnapshot> {
-    state::save_state_to(&env.paths, state)?;
-    if auto_apply {
-        let _ = apply_all_state(env, state);
-    }
-    build_graph(env, state)
 }
 
 fn duplicate_skill_owner(
@@ -382,11 +390,9 @@ pub fn import_package(
         .as_deref()
         .map(str::trim)
         .is_some_and(|value| !value.is_empty());
-    let existing_state = load_detected(env)?;
-
     let staged = stage_source(env, &source)?;
 
-    let mut package_name = derive_package_name(input, name, &source);
+    let mut package_name = derive_package_name(name, &source);
     if !explicit_name {
         if let Some(default_name) = staged.default_name.as_deref() {
             package_name = store::sanitize_id(default_name);
@@ -398,60 +404,62 @@ pub fn import_package(
         staged.discard();
         return Err(err);
     }
-    let existing_kind = existing_state.packages.get(&package_name).map(|p| p.kind);
-    let package_name = package_name.as_str();
     let kind = staged.kind;
-    if let Some(existing_kind) = existing_kind {
-        if existing_kind != kind {
-            staged.discard();
+    let staged_skill_names: Vec<String> = if kind == PackageKind::Skill {
+        store::skill_entries(&staged.dir, &package_name)
+            .map(|entries| entries.into_iter().map(|(entry_name, _)| entry_name).collect())
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
+    let mut pending = Some(staged);
+    let locked = state::with_state_lock(&env.paths, |state| {
+        ensure_detected_agents(env, state);
+        if let Some(existing) = state.packages.get(&package_name)
+            && existing.kind != kind
+        {
             return Err(CoreError::msg(format!(
                 "package {package_name} already exists with a different kind"
             )));
         }
-    }
-    if kind == PackageKind::Skill {
-        let staged_skill_names: Vec<String> = store::skill_entries(&staged.dir, package_name)
-            .map(|entries| entries.into_iter().map(|(entry_name, _)| entry_name).collect())
-            .unwrap_or_default();
-        if let Some(owner) = duplicate_skill_owner(
-            env,
-            &existing_state,
-            package_name,
-            &staged,
-            &staged_skill_names,
-        ) {
-            staged.discard();
-            let snapshot = build_graph(env, &existing_state)?;
-            return Ok(ImportOutcome {
-                snapshot,
-                already_imported_into: Some(owner),
-                updated: false,
-            });
+        if kind == PackageKind::Skill {
+            let staged = pending.as_ref().expect("staged package present");
+            if let Some(owner) = duplicate_skill_owner(
+                env,
+                state,
+                &package_name,
+                staged,
+                &staged_skill_names,
+            ) {
+                return Ok((Some(owner), false, state.clone()));
+            }
         }
-    }
-    let updated = existing_kind.is_some();
-    let digest = staged.digest.clone();
-    let commit = staged.commit.clone();
-    replace_store_snapshot(env, package_name, staged)?;
-
-    let mut state = state::with_state_lock(&env.paths, |state| {
-        ensure_detected_agents(env, state);
+        let staged = pending.take().expect("staged package present");
+        let updated = state.packages.contains_key(&package_name);
+        let digest = staged.digest.clone();
+        let commit = staged.commit.clone();
+        replace_store_snapshot(env, &package_name, staged)?;
         state.packages.insert(
-            package_name.to_string(),
+            package_name.clone(),
             Package {
                 kind,
                 source: source.clone(),
-                commit: commit.clone(),
-                digest: digest.clone(),
+                commit,
+                digest,
             },
         );
-        state::save_state_to(&env.paths, state)?;
-        Ok(state.clone())
-    })?;
-    let snapshot = commit_state_and_snapshot(env, &mut state, true)?;
+        save_and_apply(env, state, true)?;
+        Ok((None, updated, state.clone()))
+    });
+    if let Some(staged) = pending {
+        staged.discard();
+    }
+    let (already_imported_into, updated, state) = locked?;
+    let snapshot = build_graph(env, &state)?;
     Ok(ImportOutcome {
         snapshot,
-        already_imported_into: None,
+        already_imported_into,
         updated,
     })
 }
@@ -470,7 +478,8 @@ pub fn check_package_update(env: &AdapterEnv, package_name: &str) -> Result<Upda
             "package {package_name} changed kind in source"
         )));
     }
-    if staged.digest == existing.digest {
+    let digest = staged.digest.clone();
+    if digest == existing.digest {
         staged.discard();
         let snapshot = build_graph(env, &existing_state)?;
         return Ok(UpdateOutcome {
@@ -478,30 +487,44 @@ pub fn check_package_update(env: &AdapterEnv, package_name: &str) -> Result<Upda
             updated: false,
         });
     }
-    let digest = staged.digest.clone();
     let commit = staged.commit.clone();
-    replace_store_snapshot(env, package_name, staged)?;
-    let mut state = state::with_state_lock(&env.paths, |state| {
+    let mut pending = Some(staged);
+    let locked = state::with_state_lock(&env.paths, |state| {
         ensure_detected_agents(env, state);
+        let current = state
+            .packages
+            .get(package_name)
+            .ok_or_else(|| CoreError::msg(format!("package not found: {package_name}")))?;
+        if current.kind != existing.kind {
+            return Err(CoreError::msg(format!(
+                "package {package_name} changed kind in source"
+            )));
+        }
+        if current.digest == digest {
+            return Ok((false, state.clone()));
+        }
+        let staged = pending.take().expect("staged package present");
+        replace_store_snapshot(env, package_name, staged)?;
         let package = state
             .packages
             .get_mut(package_name)
             .ok_or_else(|| CoreError::msg(format!("package not found: {package_name}")))?;
         package.digest = digest.clone();
         package.commit = commit.clone();
-        state::save_state_to(&env.paths, state)?;
-        Ok(state.clone())
-    })?;
-    let snapshot = commit_state_and_snapshot(env, &mut state, true)?;
-    Ok(UpdateOutcome {
-        snapshot,
-        updated: true,
-    })
+        save_and_apply(env, state, true)?;
+        Ok((true, state.clone()))
+    });
+    if let Some(staged) = pending {
+        staged.discard();
+    }
+    let (updated, state) = locked?;
+    let snapshot = build_graph(env, &state)?;
+    Ok(UpdateOutcome { snapshot, updated })
 }
 
 pub fn create_config(env: &AdapterEnv, name: &str, package: &str) -> Result<GraphSnapshot> {
     store::validate_package_name(name)?;
-    let mut state = state::with_state_lock(&env.paths, |state| {
+    let state = state::with_state_lock(&env.paths, |state| {
         ensure_detected_agents(env, state);
         if state.configs.contains_key(name) {
             return Err(CoreError::msg(format!("config already exists: {name}")));
@@ -517,29 +540,30 @@ pub fn create_config(env: &AdapterEnv, name: &str, package: &str) -> Result<Grap
                 disabled_skills: Vec::new(),
             },
         );
-        state::save_state_to(&env.paths, state)?;
+        save_and_apply(env, state, true)?;
         Ok(state.clone())
     })?;
-    commit_state_and_snapshot(env, &mut state, true)
+    build_graph(env, &state)
 }
 
 pub fn set_config_enabled(env: &AdapterEnv, name: &str, enabled: bool) -> Result<GraphSnapshot> {
-    let mut state = state::with_state_lock(&env.paths, |state| {
+    let state = state::with_state_lock(&env.paths, |state| {
+        ensure_detected_agents(env, state);
         let config = state
             .configs
             .get_mut(name)
             .ok_or_else(|| CoreError::msg(format!("config not found: {name}")))?;
         config.enabled = enabled;
-        state::save_state_to(&env.paths, state)?;
+        save_and_apply(env, state, true)?;
         Ok(state.clone())
     })?;
-    commit_state_and_snapshot(env, &mut state, true)
+    build_graph(env, &state)
 }
 
 pub fn rename_config(env: &AdapterEnv, name: &str, new_name: &str) -> Result<GraphSnapshot> {
     let new_name = new_name.trim();
     store::validate_package_name(new_name)?;
-    let mut state = state::with_state_lock(&env.paths, |state| {
+    let state = state::with_state_lock(&env.paths, |state| {
         ensure_detected_agents(env, state);
         if !state.configs.contains_key(name) {
             return Err(CoreError::msg(format!("config not found: {name}")));
@@ -562,10 +586,10 @@ pub fn rename_config(env: &AdapterEnv, name: &str, new_name: &str) -> Result<Gra
                 }
             }
         }
-        state::save_state_to(&env.paths, state)?;
+        save_and_apply(env, state, false)?;
         Ok(state.clone())
     })?;
-    commit_state_and_snapshot(env, &mut state, false)
+    build_graph(env, &state)
 }
 
 pub fn set_config_skill_enabled(
@@ -574,7 +598,8 @@ pub fn set_config_skill_enabled(
     skill: &str,
     enabled: bool,
 ) -> Result<GraphSnapshot> {
-    let mut state = state::with_state_lock(&env.paths, |state| {
+    let state = state::with_state_lock(&env.paths, |state| {
+        ensure_detected_agents(env, state);
         let package_name = state
             .configs
             .get(name)
@@ -607,14 +632,15 @@ pub fn set_config_skill_enabled(
         } else if !config.disabled_skills.iter().any(|item| item == skill) {
             config.disabled_skills.push(skill.to_string());
         }
-        state::save_state_to(&env.paths, state)?;
+        save_and_apply(env, state, true)?;
         Ok(state.clone())
     })?;
-    commit_state_and_snapshot(env, &mut state, true)
+    build_graph(env, &state)
 }
 
 pub fn delete_config(env: &AdapterEnv, name: &str) -> Result<GraphSnapshot> {
-    let mut state = state::with_state_lock(&env.paths, |state| {
+    let state = state::with_state_lock(&env.paths, |state| {
+        ensure_detected_agents(env, state);
         if !state.configs.contains_key(name) {
             return Err(CoreError::msg(format!("config not found: {name}")));
         }
@@ -628,14 +654,15 @@ pub fn delete_config(env: &AdapterEnv, name: &str) -> Result<GraphSnapshot> {
             )));
         }
         state.configs.remove(name);
-        state::save_state_to(&env.paths, state)?;
+        save_and_apply(env, state, true)?;
         Ok(state.clone())
     })?;
-    commit_state_and_snapshot(env, &mut state, true)
+    build_graph(env, &state)
 }
 
 pub fn delete_package(env: &AdapterEnv, package: &str) -> Result<GraphSnapshot> {
     let state = state::with_state_lock(&env.paths, |state| {
+        ensure_detected_agents(env, state);
         if !state.packages.contains_key(package) {
             return Err(CoreError::msg(format!("package not found: {package}")));
         }
@@ -646,12 +673,12 @@ pub fn delete_package(env: &AdapterEnv, package: &str) -> Result<GraphSnapshot> 
         }
         state.packages.remove(package);
         state::save_state_to(&env.paths, state)?;
+        let dir = env.paths.store_dir().join(package);
+        if dir.is_dir() {
+            let _ = fs::remove_dir_all(&dir);
+        }
         Ok(state.clone())
     })?;
-    let dir = env.paths.store_dir().join(package);
-    if dir.is_dir() {
-        let _ = fs::remove_dir_all(&dir);
-    }
     build_graph(env, &state)
 }
 
@@ -663,9 +690,16 @@ pub fn delete_agent(env: &AdapterEnv, agent_id: &str) -> Result<GraphSnapshot> {
             .get(agent_id)
             .cloned()
             .ok_or_else(|| CoreError::msg(format!("agent not found: {agent_id}")))?;
-        let mut cleaned = agent.clone();
-        cleaned.configs.clear();
-        adapters::apply_agent(env, state, &cleaned)?;
+        let can_clean = match (agent.scope, agent.target.as_deref()) {
+            (AgentScope::Project, Some(target)) => Path::new(target).is_dir(),
+            (AgentScope::Project, None) => false,
+            (AgentScope::Global, _) => true,
+        };
+        if can_clean {
+            let mut cleaned = agent.clone();
+            cleaned.configs.clear();
+            adapters::apply_agent(env, state, &cleaned)?;
+        }
         state.agents.remove(agent_id);
         if agent.scope == AgentScope::Global {
             state.ignored_agents.insert(agent_id.to_string());
@@ -681,7 +715,7 @@ pub fn bind_agent_config(
     agent_id: &str,
     config_name: &str,
 ) -> Result<GraphSnapshot> {
-    let mut state = state::with_state_lock(&env.paths, |state| {
+    let state = state::with_state_lock(&env.paths, |state| {
         ensure_detected_agents(env, state);
         let config = state
             .configs
@@ -698,20 +732,20 @@ pub fn bind_agent_config(
             )));
         }
         for existing in &agent.configs {
-            if let Some(existing_config) = state.configs.get(existing) {
-                if existing_config.package == config.package {
-                    return Err(CoreError::msg(format!(
-                        "agent {agent_id} already has a config for package {}: {existing}",
-                        config.package
-                    )));
-                }
+            if let Some(existing_config) = state.configs.get(existing)
+                && existing_config.package == config.package
+            {
+                return Err(CoreError::msg(format!(
+                    "agent {agent_id} already has a config for package {}: {existing}",
+                    config.package
+                )));
             }
         }
         agent.configs.push(config_name.to_string());
-        state::save_state_to(&env.paths, state)?;
+        save_and_apply(env, state, true)?;
         Ok(state.clone())
     })?;
-    commit_state_and_snapshot(env, &mut state, true)
+    build_graph(env, &state)
 }
 
 pub fn unbind_agent_config(
@@ -719,7 +753,8 @@ pub fn unbind_agent_config(
     agent_id: &str,
     config_name: &str,
 ) -> Result<GraphSnapshot> {
-    let mut state = state::with_state_lock(&env.paths, |state| {
+    let state = state::with_state_lock(&env.paths, |state| {
+        ensure_detected_agents(env, state);
         let agent = state
             .agents
             .get_mut(agent_id)
@@ -731,10 +766,10 @@ pub fn unbind_agent_config(
                 "config {config_name} is not bound to agent {agent_id}"
             )));
         }
-        state::save_state_to(&env.paths, state)?;
+        save_and_apply(env, state, true)?;
         Ok(state.clone())
     })?;
-    commit_state_and_snapshot(env, &mut state, true)
+    build_graph(env, &state)
 }
 
 pub fn add_project_agent(env: &AdapterEnv, client: &str, project: &str) -> Result<GraphSnapshot> {
@@ -752,7 +787,7 @@ pub fn add_project_agent(env: &AdapterEnv, client: &str, project: &str) -> Resul
     let target = fs::canonicalize(&raw)?;
     let target_str = store::path_string(&target);
     let agent_id = format!("{client}:project:{target_str}");
-    let mut state = state::with_state_lock(&env.paths, |state| {
+    let state = state::with_state_lock(&env.paths, |state| {
         ensure_detected_agents(env, state);
         state.agents.entry(agent_id.clone()).or_insert_with(|| Agent {
             client: client.to_string(),
@@ -760,10 +795,10 @@ pub fn add_project_agent(env: &AdapterEnv, client: &str, project: &str) -> Resul
             target: Some(target_str.clone()),
             configs: Vec::new(),
         });
-        state::save_state_to(&env.paths, state)?;
+        save_and_apply(env, state, true)?;
         Ok(state.clone())
     })?;
-    commit_state_and_snapshot(env, &mut state, true)
+    build_graph(env, &state)
 }
 
 pub fn apply_all(env: &AdapterEnv) -> Result<ApplyReport> {

@@ -50,12 +50,10 @@ impl AdapterEnv {
     }
 
     fn kimi_root(&self) -> PathBuf {
-        if self.sandbox.is_none() {
-            if let Some(value) = std::env::var_os("KIMI_CODE_HOME") {
-                if !value.is_empty() {
-                    return PathBuf::from(value);
-                }
-            }
+        if self.sandbox.is_none()
+            && let Some(value) = std::env::var_os("KIMI_CODE_HOME").filter(|value| !value.is_empty())
+        {
+            return PathBuf::from(value);
         }
         self.home.join(".kimi-code")
     }
@@ -89,10 +87,17 @@ pub fn detect_global_clients(env: &AdapterEnv) -> Vec<&'static str> {
 }
 
 pub fn project_target(agent: &Agent) -> Result<PathBuf> {
-    match &agent.target {
-        Some(path) if !path.trim().is_empty() => Ok(PathBuf::from(path)),
-        _ => Err(CoreError::msg("project agent is missing target path")),
+    let path = match &agent.target {
+        Some(path) if !path.trim().is_empty() => PathBuf::from(path),
+        _ => return Err(CoreError::msg("project agent is missing target path")),
+    };
+    if !path.is_dir() {
+        return Err(CoreError::msg(format!(
+            "project directory not found: {}",
+            path.display()
+        )));
     }
+    Ok(path)
 }
 
 pub fn skill_dir(env: &AdapterEnv, agent: &Agent) -> Result<PathBuf> {
@@ -372,6 +377,11 @@ pub fn inspect_agent(
     state: &State,
     agent: &Agent,
 ) -> (String, Option<String>) {
+    if agent.scope == AgentScope::Project
+        && let Err(err) = project_target(agent)
+    {
+        return ("conflict".to_string(), Some(err.to_string()));
+    }
     let desired = match desired_for_agent(env, state, agent) {
         Ok(desired) => desired,
         Err(err) => return ("conflict".to_string(), Some(err.to_string())),
@@ -436,36 +446,45 @@ pub fn inspect_agent(
                 messages.push(err.to_string());
             }
             Ok(doc) => {
-                let servers = doc
-                    .as_ref()
-                    .and_then(|d| d.get("mcpServers"))
-                    .and_then(|v| v.as_object());
-                for item in &desired.mcps {
-                    let existing = servers.and_then(|s| s.get(&item.key));
-                    match existing {
-                        None => {
-                            if status < Status::Missing {
-                                status = Status::Missing;
+                let servers_value = doc.as_ref().and_then(|d| d.get("mcpServers"));
+                if servers_value.is_some_and(|value| !value.is_object()) {
+                    status = Status::Conflict;
+                    messages.push(format!(
+                        "mcpServers must be an object in {}",
+                        mcp_path.display()
+                    ));
+                } else {
+                    let servers = servers_value.and_then(|v| v.as_object());
+                    for item in &desired.mcps {
+                        let existing = servers.and_then(|s| s.get(&item.key));
+                        match existing {
+                            None => {
+                                if status < Status::Missing {
+                                    status = Status::Missing;
+                                }
+                                messages.push(format!("缺少 MCP 条目: {}", item.key));
                             }
-                            messages.push(format!("缺少 MCP 条目: {}", item.key));
-                        }
-                        Some(value) if value == &item.entry => {}
-                        Some(_) => {
-                            if status < Status::Drifted {
-                                status = Status::Drifted;
+                            Some(value) if value == &item.entry => {}
+                            Some(_) => {
+                                if status < Status::Drifted {
+                                    status = Status::Drifted;
+                                }
+                                messages.push(format!("MCP 条目与期望不一致: {}", item.key));
                             }
-                            messages.push(format!("MCP 条目与期望不一致: {}", item.key));
                         }
                     }
-                }
-                if let Some(servers) = servers {
-                    let desired_keys: Vec<&str> = desired.mcps.iter().map(|m| m.key.as_str()).collect();
-                    for key in servers.keys() {
-                        if key.starts_with(MCP_KEY_PREFIX) && !desired_keys.contains(&key.as_str()) {
-                            if status < Status::Drifted {
-                                status = Status::Drifted;
+                    if let Some(servers) = servers {
+                        let desired_keys: Vec<&str> =
+                            desired.mcps.iter().map(|m| m.key.as_str()).collect();
+                        for key in servers.keys() {
+                            if key.starts_with(MCP_KEY_PREFIX)
+                                && !desired_keys.contains(&key.as_str())
+                            {
+                                if status < Status::Drifted {
+                                    status = Status::Drifted;
+                                }
+                                messages.push(format!("存在多余的托管 MCP 条目: {key}"));
                             }
-                            messages.push(format!("存在多余的托管 MCP 条目: {key}"));
                         }
                     }
                 }
@@ -502,19 +521,19 @@ pub fn apply_agent(env: &AdapterEnv, state: &State, agent: &Agent) -> Result<Vec
         }
     }
     let mut mcp_doc = read_mcp_doc(&mcp_path)?;
-    if let Some(doc) = &mcp_doc {
-        if let Some(servers) = doc.get("mcpServers") {
-            if !servers.is_object() {
-                return Err(CoreError::msg(format!(
-                    "mcpServers must be an object in {}",
-                    mcp_path.display()
-                )));
-            }
-        }
+    if let Some(doc) = &mcp_doc
+        && let Some(servers) = doc.get("mcpServers")
+        && !servers.is_object()
+    {
+        return Err(CoreError::msg(format!(
+            "mcpServers must be an object in {}",
+            mcp_path.display()
+        )));
     }
 
     let mut changed: Vec<String> = Vec::new();
     let mut managed_relative_links: Vec<String> = Vec::new();
+    let mut removed_relative_links: Vec<String> = Vec::new();
 
     if !desired.skills.is_empty() || skills_dir.exists() {
         fs::create_dir_all(&skills_dir)?;
@@ -534,14 +553,8 @@ pub fn apply_agent(env: &AdapterEnv, state: &State, agent: &Agent) -> Result<Vec
             create_dir_link(&expected, &link_path)?;
             changed.push(format!("link {}", link_path.display()));
         }
-        if agent.scope == AgentScope::Project {
-            if let Some(project) = agent.target.as_deref() {
-                let project_root = Path::new(project);
-                if let Ok(rel) = link_path.strip_prefix(project_root) {
-                    let rel_str = rel.to_string_lossy().replace('\\', "/");
-                    managed_relative_links.push(format!("/{rel_str}"));
-                }
-            }
+        if let Some(rel) = relative_link_path(agent, &link_path) {
+            managed_relative_links.push(rel);
         }
     }
 
@@ -556,6 +569,9 @@ pub fn apply_agent(env: &AdapterEnv, state: &State, agent: &Agent) -> Result<Vec
             let path = entry.path();
             if managed_link_target(&path, &store_dir).is_some() {
                 remove_dir_link(&path)?;
+                if let Some(rel) = relative_link_path(agent, &path) {
+                    removed_relative_links.push(rel);
+                }
                 changed.push(format!("remove {}", path.display()));
             }
         }
@@ -563,7 +579,6 @@ pub fn apply_agent(env: &AdapterEnv, state: &State, agent: &Agent) -> Result<Vec
 
     // Merge MCP managed entries.
     let desired_keys: Vec<&str> = desired.mcps.iter().map(|m| m.key.as_str()).collect();
-    let had_doc = mcp_doc.is_some();
     let mut doc = mcp_doc
         .take()
         .unwrap_or_else(|| serde_json::json!({ "mcpServers": {} }));
@@ -588,22 +603,40 @@ pub fn apply_agent(env: &AdapterEnv, state: &State, agent: &Agent) -> Result<Vec
             }
         }
     }
-    let should_write_mcp = mcp_changed || (had_doc && !desired.mcps.is_empty());
-    if should_write_mcp && (had_doc || !desired.mcps.is_empty()) {
+    // Only touch the user's MCP config file when a managed entry actually changed.
+    if mcp_changed {
         let text = serde_json::to_string_pretty(&doc)? + "\n";
         atomic_write(&mcp_path, text.as_bytes())?;
     }
 
-    if agent.scope == AgentScope::Project && !managed_relative_links.is_empty() {
-        if let Some(project) = agent.target.as_deref() {
-            let _ = update_project_exclude(Path::new(project), &managed_relative_links);
-        }
+    if (!managed_relative_links.is_empty() || !removed_relative_links.is_empty())
+        && let Some(project) = agent.target.as_deref()
+    {
+        let _ = update_project_exclude(
+            Path::new(project),
+            &managed_relative_links,
+            &removed_relative_links,
+        );
     }
 
     Ok(changed)
 }
 
-fn update_project_exclude(project_root: &Path, relative_paths: &[String]) -> Result<()> {
+fn relative_link_path(agent: &Agent, link_path: &Path) -> Option<String> {
+    if agent.scope != AgentScope::Project {
+        return None;
+    }
+    let project_root = Path::new(agent.target.as_deref()?);
+    let rel = link_path.strip_prefix(project_root).ok()?;
+    let rel_str = rel.to_string_lossy().replace('\\', "/");
+    Some(format!("/{rel_str}"))
+}
+
+fn update_project_exclude(
+    project_root: &Path,
+    add_paths: &[String],
+    remove_paths: &[String],
+) -> Result<()> {
     let git_dir = project_root.join(".git");
     if !git_dir.is_dir() {
         return Ok(());
@@ -611,19 +644,25 @@ fn update_project_exclude(project_root: &Path, relative_paths: &[String]) -> Res
     let info_dir = git_dir.join("info");
     fs::create_dir_all(&info_dir)?;
     let exclude = info_dir.join("exclude");
-    let mut text = fs::read_to_string(&exclude).unwrap_or_default();
-    let mut changed = false;
-    for path in relative_paths {
-        if !text.lines().any(|line| line.trim() == path) {
-            if !text.is_empty() && !text.ends_with('\n') {
-                text.push('\n');
-            }
-            text.push_str(path);
-            text.push('\n');
+    let original = fs::read_to_string(&exclude).unwrap_or_default();
+    let original_count = original.lines().count();
+    let mut lines: Vec<String> = original
+        .lines()
+        .filter(|line| !remove_paths.iter().any(|path| line.trim() == path))
+        .map(str::to_string)
+        .collect();
+    let mut changed = lines.len() != original_count;
+    for path in add_paths {
+        if !lines.iter().any(|line| line.trim() == path) {
+            lines.push(path.clone());
             changed = true;
         }
     }
     if changed {
+        let mut text = lines.join("\n");
+        if !text.is_empty() {
+            text.push('\n');
+        }
         fs::write(exclude, text)?;
     }
     Ok(())

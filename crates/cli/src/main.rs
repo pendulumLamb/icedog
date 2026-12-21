@@ -168,13 +168,13 @@ fn launch_ui() -> Result<(), Box<dyn Error>> {
     if let Ok(path) = std::env::var("ICEDOG_DESKTOP") {
         candidates.push(path.into());
     }
-    if let Ok(current) = std::env::current_exe() {
-        if let Some(dir) = current.parent() {
-            candidates.push(dir.join(exe_name));
-            if let Some(parent) = dir.parent() {
-                candidates.push(parent.join("debug").join(exe_name));
-                candidates.push(parent.join("release").join(exe_name));
-            }
+    if let Ok(current) = std::env::current_exe()
+        && let Some(dir) = current.parent()
+    {
+        candidates.push(dir.join(exe_name));
+        if let Some(parent) = dir.parent() {
+            candidates.push(parent.join("debug").join(exe_name));
+            candidates.push(parent.join("release").join(exe_name));
         }
     }
     if let Ok(cwd) = std::env::current_dir() {

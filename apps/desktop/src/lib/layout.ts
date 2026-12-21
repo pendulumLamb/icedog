@@ -36,7 +36,9 @@ export function buildFlowGraph(
   g.setGraph({ rankdir: "LR", nodesep: 36, ranksep: 110, marginx: 32, marginy: 32 });
 
   const nodeDefs: Node[] = [];
+  const nodeIds = new Set<string>();
   for (const item of snapshot.packages) {
+    nodeIds.add(item.id);
     g.setNode(item.id, SIZES.package);
     nodeDefs.push({
       id: item.id,
@@ -46,6 +48,7 @@ export function buildFlowGraph(
     });
   }
   for (const item of snapshot.configs) {
+    nodeIds.add(item.id);
     g.setNode(item.id, SIZES.config);
     nodeDefs.push({
       id: item.id,
@@ -55,6 +58,7 @@ export function buildFlowGraph(
     });
   }
   for (const item of snapshot.agents) {
+    nodeIds.add(item.id);
     g.setNode(item.id, SIZES.agent);
     nodeDefs.push({
       id: item.id,
@@ -64,7 +68,11 @@ export function buildFlowGraph(
     });
   }
 
-  for (const edge of snapshot.edges) {
+  // Skip dangling edges so dagre never auto-creates nodes without dimensions.
+  const visibleEdges = snapshot.edges.filter(
+    (edge) => nodeIds.has(edge.source) && nodeIds.has(edge.target),
+  );
+  for (const edge of visibleEdges) {
     g.setEdge(edge.source, edge.target);
   }
   dagre.layout(g);
@@ -126,7 +134,7 @@ export function buildFlowGraph(
     }
   }
 
-  const edges: Edge[] = snapshot.edges.map((edge) => {
+  const edges: Edge[] = visibleEdges.map((edge) => {
     const sourceConfig = configById.get(edge.source);
     const disabled = edge.kind === "apply" && sourceConfig && !sourceConfig.enabled;
     const style: Record<string, string> = {

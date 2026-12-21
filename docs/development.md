@@ -150,7 +150,7 @@ configs = ["ponytail-default"]
 - 对每个 Agent，期望状态由它绑定的原子配置推导：skill 配置对应包内每个未停用 skill 的链接（单 skill 一个，多 skill 多个），MCP 配置对应一条托管配置项；多个原子配置互不影响。停用的配置与配置内停用的 skill 不进入期望状态，已有托管产物会被清理，绑定关系保留。
 - **保留未托管内容**：Agent 配置文件中已有条目、环境变量等原样保留；只增删改 icedog 自己管理的条目。
 - 目标位置已存在同名的非托管 skill 或 MCP 条目时，不覆盖，记为 `conflict`。
-- 项目内生成的 skill 链接路径写入项目的 `.git/info/exclude`（若是 git 仓库）。
+- 项目内生成的 skill 链接路径写入项目的 `.git/info/exclude`（若是 git 仓库），链接被清理时同步移除对应条目。
 - 写操作幂等：重复 `apply` 不产生变化；删除绑定或停用配置后，`apply` 清理遗留的托管链接和条目。
 - 适配器解析全局客户端目录时必须经过 `icedog_core::target_sandbox_dir()`；返回 `Some(root)` 时把所有全局目标映射到该沙箱根目录下。
 
@@ -211,9 +211,11 @@ icedog ui
 
 ### 5.4 Tauri 桌面端
 
-- 前端只通过 `invoke` 调用命令，不直接读写文件；目录选择用 `dialog` 插件，打开链接用 `opener` 插件，权限按最小集合配置（`dialog:allow-open`）。
-- 命令：`get_graph`、`get_state_dir`、`import_package`、`check_package_update`、`create_config`、`rename_config`、`set_config_enabled`、`set_config_skill_enabled`、`delete_config`、`delete_package`、`delete_agent`、`bind_agent_config`、`unbind_agent_config`、`add_project_agent`、`apply_all`、`doctor`、`load_layout`、`save_layout`。
-- 每个写命令执行成功后返回最新图快照，前端直接替换 store。
+- 前端只通过 `invoke` 调用命令，不直接读写文件；目录选择用 `dialog` 插件，打开目录由 Rust 端 `opener` 插件完成。前端能力只授予 `dialog:allow-open` 与窗口控制权限（`core:default` 已含事件监听），不授予未在前端使用的 `opener:*` 权限。
+- 涉及文件系统、锁等待或 git 的命令统一使用 `async` + `spawn_blocking`，避免阻塞主线程/WebView。
+- 生产与开发 CSP 在 `tauri.conf.json` 的 `app.security` 中配置：仅允许自身脚本/样式（`style-src` 含 `unsafe-inline` 以支持 Vue Flow 与动态样式）、本地字体、`data:` 光标图片，以及 Tauri IPC（`ipc: http://ipc.localhost`）与 Vite HMR 连接。
+- 命令：`get_graph`、`get_state_dir`、`open_state_dir`、`open_store_dir`、`import_package`、`check_package_update`、`create_config`、`rename_config`、`set_config_enabled`、`set_config_skill_enabled`、`delete_config`、`delete_package`、`delete_agent`、`bind_agent_config`、`unbind_agent_config`、`add_project_agent`、`apply_all`、`doctor`、`load_layout`、`save_layout`。
+- 每个写命令在持有状态文件锁期间完成保存与 apply，再返回最新图快照，前端直接替换 store；避免并发进程交叉覆盖。
 
 ## 6. 前端
 
@@ -272,7 +274,7 @@ pnpm tauri dev
 pnpm build
 ```
 
-开发模式使用 `~/.icedog-dev` 和 `<state_dir>/targets` 沙箱；发布前补齐正式 CSP、图标与版本号。
+开发模式使用 `~/.icedog-dev` 和 `<state_dir>/targets` 沙箱；CSP 已配置，发布前补齐正式图标与版本号。
 
 ## 8. 测试
 

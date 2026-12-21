@@ -23,7 +23,10 @@ impl StagedPackage {
         if let Some(parent) = dest.parent() {
             fs::create_dir_all(parent)?;
         }
-        fs::rename(&self.dir, dest)?;
+        if let Err(err) = fs::rename(&self.dir, dest) {
+            let _ = fs::remove_dir_all(&self.dir);
+            return Err(err.into());
+        }
         Ok(())
     }
 }
@@ -71,12 +74,22 @@ pub fn validate_package_name(name: &str) -> Result<()> {
         || !name
             .chars()
             .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        || is_reserved_device_name(name)
     {
         return Err(CoreError::msg(format!(
             "invalid package or config name: {name:?}"
         )));
     }
     Ok(())
+}
+
+/// Windows refuses to create directories with legacy device names (CON, NUL, COM1, ...).
+fn is_reserved_device_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
+    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && matches!(stem.as_bytes()[3], b'1'..=b'9'))
 }
 
 pub fn parse_source(input: &str, subpath: Option<String>) -> Result<PackageSource> {
@@ -128,7 +141,7 @@ pub fn parse_source(input: &str, subpath: Option<String>) -> Result<PackageSourc
         });
     }
 
-    if !trimmed.contains("://") && !trimmed.starts_with("git@") {
+    if !trimmed.contains("://") && !trimmed.starts_with("git@") && !trimmed.contains(':') {
         let parts: Vec<&str> = trimmed.split('/').collect();
         if parts.len() == 2
             && !parts[0].is_empty()
@@ -218,7 +231,10 @@ pub fn command_tokens(input: &str) -> Option<Vec<String>> {
         return None;
     }
     let exe = tokens[0].rsplit(['/', '\\']).next().unwrap_or(&tokens[0]);
-    let exe = exe.trim_end_matches(".exe");
+    let exe = exe
+        .trim_end_matches(".exe")
+        .trim_end_matches(".cmd")
+        .trim_end_matches(".bat");
     (COMMAND_RUNNERS.contains(&exe) || exe == "sh" || exe == "bash").then_some(tokens)
 }
 
@@ -329,10 +345,10 @@ fn server_entry(value: &serde_json::Value) -> Option<serde_json::Value> {
     if map.contains_key("command") || map.contains_key("url") {
         return Some(value.clone());
     }
-    if let Some(servers) = map.get("mcpServers").and_then(|item| item.as_object()) {
-        if let Some(entry) = servers.values().next() {
-            return server_entry(entry);
-        }
+    if let Some(servers) = map.get("mcpServers").and_then(|item| item.as_object())
+        && let Some(entry) = servers.values().next()
+    {
+        return server_entry(entry);
     }
     map.values().find_map(server_entry)
 }
@@ -432,7 +448,8 @@ fn npm_mcp_manifest(src: &Path) -> Option<String> {
     ))
 }
 
-fn run_command(mut command: Command, label: &str) -> Result<String> {    let output = command
+fn run_command(mut command: Command, label: &str) -> Result<String> {
+    let output = command
         .output()
         .map_err(|e| CoreError::msg(format!("{label} failed to start: {e}")))?;
     if !output.status.success() {
@@ -812,9 +829,7 @@ fn nested_skill_collection(root: &Path) -> Option<(PathBuf, Option<String>)> {
 
 fn populate_staging(src: &Path, dest: &Path) -> Result<()> {
     fs::create_dir_all(dest)?;
-    if is_skill_dir(src) {
-        copy_source_tree(src, dest)?;
-    } else if src.join("mcp.toml").is_file() {
+    if is_skill_dir(src) || src.join("mcp.toml").is_file() {
         copy_source_tree(src, dest)?;
     } else {
         let subs = bundle_skill_dirs(src);
@@ -884,7 +899,7 @@ pub fn stage_git_package(
     if let Some(git_ref) = git_ref {
         clone.arg("--branch").arg(git_ref);
     }
-    clone.arg(&url).arg(&clone_dir);
+    clone.arg("--").arg(&url).arg(&clone_dir);
     if let Err(err) = run_command(clone, "git clone") {
         let _ = fs::remove_dir_all(&temp);
         return Err(err);
@@ -946,6 +961,7 @@ pub fn latest_remote_tag(source: &PackageSource, cache_dir: &Path) -> Result<Opt
             .arg("clone")
             .arg("--bare")
             .arg("--filter=blob:none")
+            .arg("--")
             .arg(&url)
             .arg(&repo_dir);
         if let Err(err) = run_command(clone, "git clone --bare") {
@@ -970,25 +986,22 @@ pub fn latest_remote_tag(source: &PackageSource, cache_dir: &Path) -> Result<Opt
         .arg(&repo_dir)
         .arg("for-each-ref")
         .arg("refs/tags")
-        .arg("--format=%(refname:short)%09%(creatordate:iso-strict)");
+        .arg("--format=%(refname:short)%09%(creatordate:unix)");
     let output = run_command(list, "git for-each-ref")?;
-    let mut rows: Vec<(String, Option<String>)> = Vec::new();
+    let mut rows: Vec<(String, i64)> = Vec::new();
     for line in output.lines() {
         let mut fields = line.splitn(2, '\t');
         let version = fields.next().unwrap_or("").trim().to_string();
         if version.is_empty() {
             continue;
         }
-        let date = fields
+        let timestamp = fields
             .next()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
-        rows.push((version, date));
+            .and_then(|s| s.trim().parse::<i64>().ok())
+            .unwrap_or(0);
+        rows.push((version, timestamp));
     }
-    rows.sort_by(|a, b| match (&b.1, &a.1) {
-        (Some(bd), Some(ad)) => bd.cmp(ad),
-        _ => b.0.cmp(&a.0),
-    });
+    rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
     let latest = rows
         .iter()
         .find(|(version, _)| !version.contains('-'))
