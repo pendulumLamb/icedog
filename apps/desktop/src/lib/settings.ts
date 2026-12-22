@@ -69,4 +69,11 @@ export function initSettings() {
     }
     applyTheme();
   });
+  window.addEventListener("storage", (event) => {
+    if (event.key !== STORAGE_KEY) return;
+    const next = loadStored();
+    if (next.locale) locale.value = next.locale;
+    if (next.theme) theme.value = next.theme;
+    applyTheme();
+  });
 }

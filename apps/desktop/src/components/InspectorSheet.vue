@@ -2,10 +2,9 @@
 import { computed, ref } from "vue";
 import { toast } from "vue-sonner";
 import {
-  BotMessageSquare,
-  Folder,
   ChevronDown,
   FileText,
+  FolderOpen,
   Link2,
   Package,
   Pencil,
@@ -21,6 +20,7 @@ import {
   deleteAgent,
   deleteConfig,
   deletePackage,
+  openAgentDir,
   renameConfig,
   setConfigEnabled,
   setConfigSkillEnabled,
@@ -31,6 +31,7 @@ import {
 } from "@/api";
 import { useGraphStore } from "@/stores/graph";
 import { agentDisplayLabel, localizeError, t } from "@/lib/i18n";
+import AgentLogo from "@/components/AgentLogo.vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -70,6 +71,15 @@ const nodeData = computed<NodeData | null>(() => {
   const node = store.selectedNode;
   return node ? (node.data as NodeData) : null;
 });
+
+async function openWriteTarget() {
+  if (!nodeData.value || nodeData.value.kind !== "agent") return;
+  try {
+    await openAgentDir(nodeData.value.item.id.replace("agent:", ""));
+  } catch (err) {
+    toast.error(localizeError(err));
+  }
+}
 
 const confirmDelete = ref<{
   title: string;
@@ -377,8 +387,11 @@ async function removeApplyEdge() {
             </template>
             <SlidersHorizontal v-else-if="nodeData.kind === 'config'" class="size-4" />
             <template v-else>
-              <Folder v-if="nodeData.item.scope === 'project'" class="size-4" />
-              <BotMessageSquare v-else class="size-4" />
+              <AgentLogo
+                :client="nodeData.item.client"
+                :scope="nodeData.item.scope"
+                class="size-4"
+              />
             </template>
             <SheetTitle class="text-base">
               <template v-if="nodeData.kind === 'package'">{{ nodeData.item.name }}</template>
@@ -619,8 +632,8 @@ async function removeApplyEdge() {
             <div class="flex items-center justify-between rounded-md border border-border px-3 py-2.5">
               <div>
                 <div class="text-sm font-medium">{{ t("inspector.status") }}</div>
-                <div class="text-xs text-muted-foreground">
-                  {{ nodeData.item.message || agentStatusLabel(nodeData.item) }}
+                <div v-if="nodeData.item.message" class="text-xs text-muted-foreground">
+                  {{ nodeData.item.message }}
                 </div>
               </div>
               <Badge
@@ -631,8 +644,21 @@ async function removeApplyEdge() {
             </div>
             <div class="space-y-1">
               <div class="text-xs font-medium text-muted-foreground">{{ t("inspector.writeTarget") }}</div>
-              <div class="break-all rounded-md bg-muted px-3 py-2 font-mono text-[11px]">
-                {{ nodeData.item.target || t("inspector.globalTargetDefault") }}
+              <div class="flex items-center gap-2 rounded-md bg-muted px-3 py-2">
+                <div class="min-w-0 flex-1 break-all font-mono text-[11px]">
+                  {{ nodeData.item.writeTarget || nodeData.item.target || t("inspector.globalTargetDefault") }}
+                </div>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  class="shrink-0"
+                  :aria-label="t('inspector.openTarget')"
+                  :title="t('inspector.openTarget')"
+                  @click="openWriteTarget"
+                >
+                  <FolderOpen class="size-3.5" />
+                </Button>
               </div>
               <div v-if="nodeData.item.scope === 'project'" class="text-[11px] text-muted-foreground">
                 {{ t("inspector.projectAllClients") }}

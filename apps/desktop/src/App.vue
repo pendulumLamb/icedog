@@ -88,9 +88,11 @@ import { Toaster } from "@/components/ui/sonner";
 import InspectorSheet from "@/components/InspectorSheet.vue";
 import ConnectionLine from "@/components/ConnectionLine.vue";
 import HintTooltip from "@/components/HintTooltip.vue";
+import logoUrl from "@/assets/logo.webp";
 import PackageNode from "@/components/nodes/PackageNode.vue";
 import ConfigNode from "@/components/nodes/ConfigNode.vue";
 import AgentNode from "@/components/nodes/AgentNode.vue";
+import AgentLogo from "@/components/AgentLogo.vue";
 
 const store = useGraphStore();
 const { nodes, edges } = storeToRefs(store);
@@ -98,13 +100,149 @@ const appWindow = getCurrentWindow();
 const isMaximized = ref(false);
 let unlistenResize: (() => void) | null = null;
 let unlistenState: (() => void) | null = null;
+let unlistenOpenAgent: (() => void) | null = null;
 
 const settingsOpen = ref(false);
 const helpOpen = ref(false);
 const logsOpen = ref(false);
 const logsLoading = ref(false);
 const logLines = ref<string[]>([]);
+const logEntries = computed(() =>
+  logLines.value.map((line) => {
+    const match = /^(\d{4}-\d{2}-\d{2}T\S+)(.*)$/.exec(line);
+    if (!match) return { time: "", rest: line };
+    const d = new Date(match[1]);
+    if (Number.isNaN(d.getTime())) return { time: "", rest: line };
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const time = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+    return { time, rest: match[2] };
+  }),
+);
 const mcpStatuses = ref<SelfMcpStatus[]>([]);
+type HelpBlock =
+  | { kind: "p"; text: string }
+  | { kind: "prompt"; text: string }
+  | { kind: "code"; label?: string; text: string }
+  | { kind: "list"; items: { text: string; code?: string }[] }
+  | { kind: "kv"; label?: string; items: { name: string; desc: string }[] }
+  | { kind: "store" };
+
+const helpSections = computed<{ id: string; title: string; blocks: HelpBlock[] }[]>(() => [
+  {
+    id: "install",
+    title: t("help.installTitle"),
+    blocks: [
+      { kind: "p", text: t("help.install1") },
+      { kind: "code", label: t("help.installLabel"), text: t("help.installCode") },
+      { kind: "p", text: t("help.install2") },
+    ],
+  },
+  {
+    id: "organize",
+    title: t("help.organizeTitle"),
+    blocks: [
+      { kind: "p", text: t("help.organize1") },
+      { kind: "prompt", text: t("help.organizePrompt") },
+      { kind: "p", text: t("help.organize2") },
+      { kind: "p", text: t("help.organize3") },
+    ],
+  },
+  {
+    id: "add",
+    title: t("help.addTitle"),
+    blocks: [
+      { kind: "p", text: t("help.add1") },
+      {
+        kind: "list",
+        items: [
+          { text: t("help.addRepo"), code: t("help.addRepoCode") },
+          { text: t("help.addCommand"), code: t("help.addCommandCode") },
+          { text: t("help.addFolder") },
+        ],
+      },
+      { kind: "p", text: t("help.add2") },
+      { kind: "p", text: t("help.add3") },
+    ],
+  },
+  {
+    id: "skill",
+    title: t("help.skillTitle"),
+    blocks: [
+      { kind: "p", text: t("help.skill1") },
+      { kind: "code", label: t("help.skillLabel"), text: t("help.skillPaths") },
+      { kind: "p", text: t("help.skill2") },
+      { kind: "p", text: t("help.skill3") },
+    ],
+  },
+  {
+    id: "mcp",
+    title: t("help.mcpTitle"),
+    blocks: [
+      { kind: "p", text: t("help.mcp1") },
+      { kind: "code", label: t("help.mcpStoreLabel"), text: t("help.mcpStorePath") },
+      { kind: "p", text: t("help.mcp2") },
+      { kind: "code", label: t("help.mcpLabel"), text: t("help.mcpPaths") },
+      { kind: "p", text: t("help.mcp3") },
+    ],
+  },
+  {
+    id: "storage",
+    title: t("help.storageTitle"),
+    blocks: [
+      { kind: "p", text: t("help.storage1") },
+      { kind: "code", label: t("help.storageLabel"), text: t("help.storageTree") },
+      { kind: "p", text: t("help.storage2") },
+      { kind: "code", text: t("help.storageDirs") },
+      { kind: "store" },
+      { kind: "p", text: t("help.storage3") },
+    ],
+  },
+  {
+    id: "invoke",
+    title: t("help.invokeTitle"),
+    blocks: [
+      { kind: "p", text: t("help.invoke1") },
+      { kind: "code", label: t("help.invokeLabel"), text: t("help.invokeCommands") },
+      {
+        kind: "kv",
+        label: t("help.invokeToolsLabel"),
+        items: [
+          { name: "get_status", desc: t("help.mcpGetStatus") },
+          { name: "refresh", desc: t("help.mcpRefresh") },
+          { name: "import_package", desc: t("help.mcpImportPackage") },
+          { name: "create_config", desc: t("help.mcpCreateConfig") },
+          { name: "set_config_enabled", desc: t("help.mcpSetConfigEnabled") },
+          { name: "bind_config", desc: t("help.mcpBindConfig") },
+          { name: "unbind_config", desc: t("help.mcpUnbindConfig") },
+          { name: "connect_config_to_project", desc: t("help.mcpConnectConfigToProject") },
+          { name: "delete_config", desc: t("help.mcpDeleteConfig") },
+          { name: "delete_package", desc: t("help.mcpDeletePackage") },
+          { name: "apply", desc: t("help.mcpApply") },
+          { name: "doctor", desc: t("help.mcpDoctor") },
+        ],
+      },
+      {
+        kind: "kv",
+        label: t("help.invokeCliLabel"),
+        items: [
+          { name: "icedog add <source>", desc: t("help.cliAdd") },
+          { name: "icedog package list | delete", desc: t("help.cliPackage") },
+          { name: "icedog config create | enable | disable", desc: t("help.cliConfig1") },
+          { name: "icedog config rename | skill | delete", desc: t("help.cliConfig2") },
+          { name: "icedog agent list | add | bind | unbind", desc: t("help.cliAgent") },
+          { name: "icedog agent delete", desc: t("help.cliAgentDelete") },
+          { name: "icedog apply", desc: t("help.cliApply") },
+          { name: "icedog status", desc: t("help.cliStatus") },
+          { name: "icedog doctor", desc: t("help.cliDoctor") },
+          { name: "icedog refresh", desc: t("help.cliRefresh") },
+          { name: "icedog ui", desc: t("help.cliUi") },
+          { name: "icedog mcp", desc: t("help.cliMcp") },
+        ],
+      },
+      { kind: "p", text: t("help.invoke2") },
+    ],
+  },
+]);
 const mcpLoading = ref(false);
 const mcpCommand = ref("icedog-desktop");
 const expandedMcpGuide = ref<string | null>(null);
@@ -261,6 +399,9 @@ onMounted(async () => {
     unlistenState = await listen("state-changed", () => {
       void store.refresh();
     });
+    unlistenOpenAgent = await listen<string>("open-agent", (event) => {
+      focusAgentNode(event.payload);
+    });
   } catch {
     // ignore when not running inside Tauri
   }
@@ -273,6 +414,7 @@ onBeforeUnmount(() => {
   window.removeEventListener("keydown", onKeydown);
   unlistenResize?.();
   unlistenState?.();
+  unlistenOpenAgent?.();
 });
 
 async function minimizeWindow() {
@@ -431,6 +573,17 @@ function openNodePanel() {
   if (!actionMenu.value) return;
   store.selectNode(actionMenu.value.nodeId);
   closeMenus();
+}
+
+function focusAgentNode(nodeId: string) {
+  const node = store.nodes.find((n) => n.id === nodeId);
+  if (!node) return;
+  store.selectNode(nodeId);
+  flowRef.value?.setCenter?.(
+    node.position.x + 112,
+    node.position.y + 39,
+    { zoom: Math.max(store.viewport.zoom, 1), duration: 300 },
+  );
 }
 
 function onNodeClick(payload: { event: Event; node: { id: string } }) {
@@ -856,11 +1009,14 @@ async function checkDoctor() {
       data-tauri-drag-region
     >
       <div class="pointer-events-none flex min-w-0 items-center gap-2.5">
-        <span class="text-sm font-semibold tracking-tight">icedog</span>
+        <span class="flex items-center gap-1.5 text-sm font-semibold tracking-tight">
+          <img :src="logoUrl" alt="" class="size-5 shrink-0 rounded-[4px] object-cover" />
+          icedog
+        </span>
         <div v-if="store.stateDir" class="pointer-events-auto flex min-w-0 items-center gap-1">
           <HintTooltip :content="store.stateDir" side="bottom">
             <span
-              class="pointer-events-auto hidden truncate font-mono text-[11px] text-muted-foreground xl:inline"
+              class="pointer-events-auto hidden translate-y-[3px] truncate font-mono text-[11px] text-muted-foreground xl:inline"
             >
               {{ store.stateDir }}
             </span>
@@ -894,36 +1050,22 @@ async function checkDoctor() {
           <Button variant="ghost" size="sm" @click="checkDoctor">
             <Stethoscope class="size-3.5" /> {{ t("actions.doctor") }}
           </Button>
+          <Button variant="ghost" size="sm" @click.stop="openLogs">
+            <ScrollText class="size-3.5" /> {{ t("actions.logs") }}
+          </Button>
+          <Button variant="ghost" size="sm" @click.stop="settingsOpen = true">
+            <SettingsIcon class="size-3.5" /> {{ t("actions.settings") }}
+          </Button>
           <Button size="sm" :disabled="applying" @click="applyEverything">
             <Play class="size-3.5" /> {{ t("actions.apply") }}
           </Button>
-          <HintTooltip :content="t('actions.logs')" side="bottom">
-            <button
-              type="button"
-              :aria-label="t('actions.logs')"
-              class="flex size-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-              @click.stop="openLogs"
-            >
-              <ScrollText class="size-4" />
-            </button>
-          </HintTooltip>
-          <HintTooltip :content="t('actions.settings')" side="bottom">
-            <button
-              type="button"
-              :aria-label="t('actions.settings')"
-              class="flex size-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-              @click.stop="settingsOpen = true"
-            >
-              <SettingsIcon class="size-4" />
-            </button>
-          </HintTooltip>
         </div>
-        <div class="flex h-full items-stretch">
+        <div class="flex h-full items-center gap-1 pr-2">
           <HintTooltip :content="t('tooltip.minimize')" side="bottom">
             <button
               type="button"
               :aria-label="t('tooltip.minimize')"
-              class="flex h-11 w-11 items-center justify-center text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+              class="flex size-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
               @click.stop="minimizeWindow"
             >
               <Minus class="size-4" />
@@ -933,7 +1075,7 @@ async function checkDoctor() {
             <button
               type="button"
               :aria-label="t(isMaximized ? 'tooltip.restore' : 'tooltip.maximize')"
-              class="flex h-11 w-11 items-center justify-center text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+              class="flex size-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
               @click.stop="toggleMaximizeWindow"
             >
               <Copy v-if="isMaximized" class="size-3.5" />
@@ -944,7 +1086,7 @@ async function checkDoctor() {
             <button
               type="button"
               :aria-label="t('tooltip.close')"
-              class="flex h-11 w-11 items-center justify-center text-muted-foreground transition-colors hover:bg-destructive hover:text-white"
+              class="flex size-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-destructive hover:text-white"
               @click.stop="closeWindow"
             >
               <X class="size-4" />
@@ -972,6 +1114,7 @@ async function checkDoctor() {
         :pro-options="{ hideAttribution: true }"
         :min-zoom="0.25"
         :max-zoom="2"
+        :fit-view="true"
         @viewport-change="store.setViewport"
         @connect-start="startConnecting"
         @connect-end="onConnectEnd"
@@ -1296,7 +1439,11 @@ async function checkDoctor() {
             @click="agentConnectTarget = agent.id"
           >
             <span class="flex min-w-0 items-center gap-2">
-              <BotMessageSquare class="size-3.5 shrink-0 text-muted-foreground" />
+              <AgentLogo
+                :client="agent.client"
+                :scope="agent.scope"
+                class="size-3.5 shrink-0"
+              />
               <span class="min-w-0">
                 <span class="block truncate text-sm font-medium">{{ agentDisplayLabel(agent) }}</span>
                 <span class="block truncate text-[11px] text-muted-foreground">
@@ -1411,7 +1558,10 @@ async function checkDoctor() {
                 class="rounded-md border border-border px-3 py-2 text-xs"
               >
                 <div class="flex items-center justify-between gap-2">
-                  <span class="font-medium">{{ item.clientLabel }}</span>
+                  <span class="flex items-center gap-1.5">
+                    <AgentLogo :client="item.client" class="size-3.5 shrink-0" />
+                    <span class="font-medium">{{ item.clientLabel }}</span>
+                  </span>
                   <span
                     class="text-[11px]"
                     :class="
@@ -1445,7 +1595,10 @@ async function checkDoctor() {
                   :aria-expanded="expandedMcpGuide === guide.id"
                   @click="toggleMcpGuide(guide.id)"
                 >
-                  <span>{{ guide.name }}</span>
+                  <span class="flex min-w-0 items-center gap-2">
+                    <AgentLogo :client="guide.id" class="size-4 shrink-0" />
+                    <span>{{ guide.name }}</span>
+                  </span>
                   <ChevronDown
                     class="size-3.5 shrink-0 text-muted-foreground transition-transform"
                     :class="expandedMcpGuide === guide.id && 'rotate-180'"
@@ -1506,10 +1659,15 @@ async function checkDoctor() {
           <p v-if="!logsLoading && logLines.length === 0" class="text-xs text-muted-foreground">
             {{ t("logs.empty") }}
           </p>
-          <pre
+          <div
             v-else
-            class="font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-all text-muted-foreground"
-          >{{ logLines.join("\n") }}</pre>
+            class="font-mono text-[11px] leading-relaxed break-all text-muted-foreground"
+          >
+            <div v-for="(entry, index) in logEntries" :key="index" class="whitespace-pre-wrap">
+              <span v-if="entry.time" class="text-teal-600 dark:text-teal-400">{{ entry.time }}</span
+              >{{ entry.rest }}
+            </div>
+          </div>
         </div>
       </SheetContent>
     </Sheet>
@@ -1523,20 +1681,74 @@ async function checkDoctor() {
           </div>
           <SheetDescription>{{ t("help.description") }}</SheetDescription>
         </SheetHeader>
-        <div class="flex-1 space-y-4 overflow-y-auto p-5 text-sm leading-relaxed text-muted-foreground">
-          <p>
-            {{ t("help.recommendBefore") }}<span class="rounded bg-muted px-1 py-0.5 font-medium text-foreground">{{ t("help.sourceAddress") }}</span>{{ t("help.recommendAfter") }}
-          </p>
-          <p>{{ t("help.mergeBefore") }}</p>
-          <button
-            type="button"
-            class="flex w-full items-start gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-left font-mono text-[11px] break-all text-foreground transition-colors hover:bg-accent"
-            @click="openStoreFolder"
-          >
-            <FolderOpen class="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
-            <span class="min-w-0 break-all">{{ storePath }}</span>
-          </button>
-          <p>{{ t("help.mergeAfter") }}</p>
+        <div class="flex-1 space-y-6 overflow-y-auto p-5">
+          <section v-for="section in helpSections" :key="section.id" class="space-y-2.5">
+            <h3 class="text-xs font-semibold tracking-wide text-foreground">{{ section.title }}</h3>
+            <template v-for="(block, index) in section.blocks" :key="index">
+              <p
+                v-if="block.kind === 'p'"
+                class="text-[13px] leading-relaxed text-muted-foreground"
+              >
+                {{ block.text }}
+              </p>
+              <div
+                v-else-if="block.kind === 'prompt'"
+                class="rounded-md border border-primary/40 bg-primary/5 px-3 py-2 text-[13px] leading-relaxed text-foreground"
+              >
+                {{ block.text }}
+              </div>
+              <div v-else-if="block.kind === 'code'" class="space-y-1">
+                <div v-if="block.label" class="text-[11px] text-muted-foreground">
+                  {{ block.label }}
+                </div>
+                <pre
+                  class="overflow-x-auto whitespace-pre-wrap break-all rounded-md border border-border bg-muted/40 px-3 py-2 font-mono text-[11px] leading-relaxed text-foreground"
+                >{{ block.text }}</pre>
+              </div>
+              <ul v-else-if="block.kind === 'list'" class="space-y-2.5">
+                <li v-for="(item, itemIndex) in block.items" :key="itemIndex" class="space-y-1">
+                  <div class="flex gap-2 text-[13px] leading-relaxed text-muted-foreground">
+                    <span class="mt-1.5 size-1 shrink-0 rounded-full bg-muted-foreground/60" />
+                    <span>{{ item.text }}</span>
+                  </div>
+                  <pre
+                    v-if="item.code"
+                    class="ml-3 whitespace-pre-wrap break-all rounded-md border border-border bg-muted/40 px-3 py-2 font-mono text-[11px] leading-relaxed text-foreground"
+                  >{{ item.code }}</pre>
+                </li>
+              </ul>
+              <div v-else-if="block.kind === 'kv'" class="space-y-1">
+                <div v-if="block.label" class="text-[11px] text-muted-foreground">
+                  {{ block.label }}
+                </div>
+                <div class="divide-y divide-border rounded-md border border-border bg-muted/40">
+                  <div
+                    v-for="item in block.items"
+                    :key="item.name"
+                    class="flex flex-col gap-0.5 px-3 py-1.5"
+                  >
+                    <span class="font-mono text-[11px] leading-relaxed break-all text-foreground">
+                      {{ item.name }}
+                    </span>
+                    <span class="text-[12px] leading-relaxed text-muted-foreground">
+                      {{ item.desc }}
+                    </span>
+                  </div>
+                </div>
+              </div>
+              <div v-else-if="block.kind === 'store'" class="space-y-1">
+                <div class="text-[11px] text-muted-foreground">{{ t("help.storageOpen") }}</div>
+                <button
+                  type="button"
+                  class="flex w-full items-start gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-left font-mono text-[11px] break-all text-foreground transition-colors hover:bg-accent"
+                  @click="openStoreFolder"
+                >
+                  <FolderOpen class="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
+                  <span class="min-w-0 break-all">{{ storePath }}</span>
+                </button>
+              </div>
+            </template>
+          </section>
         </div>
       </SheetContent>
     </Sheet>
@@ -1580,7 +1792,7 @@ async function checkDoctor() {
   background: var(--card);
   color: var(--foreground);
   box-shadow: 0 6px 18px rgb(0 0 0 / 0.28);
-  cursor: var(--icedog-cursor-pointer);
+  cursor: pointer;
   transition: background 120ms;
 }
 .vue-flow__controls-help:hover {
@@ -1593,7 +1805,7 @@ async function checkDoctor() {
   background: var(--card);
   border-bottom-color: var(--border);
   color: var(--foreground);
-  cursor: var(--icedog-cursor-pointer);
+  cursor: pointer;
 }
 .vue-flow__controls-button:last-child {
   border-bottom: none;
@@ -1608,27 +1820,21 @@ async function checkDoctor() {
 .vue-flow__controls-button[aria-disabled="true"]:hover {
   background: var(--card);
 }
-:root,
-.dark {
-  --icedog-cursor-grab: url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAADNklEQVR4AeyWP1LbQBTG165SCnrA3ICCDpiRL0APFLF7aKG0XULNTEo7DfRcwM4ANdwADQcAH4Cx8/1eJNlaC0tKhskkg0efdrXv3/ferp5Vd3/590ng36xAEAThysrKU4ypxmGgtd85TpUrQKCNjY3hzc1N4/HxsfHy8uI0D1mTrFWVRCkCcpxmXKvVhqenp253d9etr69bPOas1ev1b6pGpYoUEiA42SnLNOPDw0MLvL+/746Pj23O2sPDw5eqFSkkoIw7ZEeWScYWUbe7uzt3dXWl2a8rkaOLTZmKFBKQ65DsNLr5jHn2MS/HpkxFyhBI4/gZp4J44sv9iqiaX2PVdKhEILUqOfErIrNQyFwfSsCvSCZy/PChBOIYS4elBPQK5jWW6Pn52QF5jgBzsmUuVLpyCayurnZpKHt7e/3kICVedZBGvPtA8+/T6bS9tbUVab9HzKVnBMsSWiBA1mtrax01HlqsU7uVz9mlRtO+vb1tAs274/F49Pr6uik0mUPCIzQzzpllCCh4Q1n1aSI0E/QpLyOgGtJpEQiw5oN1kUkJ+XL/OUNAwgZBaCIE1lZY83l7e5PIucvLSyeCHXsocQuCwPw5/fCngTOjYXb5BOxwoTxPZHt729ZnZqVn1QhQPmU4uL6+tghkHFcj0r5aNdhjE5a46b8g3NnZMc37+3uq98Me5m4LFZhMJr3z8/NIMLWYBGejp+CbkDRBwU3lDznMZ2dnpklS8l28BQoQKVBTBDIkDg4OOqpOX44b5nHJTTqhdIeQR41/TG1rJN8DnuexUAGEUswloWz48nnS4ewSRMiQ0XNLsn78/WAfLQps3wwkhW8fuQRQGo/HGRI4EgF7E/SadtSkhgrEdyFfQIajoyNe4Ra9g9cYm7hh9fCHXx/vEkARI5hfXFwMcIRDHEOERkUgNSOXgJIjw5ayc3B1+HqSd1nLw1ICGEBCDuh+Sct1Oh+OVgshdBIQFJnaMmWnNTdl+25w7AoJoAREZEA11ILbqkhPQUbKMNKeuwQnJycDZOioG1prxnYZShPAiUjYSSYrAgi03JpGg9bbQld6C6cd+zxUIpDn4E/X/n8CRRX6CQAA///jS5liAAAABklEQVQDAFwYBV+jL5GcAAAAAElFTkSuQmCC") 13 11, grab;
-  --icedog-cursor-grabbing: url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAADkUlEQVR4AexVPUhbURS+CSkUpHjjoF3U6ObkcxQVkrEOCm4KpXFXcFKKQ8yog+0g7VRibar4BAoJEGFDIIZukoSFYqCmqFDpcHX7zvk0Ze8Z25wKS0J+e47755zv/O9c/+C6i//2gLaFWhX4N+sgNY6Gg6HM4ANFIGM1jr+lCOlpQqAnAmZiLD7+/szW1tb0dvbW1UoFCK00bcNId8BiqKgaCuCjAKYHOSZ/f39CJMxaS6XU3Nzc8Lf19cndjqdVvC9RIyqCaIIY1WMAgKBQGJ5eVmNj48rJmPWzs5OPtTU1JSyLEvsnp4eeTKG4iBCBYPBj6aKGAWANUpCPCXhwsICTcHR0ZE6Pz8Xm41b0MjIiLq5uXluqkgrAsgtYMLd3V2x/Rr6HUEdHR0S4q4IqvlGOl2NrwCt9RJK94twxYoJkp9XV1eKoE2IA43bxqtUzLIsms70eRamR4DWeml0dPTdyclJCIsqdH19LQROY9v2/NDQUAX48fDw8Bb9XyzLUhZAG6gC8kdFqk5FWAnpbGg8AvAVib29PTU4OCihoVBInk5zd3f3GQgDLyqVynuIjJfL5VgZoI3xX7lOuB5gp5xxjz09AhConflbXV1Vk5OT6Gr+h5AswSiIeJVKpWKHh4cx2HH2NYOfgOr9/b2MOTg4UPl8XlWrVQE6bcD4pxhCax1R9b9S/atSfgK+nZ6eSlxt3tLd3d02wLn9II7Wm4izhWu7xywA81Y4Pj6WFGNjYwrvecx3EHgG/DkEJKJ5g4Mo2tvbK0EXFxfkysmLq/FUACs75wiYnZ1VIEj4lNJF4W9iDJMnVlZWJICc4DZXAHO3g+1TYsk4BTxSUQWe6549LMw+DZNzDMfSTS5ykpvvbngqQCf2emxzc/OSe5h3QAE3Hi+krq6ubZIDjYuLwxT644xhLC4vuT/IwW1JTglqaHwFQGmpWCx+4l4mAStBQlxK8YmJiQy+Tq5lnJS8egXDw8M2fNuMgeC65IhPkrMht7z6CqAHe3gNCyc5MzNzub6+Lkcp55NC4OPVWwcmpY8xHM+y83TE3CcRv8Y+PzwqgMEceHZ29hoCSqwGSTGXdHnAStGHWMXEKHuWZSeHJ9jV0VQA41C6LLbfAE+2xcXFJIRkMc8lQLnBpNPT0zsbGxtJHMvzGBPjWHI0g1GAM5hk/BoSAwNAoBHwzwNriN1xxpmeLQswET3V//8LMFXmNwAAAP//X1JWJAAAAAZJREFUAwBBuuJQWiDvagAAAABJRU5ErkJggg==") 13 11, grabbing;
-  --icedog-cursor-pointer: url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAACWUlEQVR4AeyVMZIBQRSGHydocmrcYHKCcQE5gl25mJAJieUrUmIXMFXI3WAHOU7A/n9vTZVa2vZMzdRuQHmYntb/1/97/SYvf/x6AfxfB5RSXqFQuCI+i8XiMKtSMTqQy+U+FouFbLdbp1qtDgiilHIk5ZcRADpOrVaTcrksk8lE+v2+A6hl2m48AwDD95sQAMjEDSsA13Vlv99n4oYVAMUbjYaMRiMNkaYbVgBMxG63qwAgSNsNa4Dz+RyeTqf64XDw03TDGoAuMI7H4zBNN2IDECJNNxIBEAJNybterwMWKGpDTLWhlPI43xSxAdiIsOg7mpLulEiJMNAx9QmhUNQ30EnZvD44ZgprAIg6aMfLUqk0aLfbXNS2LYcmcY5bA3DHOP8ed9rr9fRu5/M515D1ei1w5i5wWkKkydeTDB/WAHgeeADQy9DiZrOphTnAawbE6jiquZuooGADzjGFFQByKa1WS6/BguMPArAAuXuK8zqfz7/xXpywAuBTkWKwVLfjSJTj4/FY6xEADjyteD3xx4cVAMW73a5sNpspasGPcs9aIAyDLgDIQbHGgngGEMxmM/0UdF1XVqtVB8etc7lcphTkRijKuAUC4ID3bMMIADt97JoPH1ZyHcU05aL4DuFIQAiKoziFTvAer/FtezwxVcQIAKEA1cyqvqtkwkW5h+36SAJKACxw4GnVa9WbDyPAzZxHP0M4EEYp4slAmkLUiM80PfqDaSwRANxhWjrYcUhhuOHDrQrEhyYh03giAC4GCKaoklSYazASA/DPacQLIHMHfkvTFwAAAP//xas9iQAAAAZJREFUAwCBbWlQfNxjWQAAAABJRU5ErkJggg==") 8 6, pointer;
-}
 .is-connecting,
 .is-connecting *,
 .is-connecting .vue-flow__pane::before {
-  cursor: var(--icedog-cursor-grabbing) !important;
+  cursor: grabbing !important;
 }
 .is-pan-pressed .vue-flow__pane,
 .is-pan-pressed .vue-flow__pane::before {
-  cursor: var(--icedog-cursor-grabbing) !important;
+  cursor: grabbing !important;
 }
 .vue-flow__pane,
 .vue-flow__pane::before {
-  cursor: var(--icedog-cursor-grab);
+  cursor: grab;
 }
 .vue-flow__pane.dragging::before {
-  cursor: var(--icedog-cursor-grabbing);
+  cursor: grabbing;
 }
 .vue-flow__node,
 .vue-flow__node.selectable,
@@ -1640,10 +1846,10 @@ async function checkDoctor() {
 }
 .vue-flow__minimap,
 .vue-flow__minimap * {
-  cursor: var(--icedog-cursor-pointer);
+  cursor: pointer;
 }
 .vue-flow__edge.cursor-pointer {
-  cursor: var(--icedog-cursor-pointer);
+  cursor: pointer;
 }
 .vue-flow__edge.icedog-edge:hover .vue-flow__edge-path,
 .vue-flow__edge.icedog-edge.icedog-edge-active .vue-flow__edge-path {
@@ -1666,7 +1872,7 @@ html.dark {
   height: 20px;
   border: none;
   background: transparent;
-  cursor: var(--icedog-cursor-grab);
+  cursor: grab;
 }
 .vue-flow__handle.icedog-tail-handle::after {
   content: "";
@@ -1693,7 +1899,7 @@ html.dark {
     0 0 16px color-mix(in oklab, var(--foreground) 14%, transparent);
 }
 .vue-flow__handle.icedog-tail-handle:hover {
-  cursor: var(--icedog-cursor-grab);
+  cursor: grab;
 }
 .vue-flow__controls-button svg,
 .vue-flow__controls-help svg {

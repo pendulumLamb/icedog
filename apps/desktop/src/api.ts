@@ -32,6 +32,7 @@ export interface AgentNode {
   clientLabel: string;
   scope: "global" | "project";
   target: string | null;
+  writeTarget: string | null;
   configs: string[];
   status: string;
   message: string | null;
@@ -55,6 +56,7 @@ export interface GraphSnapshot {
   agents: AgentNode[];
   edges: GraphEdge[];
   diagnostics: Diagnostic[];
+  applyErrors?: string[];
 }
 
 export interface ApplyReport {
@@ -71,6 +73,26 @@ export interface DoctorReport {
 export interface LayoutData {
   nodes?: Record<string, { x: number; y: number }>;
   viewport?: { x: number; y: number; zoom: number };
+}
+
+export function trayOpenAgent(nodeId: string): Promise<void> {
+  return invoke<void>("tray_open_agent", { nodeId });
+}
+
+export function trayShowMain(): Promise<void> {
+  return invoke<void>("tray_show_main");
+}
+
+export function trayQuit(): Promise<void> {
+  return invoke<void>("tray_quit");
+}
+
+export function trayClose(): Promise<void> {
+  return invoke<void>("tray_close");
+}
+
+export function trayResize(height: number): Promise<void> {
+  return invoke<void>("tray_resize", { height });
 }
 
 export function fetchGraph(): Promise<GraphSnapshot> {
@@ -91,6 +113,10 @@ export function openStateDir(): Promise<void> {
 
 export function openStoreDir(): Promise<void> {
   return invoke("open_store_dir");
+}
+
+export function openAgentDir(agentId: string): Promise<void> {
+  return invoke("open_agent_dir", { agentId });
 }
 
 export interface ImportOutcome {

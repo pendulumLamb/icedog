@@ -71,6 +71,7 @@
 - **仓库缺少 `mcp.toml`**：导入 MCP 源码仓库时先看根目录 `package.json`（有 `bin` 或依赖含 `modelcontextprotocol` 时用 `npx -y <name>`），再在根目录 README 里找 `mcpServers` 配置片段（`command`/`args`/`env` 或 `url`），据此生成 `mcp.toml`。
 - 同时存在 `SKILL.md` 与 `mcp.toml`，或都不满足以上任一条件时，导入失败。
 - 重新导入同名包：类型必须一致，先生成新快照再原子替换 store 目录与 state 中的 digest/commit，并自动 apply 到已绑定的 Agent。
+- MCP 包导入（含同名更新）后若还没有任何配置引用它，会自动创建一个 `<package>-default` 默认配置，可直接绑定；skill 包仍需手动新建配置。
 - 旧版 `state.toml` 加载时会自动迁移并写回当前 `schema_version = 3`：带 `versions` 字段的四层模型会选择一个版本目录提升为 `store/<package>/` 并去掉配置里的 `version` 字段；v2 中按客户端区分的项目 Agent（`<client>:project:<target>`）会合并为单个项目 Agent（`*:project:<target>`），绑定配置去重合并（同一包绑定了不同配置时保留两者并在图中显示冲突，需手动解绑其一）。
 
 ### 3.2 `state.toml`
@@ -143,7 +144,7 @@ configs = ["ponytail-default"]
 | 包类型 | 写入方式 |
 |---|---|
 | skill | 包内每个 skill 分别在目标 skill 目录下创建目录链接：单 skill 包指向 `store/<package>/`，多 skill 包指向 `store/<package>/<skill-name>/`（链接名为子目录名）；Windows 用 NTFS junction，Unix 用 symlink |
-| MCP | 在目标 MCP 配置文件里写入托管 server 条目，key 为 `icedog-<package>` |
+| MCP | 在目标 MCP 配置文件里写入托管 server 条目，key 为 `icedog-<package>`（`icedog-` 前缀即托管命名空间） |
 
 规则：
 
@@ -151,6 +152,9 @@ configs = ["ponytail-default"]
 - 项目 Agent（`client = "*"`）同时作用于所有受支持客户端，写入前对所有目标统一校验冲突，任一目标冲突则整体不写入。skill 链接直接指向中央 store，MCP 合并写入各客户端的原生项目配置文件，与全局 Agent 规则一致。
 - **保留未托管内容**：Agent 配置文件中已有条目、环境变量等原样保留；只增删改 icedog 自己管理的条目。
 - 目标位置已存在同名的非托管 skill 或 MCP 条目时，不覆盖，记为 `conflict`。
+- **`icedog-` 前缀归 icedog 管理**：MCP 配置里任何以 `icedog-` 开头的 key 都视为托管条目，apply 会覆盖为期望内容或清理多余项；用户自定义的 MCP 不要使用该前缀。icedog 自身的 MCP 使用保留包名 `icedog`，托管 key 为不带前缀的 `icedog`：仅当 Agent 绑定了 `icedog` 包的配置时，内容与 `store/icedog/mcp.toml` 一致的 `icedog` 条目才按托管条目清理，手工写入且命令不同的 `icedog` 条目始终保留。
+- **apply 失败不吞掉**：写入目标失败（如配置文件 JSON 损坏、`mcpServers` 不是对象）时 state 已保存不回滚，错误记入日志并在操作返回的 `GraphSnapshot.applyErrors` 中带回，桌面端弹出警告 toast，对应 Agent 状态标为 `conflict` 并在详情里显示原因。
+- **已删除的项目目录不重建**：项目 Agent 的目标目录不存在时 apply 直接跳过，不创建目录也不写入产物，状态标为 `missing`（提示项目目录不存在）；目录恢复后下次 apply 自动补齐。
 - 项目内生成的 skill 链接路径写入项目的 `.git/info/exclude`（若是 git 仓库），链接被清理时同步移除对应条目。
 - 写操作幂等：重复 `apply` 不产生变化；删除绑定或停用配置后，`apply` 清理遗留的托管链接和条目。
 - 适配器解析全局客户端目录时必须经过 `icedog_core::target_sandbox_dir()`；返回 `Some(root)` 时把所有全局目标映射到该沙箱根目录下。
@@ -185,7 +189,7 @@ docs/development.md
 - `store`：包导入、digest 计算、快照写入/替换、git 仓库最新 tag 解析。
 - `ops`：所有写操作与引用/冲突校验。
 - `classify`：刷新接管时识别 skill / MCP 的原仓库（skill-lock 文件、GitHub 搜索与文件树、npm / PyPI 元数据、名称前缀兜底）。
-- `logging`：`tracing` 日志写入 `<state_dir>/logs/icedog.log.<日期>`（按天滚动，默认 `info`，`RUST_LOG` 可覆盖），只写文件不占 stdout/stderr，不影响 CLI JSON 与 MCP stdio；`read_recent` 读取最近的日志行。CLI 与桌面端启动时各初始化一次。
+- `logging`：`tracing` 日志写入 `<state_dir>/logs/icedog.log.<日期>`（按天滚动，默认 `info`，`RUST_LOG` 可覆盖），只写文件不占 stdout/stderr，不影响 CLI JSON 与 MCP stdio；`read_recent` 读取最近的日志行。CLI 与桌面端启动时各初始化一次；桌面端启动时会先清空已有日志文件并写入一条启动记录，保证每次启动看到的是本次会话的日志。
 - `adapters`：Kimi Code / Claude Code 路径解析、链接、MCP 配置合并、状态检查。
 - `graph`（在 ops 中）：由 state 与适配器检查结果生成完整图快照。
 
@@ -218,7 +222,7 @@ icedog mcp
 
 `icedog mcp` 以 stdio 方式运行 MCP 服务（换行分隔的 JSON-RPC 2.0），让 Agent（Claude Code / Kimi Code 等）直接连接 icedog 帮用户整理配置；桌面端可执行文件同样支持 `icedog-desktop mcp` 子命令（逻辑在 `crates/core/src/mcp.rs`，不打开窗口），因此只安装桌面端的用户也能使用。工具：`get_status`、`refresh`、`import_package`、`create_config`、`set_config_enabled`、`bind_config`、`unbind_config`、`connect_config_to_project`、`delete_config`、`delete_package`、`apply`、`doctor`，全部薄封装 `ops` 并共用同一状态目录与文件锁。
 
-**自动注册**：桌面端每次启动（`setup`）都会调用 `ops::register_self_mcp(当前 exe 路径)`，把 `mcpServers.icedog = { command: <exe 绝对路径>, args: ["mcp"] }` 写入所有已检测到的全局 Agent 的 MCP 配置（`~/.claude.json`、`~/.kimi-code/mcp.json`，debug 构建写沙箱 `targets/`）。已有相同的 `icedog` 条目不重复写入；已有同名但命令不同的条目视为冲突，不覆盖并在设置面板提示。设置面板「MCP」分区可查看每个 Agent 的注册状态并手动重新注册（Tauri 命令 `self_mcp_status` / `register_self_mcp`）。`icedog` 自身条目不属于托管包，刷新接管时会跳过它（不会被当成未托管 MCP 导入）。手动接入方式（与桌面端使用同一构建与 `ICEDOG_HOME`，否则状态目录不同）：
+**自动注册**：桌面端每次启动（`setup`）都会调用 `ops::register_self_mcp(当前 exe 路径)` → `ensure_self_mcp_package`：把 icedog 自身的 MCP 作为托管 MCP 包 `icedog` 写入 `store/icedog/mcp.toml`（`command = <exe 绝对路径>`、`args = ["mcp"]`，来源记为 `cmd: <exe> mcp`），自动创建 `<package>-default` 即 `icedog-default` 配置并绑定到所有已检测到的全局 Agent，再由 apply 以 `mcpServers.icedog = { command, args }` 写入 `~/.claude.json`、`~/.kimi-code/mcp.json`（debug 构建写沙箱 `targets/`）。整个过程幂等：已有相同条目不重写文件，exe 路径变化时更新快照与已绑定 Agent 的条目；已有手工写入且命令不同的 `icedog` 条目的 Agent 不绑定、不覆盖，状态报冲突并在设置面板提示；包名 `icedog` 保留，导入同名包会被拒绝。该条目随配置生命周期管理：停用配置或解绑时删除托管条目，重新启用或再次注册时恢复；刷新接管时仍跳过裸 `icedog` 条目（不会被当成未托管 MCP 导入），但绑定了 `icedog` 配置的 Agent 在刷新后仍由 apply 维护该条目。设置面板「MCP」分区可查看每个 Agent 的注册状态并手动重新注册（Tauri 命令 `self_mcp_status` / `register_self_mcp`）。手动接入方式（与桌面端使用同一构建与 `ICEDOG_HOME`，否则状态目录不同）：
 
 ```json
 {
@@ -234,9 +238,10 @@ Claude Code 可用 `claude mcp add icedog -- icedog mcp`；debug 构建指向 `t
 
 - 前端只通过 `invoke` 调用命令，不直接读写文件；目录选择用 `dialog` 插件，打开目录由 Rust 端 `opener` 插件完成。前端能力只授予 `dialog:allow-open` 与窗口控制权限（`core:default` 已含事件监听），不授予未在前端使用的 `opener:*` 权限。
 - 后台线程每 800ms 检查 `state.toml` 的修改时间与大小，变化时发出 `state-changed` 事件，前端收到后重新拉取快照；因此 CLI 或 `icedog mcp` 改动状态后画布自动刷新。
+- 常驻托盘：关闭主窗口（包括标题栏关闭按钮）只隐藏窗口不退出；托盘图标左键恢复主窗口（`tauri` 启用 `tray-icon` 特性）。右键不弹原生菜单，而是弹出独立的面板窗口 `tray`（`index.html?view=tray`，无边框、透明画布、无系统阴影、置顶、不进任务栏，前端 `TrayPanel.vue` 渲染，样式参考 cc-switch：卡片实色 `#ebebed`/`#242428` + 1px 内描边，12px 圆角）。弹出流程：右键事件记录托盘图标物理矩形并通知前端 `tray-shown`，前端刷新 `get_graph` 并回报内容高度（`tray_resize`），Rust 按图标所在显示器的工作区和图标矩形居中定位到图标正上方（6px 间距，向上/向下及左右均做边界钳制），用 `SetWindowRgn` 把窗口裁剪成与卡片一致的圆角区域后再显示并聚焦，避免出现未裁剪的透明画布或闪烁；内容变化时只更新尺寸和区域。失焦或 Esc 自动隐藏；350ms 内的失焦隐藏后的右键抬起视为关闭（右键开/关切换）。点击某个 Agent 调用 `tray_open_agent`：隐藏面板、恢复主窗口并发出 `open-agent` 事件，前端选中该节点、居中画布并展开检查抽屉。主题和语言通过 localStorage 的 storage 事件在主窗口与面板窗口间同步。
 - 涉及文件系统、锁等待或 git 的命令统一使用 `async` + `spawn_blocking`，避免阻塞主线程/WebView。
 - 生产与开发 CSP 在 `tauri.conf.json` 的 `app.security` 中配置：仅允许自身脚本/样式（`style-src` 含 `unsafe-inline` 以支持 Vue Flow 与动态样式）、本地字体、`data:` 光标图片，以及 Tauri IPC（`ipc: http://ipc.localhost`）与 Vite HMR 连接。
-- 命令：`get_graph`、`get_state_dir`、`open_state_dir`、`open_store_dir`、`import_package`、`check_package_update`、`create_config`、`rename_config`、`set_config_enabled`、`set_config_skill_enabled`、`delete_config`、`delete_package`、`delete_agent`、`bind_agent_config`、`unbind_agent_config`、`add_project_agent`、`connect_config_to_project`、`apply_all`、`doctor`、`load_layout`、`save_layout`、`refresh_agents`、`read_logs`、`self_mcp_status`、`register_self_mcp`。
+- 命令：`get_graph`、`get_state_dir`、`open_state_dir`、`open_store_dir`、`open_agent_dir`、`import_package`、`check_package_update`、`create_config`、`rename_config`、`set_config_enabled`、`set_config_skill_enabled`、`delete_config`、`delete_package`、`delete_agent`、`bind_agent_config`、`unbind_agent_config`、`add_project_agent`、`connect_config_to_project`、`apply_all`、`doctor`、`load_layout`、`save_layout`、`refresh_agents`、`read_logs`、`self_mcp_status`、`register_self_mcp`。
 - 每个写命令在持有状态文件锁期间完成保存与 apply，再返回最新图快照，前端直接替换 store；避免并发进程交叉覆盖。
 
 ## 6. 前端
@@ -253,7 +258,7 @@ Claude Code 可用 `claude mcp add icedog -- icedog mcp`；debug 构建指向 `t
 
 ### 6.2 页面结构与交互
 
-- 顶部工具栏右侧只保留 **刷新、体检、应用** 三个按钮，以及日志和设置两个图标按钮（日志按钮打开运行日志面板，显示最近 500 行并可按需刷新）。刷新会重新检测本机全局 Agent（恢复此前删除的全局 Agent），并把本机全局目录里已有、尚未托管的 skill 与 MCP 接管进来：`<client>/skills/<name>` 的真实目录（不是链接、含 `SKILL.md`）移入 store，生成包和 `<name>-default` 配置并绑定到该 Agent，由 apply 在原位置创建指向 store 的链接；全局 MCP 文件里不带 `icedog-` 前缀的条目写成 `store/<name>/mcp.toml`，从原文件删除原 key 后由 apply 以 `icedog-<name>` 写回；包名/配置名/技能名冲突或名称不合法的条目跳过。重复刷新是幂等的。
+- 顶部工具栏右侧只保留 **刷新、体检、日志、设置、应用** 五个按钮，前四个为 ghost 文字按钮、应用为主按钮（日志按钮打开运行日志面板，显示最近 500 行并可按需刷新；设置按钮打开设置面板）。刷新会重新检测本机全局 Agent（恢复此前删除的全局 Agent），并把本机全局目录里已有、尚未托管的 skill 与 MCP 接管进来：`<client>/skills/<name>` 的真实目录（不是链接、含 `SKILL.md`）移入 store，生成包和 `<name>-default` 配置并绑定到该 Agent，由 apply 在原位置创建指向 store 的链接；全局 MCP 文件里不带 `icedog-` 前缀的条目写成 `store/<name>/mcp.toml`，从原文件删除原 key 后由 apply 以 `icedog-<name>` 写回（注意 key 会改名，其他工具若引用旧 key 需同步更新，日志会记录每次接管的改名）；Claude 与 Kimi 同时配置了同名同内容的 MCP 时，第二个客户端会复用已有的包和配置并绑定到自己的全局 Agent，内容不同则跳过保留原条目；包名/配置名/技能名冲突或名称不合法的条目跳过。重复刷新是幂等的。
 - 刷新时的来源分类（`crates/core/src/classify.rs`，通过系统 `curl` 查询，可用 `GITHUB_TOKEN` 提高限额）：
   - skill 先看 `~/.agents/.skill-lock.json`：`github`/`git` 条目按仓库合并（单 skill 包取 skill 名与 `skillPath` 所在目录，多 skill 包取仓库名与共同父目录），`well-known` 条目按站点合并（包名取共同名称前缀，否则取域名），来源记为本地。
   - 其余 skill 在 GitHub 搜索仓库（按名称独特性从高到低，取前 3 个），读取仓库文件树，找出包含 `*/<skill>/SKILL.md`（或根 `SKILL.md` 且与仓库同名）的仓库，选覆盖最多待分类 skill 的父目录作为 `github: <repo>/<path>` 来源，并把该仓库覆盖的其他 skill 一并归入同一多 skill 包（包名取仓库名）。

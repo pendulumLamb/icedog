@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { Handle, Position } from "@xyflow/vue";
-import { BotMessageSquare, Folder } from "@lucide/vue";
 import { cn } from "@/lib/utils";
 import type { AgentNode } from "@/api";
 import { agentDisplayLabel, t } from "@/lib/i18n";
+import AgentLogo from "@/components/AgentLogo.vue";
 import HintTooltip from "@/components/HintTooltip.vue";
 
 const props = defineProps<{
@@ -20,7 +20,7 @@ const item = computed(() => props.data.item as AgentNode);
 const statusColor = computed(() => {
   switch (item.value.status) {
     case "ok":
-      return "bg-chart-2";
+      return "bg-green-500";
     case "missing":
     case "drifted":
       return "bg-amber-500";
@@ -64,8 +64,7 @@ const statusLabel = computed(() => {
     <Handle id="in" type="target" :position="Position.Left" class="!size-2 !border-2 !border-background !bg-muted-foreground" />
     <div class="flex items-start gap-2">
       <div class="flex size-7 shrink-0 items-center justify-center rounded-md bg-secondary text-secondary-foreground">
-        <Folder v-if="item.scope === 'project'" class="size-3.5" />
-        <BotMessageSquare v-else class="size-3.5" />
+        <AgentLogo :client="item.client" :scope="item.scope" class="size-3.5" />
       </div>
       <div class="min-w-0 flex-1">
         <div class="flex items-center justify-between gap-2">

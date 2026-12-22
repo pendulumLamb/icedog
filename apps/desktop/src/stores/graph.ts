@@ -114,6 +114,9 @@ export const useGraphStore = defineStore("graph", () => {
   function applySnapshot(next: GraphSnapshot) {
     const prev = snapshot.value;
     snapshot.value = next;
+    if (next.applyErrors?.length) {
+      toast.warning(t("toast.writeFailed", { count: next.applyErrors.length }));
+    }
     if (pendingAnchor && prev && layout.value.nodes) {
       const kind = pendingAnchor.kind;
       const before = new Set(

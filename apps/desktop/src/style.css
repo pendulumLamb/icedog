@@ -129,3 +129,9 @@
     @apply font-sans;
     }
 }
+
+html.tray-window,
+html.tray-window body {
+  background: transparent;
+  overflow: hidden;
+}

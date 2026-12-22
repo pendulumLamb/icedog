@@ -86,8 +86,9 @@ fn apply_all_state(env: &AdapterEnv, state: &State) -> ApplyReport {
 /// state lock is held so concurrent writers cannot interleave save and apply.
 fn save_and_apply(env: &AdapterEnv, state: &mut State, auto_apply: bool) -> Result<()> {
     state::save_state_to(&env.paths, state)?;
+    state.apply_errors.clear();
     if auto_apply {
-        let _ = apply_all_state(env, state);
+        state.apply_errors = apply_all_state(env, state).errors;
     }
     Ok(())
 }
@@ -99,6 +100,17 @@ pub fn get_graph(env: &AdapterEnv) -> Result<GraphSnapshot> {
 
 pub fn get_state(env: &AdapterEnv) -> Result<State> {
     load_detected(env)
+}
+
+/// Resolve the directory an agent writes its managed artifacts into.
+pub fn agent_write_dir(env: &AdapterEnv, agent_id: &str) -> Result<String> {
+    let state = load_detected(env)?;
+    let agent = state
+        .agents
+        .get(agent_id)
+        .ok_or_else(|| CoreError::msg(format!("agent not found: {agent_id}")))?;
+    let dir = adapters::agent_write_dir(env, agent)?;
+    Ok(store::path_string(&dir))
 }
 
 /// Re-scan the machine for installed global agents and adopt what is already
@@ -262,6 +274,65 @@ fn adopt_skill_group(
     adopt_binding(state, agent_id, package_name, &config_name);
 }
 
+fn enabled_config_for(state: &State, package: &str) -> Option<String> {
+    state
+        .configs
+        .iter()
+        .find(|(_, config)| config.package == package && config.enabled)
+        .map(|(name, _)| name.clone())
+}
+
+/// Adopt another client's raw entry for a package that is already managed:
+/// only when it is the same MCP server, then reuse or bind an enabled config.
+fn adopt_existing_mcp_for_client(
+    env: &AdapterEnv,
+    state: &mut State,
+    client: &str,
+    agent_id: &str,
+    name: &str,
+    entry: &serde_json::Value,
+) -> Result<()> {
+    let is_mcp = state
+        .packages
+        .get(name)
+        .is_some_and(|package| package.kind == PackageKind::Mcp);
+    if !is_mcp {
+        return Ok(());
+    }
+    let dest = env.paths.store_dir().join(name);
+    if !store::mcp_manifest(&dest).is_ok_and(|manifest| manifest == *entry) {
+        return Ok(());
+    }
+    let bound_enabled = {
+        let Some(agent) = state.agents.get(agent_id) else {
+            return Ok(());
+        };
+        agent.configs.iter().find_map(|config_name| {
+            state
+                .configs
+                .get(config_name)
+                .filter(|config| config.package == name)
+                .map(|config| config.enabled)
+        })
+    };
+    let bind_config = match bound_enabled {
+        Some(true) => None,
+        Some(false) => return Ok(()),
+        None => match enabled_config_for(state, name) {
+            Some(config_name) => Some(config_name),
+            None => return Ok(()),
+        },
+    };
+    adapters::remove_global_mcp_entry(env, client, name)?;
+    if let Some(config_name) = bind_config
+        && let Some(agent) = state.agents.get_mut(agent_id)
+    {
+        agent.configs.push(config_name);
+    }
+    tracing::info!("adopted mcp {name} on {agent_id} into existing package (key icedog-{name})");
+    Ok(())
+}
+
 fn adopt_existing_mcps(
     env: &AdapterEnv,
     state: &mut State,
@@ -274,7 +345,11 @@ fn adopt_existing_mcps(
             continue;
         }
         for (name, entry) in adapters::unmanaged_global_mcps(env, client)? {
-            if state.packages.contains_key(&name) || store::validate_package_name(&name).is_err() {
+            if store::validate_package_name(&name).is_err() {
+                continue;
+            }
+            if state.packages.contains_key(&name) {
+                adopt_existing_mcp_for_client(env, state, client, &agent_id, &name, &entry)?;
                 continue;
             }
             let Ok(toml_value) = toml::Value::try_from(&entry) else {
@@ -317,6 +392,7 @@ fn adopt_existing_mcps(
                 },
             );
             adopt_binding(state, &agent_id, &name, &config_name);
+            tracing::info!("adopted mcp {name} into package on {agent_id} (key icedog-{name})");
         }
     }
     Ok(())
@@ -433,6 +509,10 @@ fn build_graph(env: &AdapterEnv, state: &State) -> Result<GraphSnapshot> {
                 .unwrap_or_else(|| "项目".to_string()),
         };
         let label = format!("{} · {label_suffix}", adapters::client_label(&agent.client));
+        let write_target = adapters::agent_write_dir(env, agent)
+            .ok()
+            .map(|dir| store::path_string(&dir))
+            .or_else(|| agent.target.clone());
         agents.push(AgentNode {
             id: format!("agent:{agent_id}"),
             label,
@@ -440,6 +520,7 @@ fn build_graph(env: &AdapterEnv, state: &State) -> Result<GraphSnapshot> {
             client_label: adapters::client_label(&agent.client).to_string(),
             scope: agent.scope,
             target: agent.target.clone(),
+            write_target,
             configs: agent.configs.clone(),
             status: status.clone(),
             message,
@@ -469,6 +550,7 @@ fn build_graph(env: &AdapterEnv, state: &State) -> Result<GraphSnapshot> {
         agents,
         edges,
         diagnostics,
+        apply_errors: state.apply_errors.clone(),
     })
 }
 
@@ -632,6 +714,12 @@ pub fn import_package(
         staged.discard();
         return Err(err);
     }
+    if package_name == adapters::SELF_MCP_PACKAGE {
+        staged.discard();
+        return Err(CoreError::msg(
+            "package name icedog is reserved for icedog's own MCP server",
+        ));
+    }
     let kind = staged.kind;
     let staged_skill_names: Vec<String> = if kind == PackageKind::Skill {
         store::skill_entries(&staged.dir, &package_name)
@@ -677,6 +765,22 @@ pub fn import_package(
                 digest,
             },
         );
+        if kind == PackageKind::Mcp
+            && !state
+                .configs
+                .values()
+                .any(|config| config.package == package_name)
+        {
+            let config_name = unique_config_name(state, &package_name);
+            state.configs.insert(
+                config_name,
+                Config {
+                    package: package_name.clone(),
+                    enabled: true,
+                    disabled_skills: Vec::new(),
+                },
+            );
+        }
         save_and_apply(env, state, true)?;
         Ok((None, updated, state.clone()))
     });
@@ -1011,6 +1115,14 @@ pub fn unbind_agent_config(
                 "config {config_name} is not bound to agent {agent_id}"
             )));
         }
+        let cleaned = agent.clone();
+        if state
+            .configs
+            .get(config_name)
+            .is_some_and(|config| config.package == adapters::SELF_MCP_PACKAGE)
+        {
+            adapters::remove_self_mcp_entry(env, state, &cleaned)?;
+        }
         save_and_apply(env, state, true)?;
         Ok(state.clone())
     })?;
@@ -1174,20 +1286,130 @@ pub fn self_mcp_status(env: &AdapterEnv, command: &Path) -> Vec<adapters::SelfMc
     adapters::self_mcp_status(env, command)
 }
 
-/// Register `command mcp` as `mcpServers.icedog` in every detected global
-/// agent. Idempotent; conflicting existing entries are reported, not replaced.
+/// Ensure icedog's own MCP server (`command mcp`) exists as a managed MCP
+/// package (`icedog`) with a config bound to every detected global agent.
+/// Idempotent; agents that have an unmanaged `icedog` entry with a different
+/// command are left untouched and reported as conflicts.
+pub fn ensure_self_mcp_package(env: &AdapterEnv, command: &Path) -> Result<()> {
+    let command_str = store::path_string(command);
+    let manifest = serde_json::json!({ "command": command_str, "args": ["mcp"] });
+    let mut table = toml::value::Table::new();
+    table.insert("command".to_string(), toml::Value::String(command_str.clone()));
+    table.insert(
+        "args".to_string(),
+        toml::Value::Array(vec![toml::Value::String("mcp".to_string())]),
+    );
+    let text = toml::to_string_pretty(&toml::Value::Table(table))
+        .map_err(|err| CoreError::msg(err.to_string()))?;
+    let blocked: Vec<String> = adapters::self_mcp_status(env, command)
+        .into_iter()
+        .filter(|item| !matches!(item.state.as_str(), "ok" | "missing"))
+        .map(|item| item.client)
+        .collect();
+    state::with_state_lock(&env.paths, |state| {
+        ensure_detected_agents(env, state);
+        if state
+            .packages
+            .get(adapters::SELF_MCP_PACKAGE)
+            .is_some_and(|package| package.kind != PackageKind::Mcp)
+        {
+            return Err(CoreError::msg(format!(
+                "package {} already exists with a different kind",
+                adapters::SELF_MCP_PACKAGE
+            )));
+        }
+        let dest = env.paths.store_dir().join(adapters::SELF_MCP_PACKAGE);
+        let needs_write = store::mcp_manifest(&dest).ok().as_ref() != Some(&manifest);
+        if needs_write {
+            fs::create_dir_all(&dest)?;
+            fs::write(dest.join("mcp.toml"), &text)?;
+            let digest = store::digest_dir(&dest)?;
+            state.packages.insert(
+                adapters::SELF_MCP_PACKAGE.to_string(),
+                Package {
+                    kind: PackageKind::Mcp,
+                    source: PackageSource::Command {
+                        command: format!("{command_str} mcp"),
+                    },
+                    commit: None,
+                    digest,
+                },
+            );
+        }
+        let config_name = match state
+            .configs
+            .iter()
+            .find(|(_, config)| config.package == adapters::SELF_MCP_PACKAGE)
+        {
+            Some((name, _)) => name.clone(),
+            None => {
+                let name = unique_config_name(state, adapters::SELF_MCP_PACKAGE);
+                state.configs.insert(
+                    name.clone(),
+                    Config {
+                        package: adapters::SELF_MCP_PACKAGE.to_string(),
+                        enabled: true,
+                        disabled_skills: Vec::new(),
+                    },
+                );
+                name
+            }
+        };
+        let mut to_bind: Vec<String> = Vec::new();
+        for (agent_id, agent) in &state.agents {
+            if agent.scope != AgentScope::Global {
+                continue;
+            }
+            let bound = agent.configs.iter().any(|name| {
+                state
+                    .configs
+                    .get(name)
+                    .is_some_and(|config| config.package == adapters::SELF_MCP_PACKAGE)
+            });
+            if bound {
+                continue;
+            }
+            if blocked.contains(&agent.client) {
+                tracing::warn!("self mcp conflict on {agent_id}; leaving existing entry untouched");
+                continue;
+            }
+            to_bind.push(agent_id.clone());
+        }
+        for agent_id in to_bind {
+            if let Some(agent) = state.agents.get_mut(&agent_id) {
+                agent.configs.push(config_name.clone());
+            }
+            tracing::info!("bound self mcp config {config_name} to {agent_id}");
+        }
+        save_and_apply(env, state, true)?;
+        Ok(())
+    })?;
+    tracing::info!(
+        "ensured self mcp package {} at {}",
+        adapters::SELF_MCP_PACKAGE,
+        command_str
+    );
+    Ok(())
+}
+
+/// Ensure icedog's own MCP package is created and bound, then report each
+/// detected global agent's entry status. Conflicting unmanaged entries are
+/// left untouched and reported as conflicts.
 pub fn register_self_mcp(env: &AdapterEnv, command: &Path) -> Vec<adapters::SelfMcpStatus> {
-    let statuses = adapters::register_self_mcp(env, command);
+    if let Err(err) = ensure_self_mcp_package(env, command) {
+        tracing::warn!("self mcp registration failed: {err}");
+    }
+    let statuses = adapters::self_mcp_status(env, command);
     for item in &statuses {
         match item.state.as_str() {
-            "added" => tracing::info!("registered self mcp {} in {}", item.client, item.path),
+            "ok" => tracing::info!("self mcp ready {} in {}", item.client, item.path),
             "conflict" => tracing::warn!("self mcp conflict {} in {}", item.client, item.path),
-            "error" => tracing::warn!(
-                "self mcp registration failed {}: {}",
+            other => tracing::warn!(
+                "self mcp {} {}: {}",
+                other,
                 item.client,
                 item.message.as_deref().unwrap_or_default()
             ),
-            _ => {}
         }
     }
     statuses

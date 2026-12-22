@@ -2,6 +2,9 @@ use icedog_core::adapters::AdapterEnv;
 use icedog_core::error::CoreError;
 use icedog_core::model::GraphSnapshot;
 use icedog_core::ops::{self, ApplyReport, DoctorReport, ImportOutcome, UpdateOutcome};
+use std::sync::atomic::{AtomicBool, Ordering};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 /// Run a blocking core operation off the main thread so filesystem, git and
 /// lock waits never freeze the webview.
@@ -51,6 +54,21 @@ async fn open_store_dir(app: tauri::AppHandle) -> Result<(), String> {
         std::fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
         app.opener()
             .open_path(dir.to_string_lossy().into_owned(), None::<String>)
+            .map_err(|err| err.to_string())
+    })
+    .await
+    .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+async fn open_agent_dir(app: tauri::AppHandle, agent_id: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        use tauri_plugin_opener::OpenerExt;
+        let dir = ops::agent_write_dir(&AdapterEnv::current(), &agent_id)
+            .map_err(|err| err.to_string())?;
+        std::fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
+        app.opener()
+            .open_path(dir, None::<String>)
             .map_err(|err| err.to_string())
     })
     .await
@@ -229,9 +247,265 @@ fn spawn_state_watcher(app: tauri::AppHandle) {
     });
 }
 
+fn show_main_window(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
+const TRAY_WIDTH: f64 = 280.0;
+const TRAY_RADIUS: f64 = 12.0;
+const TRAY_GAP: f64 = 6.0;
+const SCREEN_MARGIN: f64 = 8.0;
+/// The panel is rendered then sized before the window is shown, so its rounded
+/// region is in place on the first visible frame.
+static TRAY_PENDING_REVEAL: AtomicBool = AtomicBool::new(false);
+static TRAY_ICON_RECT: std::sync::Mutex<Option<(f64, f64, f64, f64)>> =
+    std::sync::Mutex::new(None);
+/// When the panel hides because it lost focus (e.g. clicking the tray icon to
+/// close it), the matching right-button-up arrives right after; ignore that
+/// click so right-click toggles instead of reopening.
+static TRAY_LAST_BLUR_HIDE: std::sync::Mutex<Option<std::time::Instant>> =
+    std::sync::Mutex::new(None);
+
+fn place_tray_window(window: &tauri::WebviewWindow, height: f64) {
+    let height = height.clamp(96.0, 720.0);
+    let rect = TRAY_ICON_RECT.lock().ok().and_then(|guard| *guard);
+    let Some((rx, ry, rw, rh)) = rect else {
+        let _ = window.set_size(tauri::LogicalSize::new(TRAY_WIDTH, height));
+        return;
+    };
+    let center_x = rx + rw / 2.0;
+    let center_y = ry + rh / 2.0;
+    let monitors = window.available_monitors().unwrap_or_default();
+    let monitor = monitors
+        .iter()
+        .find(|monitor| {
+            let pos = monitor.position();
+            let size = monitor.size();
+            center_x >= pos.x as f64
+                && center_x < pos.x as f64 + size.width as f64
+                && center_y >= pos.y as f64
+                && center_y < pos.y as f64 + size.height as f64
+        })
+        .or_else(|| monitors.first());
+    let scale = monitor
+        .map(|monitor| monitor.scale_factor())
+        .unwrap_or_else(|| window.scale_factor().unwrap_or(1.0));
+    let width_px = TRAY_WIDTH * scale;
+    let height_px = height * scale;
+    let mut left = center_x - width_px / 2.0;
+    let mut top = ry - height_px - TRAY_GAP * scale;
+    if let Some(monitor) = monitor {
+        let work = monitor.work_area();
+        let work_left = work.position.x as f64;
+        let work_top = work.position.y as f64;
+        let work_right = work_left + work.size.width as f64;
+        let work_bottom = work_top + work.size.height as f64;
+        let margin = SCREEN_MARGIN * scale;
+        let min_x = work_left + margin;
+        let max_x = (work_right - margin - width_px).max(min_x);
+        left = left.clamp(min_x, max_x);
+        let min_y = work_top + margin;
+        let max_y = (work_bottom - margin - height_px).max(min_y);
+        top = top.clamp(min_y, max_y);
+    }
+    let _ = window.set_size(tauri::LogicalSize::new(TRAY_WIDTH, height));
+    set_round_window_region(window, width_px, height_px, TRAY_RADIUS * scale);
+    let _ = window.set_position(tauri::PhysicalPosition::new(
+        left.round() as i32,
+        top.round() as i32,
+    ));
+}
+
+fn show_tray_panel(
+    app: &tauri::AppHandle,
+    rect: tauri::Rect,
+    position: tauri::PhysicalPosition<f64>,
+) {
+    let Some(window) = app.get_webview_window("tray") else {
+        return;
+    };
+    if window.is_visible().unwrap_or(false) {
+        let _ = window.hide();
+        return;
+    }
+    if let Ok(mut guard) = TRAY_LAST_BLUR_HIDE.lock() {
+        if guard
+            .take()
+            .is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(350))
+        {
+            return;
+        }
+    }
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let pos = rect.position.to_physical::<f64>(scale);
+    let size = rect.size.to_physical::<f64>(scale);
+    let (rx, ry, rw, rh) = if size.width > 0.0 && size.height > 0.0 {
+        (pos.x, pos.y, size.width, size.height)
+    } else {
+        (
+            position.x - 12.0 * scale,
+            position.y - 12.0 * scale,
+            24.0 * scale,
+            24.0 * scale,
+        )
+    };
+    if let Ok(mut guard) = TRAY_ICON_RECT.lock() {
+        *guard = Some((rx, ry, rw, rh));
+    }
+    TRAY_PENDING_REVEAL.store(true, Ordering::Release);
+    let _ = app.emit_to("tray", "tray-shown", ());
+}
+
+fn hide_tray_window(app: &tauri::AppHandle) {
+    TRAY_PENDING_REVEAL.store(false, Ordering::Release);
+    if let Some(tray) = app.get_webview_window("tray") {
+        let _ = tray.hide();
+    }
+}
+
+#[tauri::command]
+fn tray_open_agent(app: tauri::AppHandle, node_id: String) {
+    hide_tray_window(&app);
+    show_main_window(&app);
+    let _ = app.emit("open-agent", node_id);
+}
+
+#[tauri::command]
+fn tray_show_main(app: tauri::AppHandle) {
+    hide_tray_window(&app);
+    show_main_window(&app);
+}
+
+#[tauri::command]
+fn tray_close(app: tauri::AppHandle) {
+    hide_tray_window(&app);
+}
+
+#[tauri::command]
+fn tray_quit(app: tauri::AppHandle) {
+    app.exit(0);
+}
+
+#[tauri::command]
+fn tray_resize(app: tauri::AppHandle, height: f64) {
+    if let Some(tray) = app.get_webview_window("tray") {
+        place_tray_window(&tray, height);
+        if TRAY_PENDING_REVEAL.swap(false, Ordering::AcqRel) {
+            let _ = tray.show();
+            let _ = tray.set_focus();
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn set_round_window_region(window: &tauri::WebviewWindow, width: f64, height: f64, radius: f64) {
+    #[link(name = "gdi32")]
+    unsafe extern "system" {
+        fn CreateRoundRectRgn(
+            left: i32,
+            top: i32,
+            right: i32,
+            bottom: i32,
+            width: i32,
+            height: i32,
+        ) -> isize;
+        fn DeleteObject(object: isize) -> i32;
+    }
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn SetWindowRgn(hwnd: isize, region: isize, redraw: i32) -> i32;
+    }
+    let Ok(hwnd) = window.hwnd() else {
+        return;
+    };
+    let width = width.round() as i32;
+    let height = height.round() as i32;
+    let diameter = (radius * 2.0).round() as i32;
+    unsafe {
+        let region = CreateRoundRectRgn(0, 0, width + 1, height + 1, diameter, diameter);
+        if region != 0 && SetWindowRgn(hwnd.0 as isize, region, 1) == 0 {
+            DeleteObject(region);
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn set_round_window_region(_window: &tauri::WebviewWindow, _width: f64, _height: f64, _radius: f64) {}
+
+fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
+    let window = app.get_webview_window("main").expect("main window");
+    let hide_on_close = window.clone();
+    window.on_window_event(move |event| {
+        if let WindowEvent::CloseRequested { api, .. } = event {
+            api.prevent_close();
+            let _ = hide_on_close.hide();
+        }
+    });
+
+    let tray_window = WebviewWindowBuilder::new(
+        app,
+        "tray",
+        WebviewUrl::App("index.html?view=tray".into()),
+    )
+    .title("icedog")
+    .inner_size(TRAY_WIDTH, 300.0)
+    .decorations(false)
+    .transparent(true)
+    .resizable(false)
+    .skip_taskbar(true)
+    .always_on_top(true)
+    .shadow(false)
+    .visible(false)
+    .focused(false)
+    .build()?;
+    let hide_on_blur = tray_window.clone();
+    tray_window.on_window_event(move |event| {
+        if let WindowEvent::Focused(false) = event && hide_on_blur.is_visible().unwrap_or(false) {
+            if let Ok(mut guard) = TRAY_LAST_BLUR_HIDE.lock() {
+                *guard = Some(std::time::Instant::now());
+            }
+            hide_tray_window(hide_on_blur.app_handle());
+        }
+    });
+
+    let icon = app
+        .default_window_icon()
+        .cloned()
+        .expect("default window icon");
+    TrayIconBuilder::with_id("main")
+        .icon(icon)
+        .tooltip("icedog")
+        .show_menu_on_left_click(false)
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button,
+                button_state: MouseButtonState::Up,
+                position,
+                rect,
+                ..
+            } = event
+            {
+                match button {
+                    MouseButton::Left => show_main_window(tray.app_handle()),
+                    MouseButton::Right => show_tray_panel(tray.app_handle(), rect, position),
+                    _ => {}
+                }
+            }
+        })
+        .build(app)?;
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    icedog_core::logging::init(&AdapterEnv::current().paths);
+    let env = AdapterEnv::current();
+    icedog_core::logging::clear(&env.paths);
+    icedog_core::logging::init(&env.paths);
+    tracing::info!("icedog desktop started");
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
@@ -242,6 +516,7 @@ pub fn run() {
                 }
                 Err(err) => tracing::warn!("self mcp registration skipped: {err}"),
             }
+            setup_tray(app)?;
             spawn_state_watcher(app.handle().clone());
             Ok(())
         })
@@ -249,6 +524,12 @@ pub fn run() {
             get_state_dir,
             open_state_dir,
             open_store_dir,
+            open_agent_dir,
+            tray_open_agent,
+            tray_show_main,
+            tray_close,
+            tray_quit,
+            tray_resize,
             get_graph,
             refresh_agents,
             import_package,

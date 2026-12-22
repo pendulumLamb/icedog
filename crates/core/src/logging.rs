@@ -25,6 +25,25 @@ pub fn init(paths: &IcedogPaths) {
         .try_init();
 }
 
+/// Remove all rotated log files so the desktop app starts each session with a
+/// fresh log.
+pub fn clear(paths: &IcedogPaths) {
+    let Ok(entries) = fs::read_dir(log_dir(paths)) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_file()
+            && path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("icedog.log"))
+        {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
 /// Read at most `max_lines` trailing lines across all rotated log files, oldest
 /// file first.
 pub fn read_recent(paths: &IcedogPaths, max_lines: usize) -> Vec<String> {
@@ -74,5 +93,9 @@ mod tests {
         assert_eq!(read_recent(&paths, 10), vec!["a", "b", "c", "d"]);
         assert_eq!(read_recent(&paths, 2), vec!["c", "d"]);
         assert!(read_recent(&IcedogPaths::new(tmp.path().join("missing")), 5).is_empty());
+
+        clear(&paths);
+        assert!(read_recent(&paths, 10).is_empty());
+        assert!(dir.join("other.txt").exists());
     }
 }

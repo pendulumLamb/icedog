@@ -10,9 +10,20 @@ pub const CLIENT_CLAUDE: &str = "claude-code";
 /// Client of project-scoped agents: applies to every supported client.
 pub const CLIENT_ALL: &str = "*";
 pub const MCP_KEY_PREFIX: &str = "icedog-";
-/// Key of icedog's own MCP server entry (`icedog mcp`). Not managed by the
-/// package pipeline and never adopted as a package during refresh.
+/// Package name and MCP key of icedog's own server entry (`icedog mcp`).
+pub const SELF_MCP_PACKAGE: &str = "icedog";
 pub const SELF_MCP_KEY: &str = "icedog";
+
+/// Managed MCP key for a package: icedog's own package uses the bare
+/// `icedog` key so agents see it as `icedog`, every other package uses the
+/// `icedog-<package>` namespace.
+pub fn mcp_key_for(package: &str) -> String {
+    if package == SELF_MCP_PACKAGE {
+        SELF_MCP_KEY.to_string()
+    } else {
+        format!("{MCP_KEY_PREFIX}{package}")
+    }
+}
 
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -20,7 +31,7 @@ pub struct SelfMcpStatus {
     pub client: String,
     pub client_label: String,
     pub path: String,
-    /// `ok` / `added` / `missing` / `conflict` / `error`.
+    /// `ok` / `missing` / `conflict` / `error`.
     pub state: String,
     pub message: Option<String>,
 }
@@ -178,10 +189,6 @@ pub fn unmanaged_global_mcps(
         .collect())
 }
 
-fn self_mcp_entry(command: &Path) -> serde_json::Value {
-    serde_json::json!({ "command": store::path_string(command), "args": ["mcp"] })
-}
-
 fn matches_self_mcp(existing: &serde_json::Value, command: &Path) -> bool {
     let expected = serde_json::json!([ "mcp" ]);
     existing.get("command").and_then(|value| value.as_str())
@@ -189,12 +196,7 @@ fn matches_self_mcp(existing: &serde_json::Value, command: &Path) -> bool {
         && existing.get("args") == Some(&expected)
 }
 
-fn self_mcp_for_client(
-    env: &AdapterEnv,
-    client: &str,
-    command: &Path,
-    write: bool,
-) -> SelfMcpStatus {
+fn self_mcp_for_client(env: &AdapterEnv, client: &str, command: &Path) -> SelfMcpStatus {
     let mut status = SelfMcpStatus {
         client: client.to_string(),
         client_label: client_label(client).to_string(),
@@ -210,7 +212,7 @@ fn self_mcp_for_client(
         }
     };
     status.path = store::path_string(&path);
-    let mut doc = match read_mcp_doc(&path) {
+    let doc = match read_mcp_doc(&path) {
         Ok(Some(doc)) => doc,
         Ok(None) => serde_json::json!({}),
         Err(err) => {
@@ -229,10 +231,9 @@ fn self_mcp_for_client(
     }
     let existing = doc
         .get("mcpServers")
-        .and_then(|servers| servers.get(SELF_MCP_KEY))
-        .cloned();
+        .and_then(|servers| servers.get(SELF_MCP_KEY));
     match existing {
-        Some(entry) if matches_self_mcp(&entry, command) => {
+        Some(entry) if matches_self_mcp(entry, command) => {
             status.state = "ok".to_string();
         }
         Some(entry) => {
@@ -242,29 +243,8 @@ fn self_mcp_for_client(
                 entry.get("command").and_then(|value| value.as_str()).unwrap_or("?")
             ));
         }
-        None if !write => {
-            status.state = "missing".to_string();
-        }
         None => {
-            let Ok(servers) = mcp_servers_map(&mut doc, &path) else {
-                status.state = "conflict".to_string();
-                return status;
-            };
-            servers.insert(SELF_MCP_KEY.to_string(), self_mcp_entry(command));
-            let saved = (|| -> Result<()> {
-                if let Some(parent) = path.parent() {
-                    fs::create_dir_all(parent)?;
-                }
-                let text = serde_json::to_string_pretty(&doc)? + "\n";
-                atomic_write(&path, text.as_bytes())
-            })();
-            match saved {
-                Ok(()) => status.state = "added".to_string(),
-                Err(err) => {
-                    status.state = "error".to_string();
-                    status.message = Some(err.to_string());
-                }
-            }
+            status.state = "missing".to_string();
         }
     }
     status
@@ -275,18 +255,7 @@ fn self_mcp_for_client(
 pub fn self_mcp_status(env: &AdapterEnv, command: &Path) -> Vec<SelfMcpStatus> {
     detect_global_clients(env)
         .into_iter()
-        .map(|client| self_mcp_for_client(env, client, command, false))
-        .collect()
-}
-
-/// Register `command mcp` as `mcpServers.icedog` in every detected global
-/// agent. Existing entries with a different command are left untouched and
-/// reported as conflicts; identical entries are not rewritten. Returns one
-/// status per detected client (`ok` / `added` / `conflict` / `error`).
-pub fn register_self_mcp(env: &AdapterEnv, command: &Path) -> Vec<SelfMcpStatus> {
-    detect_global_clients(env)
-        .into_iter()
-        .map(|client| self_mcp_for_client(env, client, command, true))
+        .map(|client| self_mcp_for_client(env, client, command))
         .collect()
 }
 
@@ -326,6 +295,20 @@ pub fn project_target(agent: &Agent) -> Result<PathBuf> {
         )));
     }
     Ok(path)
+}
+
+/// Directory that represents where an agent's managed artifacts are written:
+/// the project directory for project agents, the client's global config root
+/// for global agents.
+pub fn agent_write_dir(env: &AdapterEnv, agent: &Agent) -> Result<PathBuf> {
+    match agent.scope {
+        AgentScope::Project => project_target(agent),
+        AgentScope::Global => match agent.client.as_str() {
+            CLIENT_CLAUDE => Ok(env.home.join(".claude")),
+            CLIENT_KIMI => Ok(env.kimi_root()),
+            other => Err(CoreError::msg(format!("unsupported client: {other}"))),
+        },
+    }
 }
 
 /// Clients an agent writes to: a project agent with the wildcard client
@@ -460,7 +443,7 @@ fn desired_for_agent(env: &AdapterEnv, state: &State, agent: &Agent) -> Result<D
             PackageKind::Mcp => {
                 let entry = store::mcp_manifest(&version_dir)?;
                 mcps.push(DesiredMcp {
-                    key: format!("{MCP_KEY_PREFIX}{}", config.package),
+                    key: mcp_key_for(&config.package),
                     entry,
                 });
             }
@@ -690,9 +673,47 @@ fn inspect_skill_entries(
     }
 }
 
+fn self_mcp_manifest(env: &AdapterEnv, state: &State) -> Option<serde_json::Value> {
+    if state.packages.get(SELF_MCP_PACKAGE)?.kind != PackageKind::Mcp {
+        return None;
+    }
+    store::mcp_manifest(&env.paths.store_dir().join(SELF_MCP_PACKAGE)).ok()
+}
+
+/// Remove icedog's own MCP entry from an agent's targets when it matches the
+/// managed self package manifest. Used after unbinding the self config, where
+/// apply no longer sees a binding and leaves the bare `icedog` key alone.
+pub fn remove_self_mcp_entry(env: &AdapterEnv, state: &State, agent: &Agent) -> Result<()> {
+    let Some(manifest) = self_mcp_manifest(env, state) else {
+        return Ok(());
+    };
+    let Ok(targets) = target_paths(env, agent) else {
+        return Ok(());
+    };
+    for target in targets {
+        let Some(mut doc) = read_mcp_doc(&target.mcp_path)? else {
+            continue;
+        };
+        let Some(servers) = doc
+            .get_mut("mcpServers")
+            .and_then(|value| value.as_object_mut())
+        else {
+            continue;
+        };
+        if servers.get(SELF_MCP_KEY) != Some(&manifest) {
+            continue;
+        }
+        servers.remove(SELF_MCP_KEY);
+        let text = serde_json::to_string_pretty(&doc)? + "\n";
+        atomic_write(&target.mcp_path, text.as_bytes())?;
+    }
+    Ok(())
+}
+
 fn inspect_mcp_config(
     mcp_path: &Path,
     desired: &Desired,
+    self_manifest: Option<&serde_json::Value>,
     status: &mut Status,
     messages: &mut Vec<String>,
 ) {
@@ -733,10 +754,13 @@ fn inspect_mcp_config(
                 if let Some(servers) = servers {
                     let desired_keys: Vec<&str> =
                         desired.mcps.iter().map(|m| m.key.as_str()).collect();
-                    for key in servers.keys() {
-                        if key.starts_with(MCP_KEY_PREFIX)
-                            && !desired_keys.contains(&key.as_str())
-                        {
+                    for (key, value) in servers {
+                        if desired_keys.contains(&key.as_str()) {
+                            continue;
+                        }
+                        let stale = key.starts_with(MCP_KEY_PREFIX)
+                            || (key == SELF_MCP_KEY && self_manifest == Some(value));
+                        if stale {
                             if local < Status::Drifted {
                                 local = Status::Drifted;
                             }
@@ -758,9 +782,15 @@ pub fn inspect_agent(
     agent: &Agent,
 ) -> (String, Option<String>) {
     if agent.scope == AgentScope::Project
-        && let Err(err) = project_target(agent)
+        && agent
+            .target
+            .as_deref()
+            .is_none_or(|target| target.trim().is_empty())
     {
-        return ("conflict".to_string(), Some(err.to_string()));
+        return (
+            "conflict".to_string(),
+            Some("project agent is missing target path".to_string()),
+        );
     }
     let desired = match desired_for_agent(env, state, agent) {
         Ok(desired) => desired,
@@ -774,6 +804,15 @@ pub fn inspect_agent(
         };
         return ("empty".to_string(), message);
     }
+    if agent.scope == AgentScope::Project && project_target(agent).is_err() {
+        return (
+            "missing".to_string(),
+            Some(format!(
+                "项目目录不存在: {}",
+                agent.target.as_deref().unwrap_or_default()
+            )),
+        );
+    }
 
     let targets = match target_paths(env, agent) {
         Ok(targets) => targets,
@@ -782,10 +821,25 @@ pub fn inspect_agent(
     let store_dir = env.paths.store_dir();
     let mut status = Status::Ok;
     let mut messages: Vec<String> = Vec::new();
+    let self_manifest = if agent
+        .configs
+        .iter()
+        .any(|name| state.configs.get(name).is_some_and(|config| config.package == SELF_MCP_PACKAGE))
+    {
+        self_mcp_manifest(env, state)
+    } else {
+        None
+    };
 
     for target in &targets {
         inspect_skill_entries(target, &desired, &store_dir, &mut status, &mut messages);
-        inspect_mcp_config(&target.mcp_path, &desired, &mut status, &mut messages);
+        inspect_mcp_config(
+            &target.mcp_path,
+            &desired,
+            self_manifest.as_ref(),
+            &mut status,
+            &mut messages,
+        );
     }
 
     if status == Status::Ok {
@@ -801,6 +855,10 @@ pub fn inspect_agent(
 }
 
 pub fn apply_agent(env: &AdapterEnv, state: &State, agent: &Agent) -> Result<Vec<String>> {
+    if agent.scope == AgentScope::Project && project_target(agent).is_err() {
+        // Never recreate a project directory the user deleted.
+        return Ok(Vec::new());
+    }
     let desired = desired_for_agent(env, state, agent)?;
     let store_dir = env.paths.store_dir();
     let targets = target_paths(env, agent)?;
@@ -833,6 +891,15 @@ pub fn apply_agent(env: &AdapterEnv, state: &State, agent: &Agent) -> Result<Vec
     let mut changed: Vec<String> = Vec::new();
     let mut managed_relative_links: Vec<String> = Vec::new();
     let mut removed_relative_links: Vec<String> = Vec::new();
+    let self_manifest = if agent
+        .configs
+        .iter()
+        .any(|name| state.configs.get(name).is_some_and(|config| config.package == SELF_MCP_PACKAGE))
+    {
+        self_mcp_manifest(env, state)
+    } else {
+        None
+    };
 
     for (target, mut mcp_doc) in targets.iter().zip(mcp_docs) {
         let skills_dir = &target.skill_dir;
@@ -889,7 +956,12 @@ pub fn apply_agent(env: &AdapterEnv, state: &State, agent: &Agent) -> Result<Vec
             let extra_keys: Vec<String> = servers
                 .keys()
                 .filter(|key| {
-                    key.starts_with(MCP_KEY_PREFIX) && !desired_keys.contains(&key.as_str())
+                    !desired_keys.contains(&key.as_str())
+                        && (key.starts_with(MCP_KEY_PREFIX)
+                            || (key.as_str() == SELF_MCP_KEY
+                                && servers
+                                    .get(key.as_str())
+                                    .is_some_and(|value| self_manifest.as_ref() == Some(value))))
                 })
                 .cloned()
                 .collect();

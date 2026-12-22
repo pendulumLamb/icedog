@@ -118,6 +118,9 @@ pub struct State {
     pub agents: BTreeMap<String, Agent>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub ignored_agents: BTreeSet<String>,
+    /// Apply errors from the last `save_and_apply`; transient, never persisted.
+    #[serde(skip)]
+    pub apply_errors: Vec<String>,
 }
 
 fn default_schema_version() -> u32 {
@@ -132,6 +135,7 @@ impl Default for State {
             configs: BTreeMap::new(),
             agents: BTreeMap::new(),
             ignored_agents: BTreeSet::new(),
+            apply_errors: Vec::new(),
         }
     }
 }
@@ -144,6 +148,8 @@ pub struct GraphSnapshot {
     pub agents: Vec<AgentNode>,
     pub edges: Vec<GraphEdge>,
     pub diagnostics: Vec<Diagnostic>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub apply_errors: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -182,6 +188,7 @@ pub struct AgentNode {
     pub client_label: String,
     pub scope: AgentScope,
     pub target: Option<String>,
+    pub write_target: Option<String>,
     pub configs: Vec<String>,
     pub status: String,
     pub message: Option<String>,
