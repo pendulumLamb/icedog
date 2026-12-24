@@ -232,3 +232,28 @@ export function selfMcpStatus(): Promise<SelfMcpStatus[]> {
 export function registerSelfMcp(): Promise<SelfMcpStatus[]> {
   return invoke<SelfMcpStatus[]>("register_self_mcp");
 }
+
+export interface AgentPlugin {
+  id: string;
+  name: string;
+  version: string | null;
+  description: string | null;
+  enabled: boolean;
+}
+
+export interface AgentPlugins {
+  supported: boolean;
+  plugins: AgentPlugin[];
+}
+
+export function getAgentPlugins(agentId: string): Promise<AgentPlugins> {
+  return invoke<AgentPlugins>("agent_plugins", { agentId });
+}
+
+export function setAgentPluginEnabled(
+  agentId: string,
+  pluginId: string,
+  enabled: boolean,
+): Promise<AgentPlugins> {
+  return invoke<AgentPlugins>("set_agent_plugin_enabled", { agentId, pluginId, enabled });
+}

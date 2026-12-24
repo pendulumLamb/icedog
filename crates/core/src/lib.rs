@@ -5,8 +5,10 @@ pub mod classify;
 pub mod error;
 pub mod logging;
 pub mod mcp;
+pub mod mcp_config;
 pub mod model;
 pub mod ops;
+pub mod plugins;
 pub mod state;
 pub mod store;
 

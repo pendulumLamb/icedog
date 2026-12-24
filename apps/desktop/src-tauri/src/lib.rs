@@ -81,6 +81,23 @@ async fn get_graph() -> Result<GraphSnapshot, String> {
 }
 
 #[tauri::command]
+async fn agent_plugins(agent_id: String) -> Result<icedog_core::plugins::AgentPlugins, String> {
+    run_blocking(move || ops::agent_plugins(&AdapterEnv::current(), &agent_id)).await
+}
+
+#[tauri::command]
+async fn set_agent_plugin_enabled(
+    agent_id: String,
+    plugin_id: String,
+    enabled: bool,
+) -> Result<icedog_core::plugins::AgentPlugins, String> {
+    run_blocking(move || {
+        ops::set_agent_plugin_enabled(&AdapterEnv::current(), &agent_id, &plugin_id, enabled)
+    })
+    .await
+}
+
+#[tauri::command]
 async fn refresh_agents() -> Result<GraphSnapshot, String> {
     run_blocking(|| ops::refresh_agents(&AdapterEnv::current())).await
 }
@@ -531,6 +548,8 @@ pub fn run() {
             tray_quit,
             tray_resize,
             get_graph,
+            agent_plugins,
+            set_agent_plugin_enabled,
             refresh_agents,
             import_package,
             check_package_update,

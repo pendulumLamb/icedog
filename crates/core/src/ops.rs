@@ -2,6 +2,7 @@ use crate::adapters::{self, AdapterEnv};
 use crate::classify;
 use crate::error::{CoreError, Result};
 use crate::model::*;
+use crate::plugins;
 use crate::state::{self, IcedogPaths};
 use crate::store;
 use serde::Serialize;
@@ -40,7 +41,42 @@ pub struct UpdateOutcome {
 }
 
 fn ensure_detected_agents(env: &AdapterEnv, state: &mut State) {
-    for client in adapters::detect_global_clients(env) {
+    // Agents for clients icedog no longer supports are dropped from state.
+    let removed: Vec<String> = state
+        .agents
+        .iter()
+        .filter(|(_, agent)| {
+            agent.scope == AgentScope::Global && !adapters::is_supported_client(&agent.client)
+        })
+        .map(|(id, _)| id.clone())
+        .collect();
+    for id in removed {
+        state.agents.remove(&id);
+        tracing::info!("removed agent for unsupported client {id}");
+    }
+    let detected = adapters::detect_global_clients(env);
+    // Drop global agents that are no longer detected and only hold bindings
+    // created automatically (none or icedog's own MCP), e.g. after a client
+    // directory turned out to be a skills-only stub.
+    let stale: Vec<String> = state
+        .agents
+        .iter()
+        .filter(|(_, agent)| {
+            agent.scope == AgentScope::Global
+                && !detected.contains(&agent.client.as_str())
+                && agent.configs.iter().all(|config_name| {
+                    state.configs.get(config_name).is_none_or(|config| {
+                        config.package == adapters::SELF_MCP_PACKAGE
+                    })
+                })
+        })
+        .map(|(id, _)| id.clone())
+        .collect();
+    for id in stale {
+        state.agents.remove(&id);
+        tracing::info!("removed undetected global agent {id}");
+    }
+    for client in detected {
         let id = format!("{client}:global");
         if state.ignored_agents.contains(&id) {
             continue;
@@ -111,6 +147,35 @@ pub fn agent_write_dir(env: &AdapterEnv, agent_id: &str) -> Result<String> {
         .ok_or_else(|| CoreError::msg(format!("agent not found: {agent_id}")))?;
     let dir = adapters::agent_write_dir(env, agent)?;
     Ok(store::path_string(&dir))
+}
+
+/// Plugins installed for an agent's client, read live from the client's own
+/// registry (not from icedog state).
+pub fn agent_plugins(env: &AdapterEnv, agent_id: &str) -> Result<plugins::AgentPlugins> {
+    let state = load_detected(env)?;
+    let agent = state
+        .agents
+        .get(agent_id)
+        .ok_or_else(|| CoreError::msg(format!("agent not found: {agent_id}")))?;
+    plugins::list(env, agent)
+}
+
+/// Toggle a plugin in the agent's own config files, same effect as doing it
+/// inside the agent. Does not touch icedog state.
+pub fn set_agent_plugin_enabled(
+    env: &AdapterEnv,
+    agent_id: &str,
+    plugin_id: &str,
+    enabled: bool,
+) -> Result<plugins::AgentPlugins> {
+    state::with_state_lock(&env.paths, |state| {
+        ensure_detected_agents(env, state);
+        let agent = state
+            .agents
+            .get(agent_id)
+            .ok_or_else(|| CoreError::msg(format!("agent not found: {agent_id}")))?;
+        plugins::set_enabled(env, agent, plugin_id, enabled)
+    })
 }
 
 /// Re-scan the machine for installed global agents and adopt what is already
@@ -300,7 +365,9 @@ fn adopt_existing_mcp_for_client(
         return Ok(());
     }
     let dest = env.paths.store_dir().join(name);
-    if !store::mcp_manifest(&dest).is_ok_and(|manifest| manifest == *entry) {
+    if !store::mcp_manifest(&dest)
+        .is_ok_and(|manifest| adapters::mcp_manifest_matches(&manifest, entry))
+    {
         return Ok(());
     }
     let bound_enabled = {

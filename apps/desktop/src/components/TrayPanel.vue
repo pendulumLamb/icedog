@@ -139,7 +139,7 @@ onBeforeUnmount(() => {
           {{ agents.length }}
         </span>
       </div>
-      <div class="flex max-h-[380px] flex-col gap-0.5 overflow-y-auto px-1.5 pb-1.5">
+      <div class="tray-scroll flex max-h-[600px] flex-col gap-0.5 overflow-y-auto px-1.5 pb-1.5">
         <div
           v-if="agents.length === 0"
           class="px-3 py-4 text-center text-xs text-muted-foreground"
@@ -204,3 +204,12 @@ onBeforeUnmount(() => {
     </div>
   </div>
 </template>
+
+<style scoped>
+.tray-scroll {
+  scrollbar-width: none;
+}
+.tray-scroll::-webkit-scrollbar {
+  display: none;
+}
+</style>

@@ -25,6 +25,17 @@ export const useGraphStore = defineStore("graph", () => {
   const stateDir = ref("");
   const viewport = ref({ x: 0, y: 0, zoom: 1 });
   let pendingAnchor: NewNodeAnchor | null = null;
+  let actionDepth = 0;
+
+  function structureSignature(snapshot: GraphSnapshot): string {
+    const nodes = [
+      ...snapshot.packages.map((p) => p.id),
+      ...snapshot.configs.map((c) => c.id),
+      ...snapshot.agents.map((a) => a.id),
+    ].sort();
+    const edges = snapshot.edges.map((e) => e.id).sort();
+    return `${nodes.join("|")}#${edges.join("|")}`;
+  }
 
   function setPendingAnchor(anchor: NewNodeAnchor | null) {
     pendingAnchor = anchor;
@@ -40,7 +51,7 @@ export const useGraphStore = defineStore("graph", () => {
     return snapshot.value.edges.find((e) => e.id === selectedId.value) ?? null;
   });
 
-  function rebuild() {
+  function rebuild(relayout = false) {
     if (!snapshot.value || snapshot.value.packages.length === 0) {
       nodes.value = [];
       edges.value = [];
@@ -68,7 +79,9 @@ export const useGraphStore = defineStore("graph", () => {
         savedNodes[id] = pos;
       }
     }
-    const baseLayout = { ...layout.value, nodes: savedNodes };
+    const baseLayout = relayout
+      ? { ...layout.value, nodes: {} }
+      : { ...layout.value, nodes: savedNodes };
     const flow = buildFlowGraph(
       snapshot.value,
       baseLayout,
@@ -77,10 +90,13 @@ export const useGraphStore = defineStore("graph", () => {
         width: window.innerWidth,
         height: Math.max(1, window.innerHeight - 44),
       },
-      pendingAnchor,
+      relayout ? null : pendingAnchor,
+      relayout,
     );
     pendingAnchor = null;
-    const positions: Record<string, { x: number; y: number }> = { ...savedNodes };
+    const positions: Record<string, { x: number; y: number }> = relayout
+      ? {}
+      : { ...savedNodes };
     for (const node of flow.nodes) {
       positions[node.id] = {
         x: Math.round(node.position.x),
@@ -111,7 +127,7 @@ export const useGraphStore = defineStore("graph", () => {
     viewport.value = { x: next.x, y: next.y, zoom: next.zoom };
   }
 
-  function applySnapshot(next: GraphSnapshot) {
+  function applySnapshot(next: GraphSnapshot, options: { relayout?: boolean } = {}) {
     const prev = snapshot.value;
     snapshot.value = next;
     if (next.applyErrors?.length) {
@@ -143,16 +159,35 @@ export const useGraphStore = defineStore("graph", () => {
         if (changed) layout.value = { ...layout.value, nodes };
       }
     }
-    rebuild();
+    rebuild(options.relayout === true);
   }
 
-  async function refresh() {
+  /**
+   * Recompute every node position with dagre and persist it. Used after an
+   * explicit refresh and whenever an external state change (e.g. an agent
+   * running icedog's refresh tool) adds or removes nodes or edges.
+   */
+  function relayout() {
+    if (!snapshot.value) return;
+    rebuild(true);
+  }
+
+  async function refresh(options: { relayout?: boolean } = {}): Promise<boolean> {
     loading.value = true;
     try {
       const next = await fetchGraph();
-      applySnapshot(next);
+      const prev = snapshot.value;
+      const structureChanged =
+        prev !== null &&
+        pendingAnchor === null &&
+        actionDepth === 0 &&
+        structureSignature(prev) !== structureSignature(next);
+      const relayouted = options.relayout === true || structureChanged;
+      applySnapshot(next, { relayout: relayouted });
+      return relayouted;
     } catch (err) {
       toast.error(t("toast.loadFailed", { message: localizeError(err) }));
+      return false;
     } finally {
       loading.value = false;
     }
@@ -176,6 +211,7 @@ export const useGraphStore = defineStore("graph", () => {
     action: () => Promise<GraphSnapshot>,
     successMessage?: string,
   ): Promise<boolean> {
+    actionDepth += 1;
     try {
       const next = await action();
       applySnapshot(next);
@@ -184,6 +220,8 @@ export const useGraphStore = defineStore("graph", () => {
     } catch (err) {
       toast.error(localizeError(err));
       return false;
+    } finally {
+      actionDepth -= 1;
     }
   }
 
@@ -227,6 +265,7 @@ export const useGraphStore = defineStore("graph", () => {
     setPendingAnchor,
     init,
     refresh,
+    relayout,
     applySnapshot,
     runAction,
     selectNode,

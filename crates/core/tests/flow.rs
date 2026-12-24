@@ -1531,3 +1531,792 @@ fn resolves_agent_write_dirs() {
     fs::remove_dir_all(&project).unwrap();
     assert!(ops::agent_write_dir(&env, &project_agent_id).is_err());
 }
+
+#[test]
+fn supports_all_cc_switch_clients_for_skills_and_mcp() {
+    let (tmp, env) = make_env();
+    for dir in [
+        ".claude",
+        ".kimi-code",
+        ".codex",
+        ".gemini",
+        ".grok",
+        ".config/opencode",
+        ".hermes",
+        ".pi/agent",
+        ".minimax",
+        ".dsh",
+        ".omp/agent",
+        ".zcode",
+    ] {
+        fs::create_dir_all(env.real_home.join(dir)).unwrap();
+    }
+    fs::create_dir_all(env.real_home.join(".gemini").join("config")).unwrap();
+    fs::write(env.real_home.join(".gemini").join("settings.json"), "{}").unwrap();
+
+    let codex_config = env.home.join(".codex").join("config.toml");
+    fs::create_dir_all(codex_config.parent().unwrap()).unwrap();
+    fs::write(&codex_config, "model = \"gpt-5\" # keep\n").unwrap();
+    let hermes_config = env.home.join(".hermes").join("config.yaml");
+    fs::create_dir_all(hermes_config.parent().unwrap()).unwrap();
+    fs::write(&hermes_config, "model: x # keep\n").unwrap();
+
+    let skill_src = tmp.path().join("src-skill");
+    write_skill(&skill_src, "demo");
+    let mcp_src = tmp.path().join("src-mcp");
+    write_mcp(&mcp_src, "demo-mcp");
+    let web_src = tmp.path().join("src-web");
+    fs::create_dir_all(&web_src).unwrap();
+    fs::write(
+        &web_src.join("mcp.toml"),
+        "name = \"web-mcp\"\nurl = \"https://example.com/mcp\"\nheaders = { X-Token = \"abc\" }\n",
+    )
+    .unwrap();
+    ops::import_package(&env, &skill_src.to_string_lossy(), Some("demo".to_string()), None).unwrap();
+    ops::import_package(&env, &mcp_src.to_string_lossy(), Some("demo-mcp".to_string()), None).unwrap();
+    ops::import_package(&env, &web_src.to_string_lossy(), Some("web-mcp".to_string()), None).unwrap();
+    ops::create_config(&env, "demo-skill", "demo").unwrap();
+
+    let clients = icedog_core::adapters::supported_clients();
+    assert_eq!(clients.len(), 13);
+    let mut graph = ops::get_graph(&env).unwrap();
+    for client in clients {
+        assert!(
+            graph.agents.iter().any(|a| a.id == format!("agent:{client}:global")),
+            "missing detected agent for {client}"
+        );
+    }
+    for client in clients {
+        let agent_id = format!("{client}:global");
+        for cfg in ["demo-skill", "demo-mcp-default", "web-mcp-default"] {
+            graph = ops::bind_agent_config(&env, &agent_id, cfg).unwrap();
+            assert!(graph.apply_errors.is_empty(), "{client}: {:?}", graph.apply_errors);
+        }
+    }
+    for client in clients {
+        let agent = graph
+            .agents
+            .iter()
+            .find(|a| a.id == format!("agent:{client}:global"))
+            .unwrap();
+        assert_eq!(agent.status, "ok", "{client}: {:?}", agent.message);
+        assert_eq!(agent.configs.len(), 3);
+    }
+
+    let skill_dirs = [
+        ("claude-code", env.home.join(".claude").join("skills")),
+        ("kimi-code", env.home.join(".kimi-code").join("skills")),
+        ("codex", env.home.join(".codex").join("skills")),
+        ("gemini-cli", env.home.join(".gemini").join("skills")),
+        ("grok-build", env.home.join(".grok").join("skills")),
+        ("opencode", env.home.join(".config").join("opencode").join("skills")),
+        ("hermes", env.home.join(".hermes").join("skills")),
+        ("pi", env.home.join(".pi").join("agent").join("skills")),
+        ("minimax-code", env.home.join(".minimax").join("skills")),
+        ("deepseek-harness", env.home.join(".dsh").join("skills")),
+        ("antigravity", env.home.join(".gemini").join("config").join("skills")),
+        ("oh-my-pi", env.home.join(".omp").join("agent").join("skills")),
+        ("zcode", env.home.join(".zcode").join("skills")),
+    ];
+    for (client, dir) in &skill_dirs {
+        assert!(dir.join("demo").join("SKILL.md").is_file(), "missing skill link for {client}");
+    }
+
+    // Codex / Grok Build: TOML [mcp_servers], headers vs http_headers.
+    let codex_text = fs::read_to_string(&codex_config).unwrap();
+    assert!(codex_text.contains("# keep"), "{codex_text}");
+    let codex: toml::Value = toml::from_str(&codex_text).unwrap();
+    assert_eq!(codex["model"].as_str(), Some("gpt-5"));
+    let entry = &codex["mcp_servers"]["icedog-demo-mcp"];
+    assert_eq!(entry["command"].as_str(), Some("echo"));
+    assert!(entry.get("type").is_none());
+    let web = &codex["mcp_servers"]["icedog-web-mcp"];
+    assert_eq!(web["url"].as_str(), Some("https://example.com/mcp"));
+    assert_eq!(web["http_headers"]["X-Token"].as_str(), Some("abc"));
+    assert!(web.get("headers").is_none());
+    let grok: toml::Value = toml::from_str(
+        &fs::read_to_string(env.home.join(".grok").join("config.toml")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(grok["mcp_servers"]["icedog-web-mcp"]["headers"]["X-Token"].as_str(), Some("abc"));
+    assert_eq!(grok["mcp_servers"]["icedog-demo-mcp"]["command"].as_str(), Some("echo"));
+
+    // Gemini CLI: httpUrl for HTTP servers, no type field.
+    let gemini: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(env.home.join(".gemini").join("settings.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(gemini["mcpServers"]["icedog-demo-mcp"]["command"], "echo");
+    assert!(gemini["mcpServers"]["icedog-demo-mcp"].get("type").is_none());
+    assert_eq!(
+        gemini["mcpServers"]["icedog-web-mcp"]["httpUrl"],
+        "https://example.com/mcp"
+    );
+    assert!(gemini["mcpServers"]["icedog-web-mcp"].get("url").is_none());
+
+    // OpenCode: local/remote entries in the `mcp` map.
+    let opencode: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(env.home.join(".config").join("opencode").join("opencode.json"))
+            .unwrap(),
+    )
+    .unwrap();
+    let local = &opencode["mcp"]["icedog-demo-mcp"];
+    assert_eq!(local["type"], "local");
+    assert_eq!(local["command"], serde_json::json!(["echo", "hello"]));
+    assert_eq!(local["enabled"], true);
+    assert_eq!(opencode["mcp"]["icedog-web-mcp"]["type"], "remote");
+    assert_eq!(opencode["mcp"]["icedog-web-mcp"]["url"], "https://example.com/mcp");
+
+    // Hermes: YAML section replaced in place, comments kept.
+    let hermes_text = fs::read_to_string(&hermes_config).unwrap();
+    assert!(hermes_text.contains("# keep"), "{hermes_text}");
+    let hermes: serde_yaml::Value = serde_yaml::from_str(&hermes_text).unwrap();
+    let servers = hermes["mcp_servers"].as_mapping().unwrap();
+    let demo = servers
+        .get(serde_yaml::Value::String("icedog-demo-mcp".into()))
+        .unwrap();
+    assert_eq!(demo["command"].as_str(), Some("echo"));
+    assert_eq!(demo["enabled"].as_bool(), Some(true));
+    let web = servers
+        .get(serde_yaml::Value::String("icedog-web-mcp".into()))
+        .unwrap();
+    assert_eq!(web["url"].as_str(), Some("https://example.com/mcp"));
+    assert_eq!(web["headers"]["X-Token"].as_str(), Some("abc"));
+
+    // Pi / MiniMax Code / Oh My Pi.
+    let pi: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(env.home.join(".pi").join("agent").join("mcp.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(pi["mcpServers"]["icedog-demo-mcp"]["type"], "stdio");
+    assert_eq!(pi["mcpServers"]["icedog-demo-mcp"]["enabled"], true);
+    for path in [".minimax/mcp.json", ".omp/agent/mcp.json"] {
+        let doc: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(env.home.join(path)).unwrap()).unwrap();
+        assert_eq!(doc["mcpServers"]["icedog-demo-mcp"]["enabled"], true);
+        assert_eq!(doc["mcpServers"]["icedog-web-mcp"]["type"], "http");
+    }
+
+    // Antigravity.
+    let agy: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(env.home.join(".gemini").join("config").join("mcp_config.json"))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(agy["mcpServers"]["icedog-demo-mcp"]["disabled"], false);
+    assert_eq!(agy["mcpServers"]["icedog-demo-mcp"]["type"], "stdio");
+
+    // ZCode: nested `mcp.servers`.
+    let zcode: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(env.home.join(".zcode").join("cli").join("config.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(zcode["mcp"]["servers"]["icedog-demo-mcp"]["enabled"], true);
+    assert_eq!(zcode["mcp"]["servers"]["icedog-demo-mcp"]["type"], "stdio");
+
+    // DeepSeek Harness: web + desktop profiles.
+    for profile in ["web", "desktop"] {
+        let text = fs::read_to_string(
+            env.home.join(".dsh").join("profiles").join(profile).join("cordis.patch.yml"),
+        )
+        .unwrap();
+        assert!(text.contains("@deepseek-ai/dsh-mcp-client"), "{profile}: {text}");
+        assert!(text.contains("icedog-demo-mcp"), "{profile}: {text}");
+        assert!(text.contains("icedog-web-mcp"), "{profile}: {text}");
+        assert!(text.contains("transport: streamable-http"), "{profile}: {text}");
+    }
+
+    // Disabling a config removes managed entries from every native format.
+    let graph = ops::set_config_enabled(&env, "demo-mcp-default", false).unwrap();
+    assert!(graph.apply_errors.is_empty(), "{:?}", graph.apply_errors);
+    let codex: toml::Value = toml::from_str(&fs::read_to_string(&codex_config).unwrap()).unwrap();
+    assert!(codex["mcp_servers"].get("icedog-demo-mcp").is_none());
+    assert!(codex["mcp_servers"].get("icedog-web-mcp").is_some());
+    let hermes_text = fs::read_to_string(&hermes_config).unwrap();
+    assert!(!hermes_text.contains("icedog-demo-mcp"));
+    assert!(hermes_text.contains("icedog-web-mcp"));
+    let opencode: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(env.home.join(".config").join("opencode").join("opencode.json"))
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(opencode["mcp"].get("icedog-demo-mcp").is_none());
+    assert!(opencode["mcp"].get("icedog-web-mcp").is_some());
+    let dsh = fs::read_to_string(env.home.join(".dsh").join("profiles").join("web").join("cordis.patch.yml"))
+        .unwrap();
+    assert!(!dsh.contains("icedog-demo-mcp"));
+    assert!(dsh.contains("icedog-web-mcp"));
+    for client in clients {
+        let agent = graph
+            .agents
+            .iter()
+            .find(|a| a.id == format!("agent:{client}:global"))
+            .unwrap();
+        assert_eq!(agent.status, "ok", "{client}: {:?}", agent.message);
+    }
+}
+
+#[test]
+fn register_self_mcp_writes_native_formats_for_new_clients() {
+    let (_tmp, env) = make_env();
+    for dir in [".codex", ".gemini", ".config/opencode", ".hermes", ".dsh"] {
+        fs::create_dir_all(env.real_home.join(dir)).unwrap();
+    }
+    let command = std::path::Path::new("C:/Program Files/icedog/icedog-desktop.exe");
+    let statuses = ops::register_self_mcp(&env, command);
+    assert_eq!(statuses.len(), 5);
+    for status in &statuses {
+        assert_eq!(status.state, "ok", "{}: {:?}", status.client, status.message);
+    }
+
+    let codex: toml::Value = toml::from_str(
+        &fs::read_to_string(env.home.join(".codex").join("config.toml")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        codex["mcp_servers"]["icedog"]["command"].as_str(),
+        Some("C:/Program Files/icedog/icedog-desktop.exe")
+    );
+    assert_eq!(codex["mcp_servers"]["icedog"]["args"][0].as_str(), Some("mcp"));
+
+    let opencode_path = env.home.join(".config").join("opencode").join("opencode.json");
+    let opencode: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&opencode_path).unwrap()).unwrap();
+    assert_eq!(opencode["mcp"]["icedog"]["type"], "local");
+    assert_eq!(
+        opencode["mcp"]["icedog"]["command"],
+        serde_json::json!(["C:/Program Files/icedog/icedog-desktop.exe", "mcp"])
+    );
+
+    let hermes: serde_yaml::Value = serde_yaml::from_str(
+        &fs::read_to_string(env.home.join(".hermes").join("config.yaml")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        hermes["mcp_servers"]["icedog"]["command"].as_str(),
+        Some("C:/Program Files/icedog/icedog-desktop.exe")
+    );
+    assert_eq!(hermes["mcp_servers"]["icedog"]["enabled"].as_bool(), Some(true));
+
+    let dsh = fs::read_to_string(
+        env.home.join(".dsh").join("profiles").join("web").join("cordis.patch.yml"),
+    )
+    .unwrap();
+    assert!(dsh.contains("serverName: icedog"), "{dsh}");
+    assert!(dsh.contains("mcp"), "{dsh}");
+
+    let gemini: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(env.home.join(".gemini").join("settings.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        gemini["mcpServers"]["icedog"]["command"],
+        "C:/Program Files/icedog/icedog-desktop.exe"
+    );
+
+    // Idempotent: a second registration leaves the native files untouched.
+    let before = fs::read_to_string(&opencode_path).unwrap();
+    let again = ops::register_self_mcp(&env, command);
+    assert!(again.iter().all(|status| status.state == "ok"));
+    assert_eq!(fs::read_to_string(&opencode_path).unwrap(), before);
+}
+
+#[test]
+fn refresh_adopts_unmanaged_mcp_from_new_clients() {
+    let (_tmp, env) = make_env();
+    for dir in [".codex", ".gemini", ".config/opencode"] {
+        fs::create_dir_all(env.real_home.join(dir)).unwrap();
+    }
+    fs::create_dir_all(env.home.join(".codex")).unwrap();
+    fs::write(
+        env.home.join(".codex").join("config.toml"),
+        "[mcp_servers.tavily]\ncommand = \"npx\"\nargs = [\"-y\", \"tavily-mcp\"]\n",
+    )
+    .unwrap();
+    let gemini = env.home.join(".gemini").join("settings.json");
+    fs::create_dir_all(gemini.parent().unwrap()).unwrap();
+    fs::write(
+        &gemini,
+        r#"{"mcpServers":{"tavily":{"command":"npx","args":["-y","tavily-mcp"]}}}"#,
+    )
+    .unwrap();
+    let opencode = env.home.join(".config").join("opencode").join("opencode.json");
+    fs::create_dir_all(opencode.parent().unwrap()).unwrap();
+    fs::write(
+        &opencode,
+        r#"{"mcp":{"tavily":{"type":"local","command":["npx","-y","tavily-mcp"],"enabled":true}}}"#,
+    )
+    .unwrap();
+
+    let graph = ops::refresh_agents_with(&env, &offline).unwrap();
+    assert_eq!(graph.packages.iter().filter(|p| p.name == "tavily").count(), 1);
+    assert_eq!(
+        graph.packages.iter().find(|p| p.name == "tavily").unwrap().kind,
+        icedog_core::model::PackageKind::Mcp
+    );
+    for id in [
+        "agent:codex:global",
+        "agent:gemini-cli:global",
+        "agent:opencode:global",
+    ] {
+        let agent = graph.agents.iter().find(|a| a.id == id).unwrap();
+        assert_eq!(agent.status, "ok", "{id}: {:?}", agent.message);
+        assert!(!agent.configs.is_empty(), "{id} was not bound");
+    }
+
+    let codex: toml::Value = toml::from_str(
+        &fs::read_to_string(env.home.join(".codex").join("config.toml")).unwrap(),
+    )
+    .unwrap();
+    assert!(codex["mcp_servers"].get("tavily").is_none());
+    assert_eq!(codex["mcp_servers"]["icedog-tavily"]["command"].as_str(), Some("npx"));
+
+    let gemini_doc: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&gemini).unwrap()).unwrap();
+    assert!(gemini_doc["mcpServers"].get("tavily").is_none());
+    assert_eq!(gemini_doc["mcpServers"]["icedog-tavily"]["command"], "npx");
+
+    let opencode_doc: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&opencode).unwrap()).unwrap();
+    assert!(opencode_doc["mcp"].get("tavily").is_none());
+    assert_eq!(
+        opencode_doc["mcp"]["icedog-tavily"]["command"],
+        serde_json::json!(["npx", "-y", "tavily-mcp"])
+    );
+    assert_eq!(opencode_doc["mcp"]["icedog-tavily"]["enabled"], true);
+}
+
+#[test]
+fn ignores_skills_only_client_dirs_and_prunes_stale_global_agents() {
+    let (_tmp, env) = make_env();
+    for path in [
+        ".gemini/config/skills/apifox",
+        ".grok/skills/apifox",
+        ".minimax/skills/apifox",
+        ".hermes/skills/apifox",
+        ".copilot/skills/apifox",
+        ".qoder/skills/apifox",
+        ".qoder-cn/skills/apifox",
+        ".codebuddy/skills/apifox",
+        ".workbuddy/skills/apifox",
+    ] {
+        let dir = env.real_home.join(path);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("SKILL.md"), "demo").unwrap();
+    }
+    fs::create_dir_all(env.real_home.join(".claude")).unwrap();
+    fs::create_dir_all(env.real_home.join(".codex")).unwrap();
+
+    let graph = ops::get_graph(&env).unwrap();
+    let ids: Vec<&str> = graph.agents.iter().map(|a| a.id.as_str()).collect();
+    assert!(ids.contains(&"agent:claude-code:global"));
+    assert!(ids.contains(&"agent:codex:global"));
+    for client in [
+        "gemini-cli", "antigravity", "grok-build", "minimax-code", "hermes",
+        "copilot", "qoder", "codebuddy", "workbuddy",
+    ] {
+        assert!(
+            !ids.contains(&format!("agent:{client}:global").as_str()),
+            "{client} should not be detected from skills-only directory"
+        );
+    }
+
+    // The self MCP is bound to detected agents only; once a client is no
+    // longer detected its agent (holding only that auto binding) is pruned.
+    let command = std::path::Path::new("C:/icedog/icedog-desktop.exe");
+    ops::register_self_mcp(&env, command);
+    fs::remove_dir_all(env.real_home.join(".codex")).unwrap();
+    let graph = ops::get_graph(&env).unwrap();
+    assert!(graph.agents.iter().any(|a| a.id == "agent:claude-code:global"));
+    assert!(!graph.agents.iter().any(|a| a.id == "agent:codex:global"));
+    // A later write persists the pruned state.
+    ops::set_config_enabled(&env, "icedog-default", true).unwrap();
+    let saved = fs::read_to_string(env.paths.state_file()).unwrap();
+    assert!(!saved.contains("codex:global"), "{saved}");
+}
+
+#[cfg(windows)]
+#[test]
+fn inspect_skill_links_while_another_reader_holds_them() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let (tmp, env) = make_env();
+    let skill_src = tmp.path().join("src-skill");
+    write_skill(&skill_src, "demo");
+    let project = tmp.path().join("project");
+    fs::create_dir_all(&project).unwrap();
+    ops::import_package(
+        &env,
+        &skill_src.to_string_lossy(),
+        Some("demo".to_string()),
+        None,
+    )
+    .unwrap();
+    ops::add_project_agent(&env, &project.to_string_lossy()).unwrap();
+    let agent_id = format!(
+        "{}:project:{}",
+        icedog_core::adapters::CLIENT_ALL,
+        icedog_core::store::path_string(&project.canonicalize().unwrap())
+    );
+    ops::create_config(&env, "cfg", "demo").unwrap();
+    ops::bind_agent_config(&env, &agent_id, "cfg").unwrap();
+
+    let link = project.join(".claude").join("skills").join("demo");
+    // A concurrent icedog inspection holds the reparse point open with shared
+    // access; exclusive opens would fail with a sharing violation.
+    let _held = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(0x0200_0000 | 0x0020_0000) // FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT
+        .open(&link)
+        .unwrap();
+
+    let graph = ops::get_graph(&env).unwrap();
+    let agent = graph
+        .agents
+        .iter()
+        .find(|a| a.id == format!("agent:{agent_id}"))
+        .unwrap();
+    assert_eq!(agent.status, "ok", "{:?}", agent.message);
+}
+
+#[test]
+fn claude_plugins_list_and_toggle_native_config() {
+    let (tmp, mut env) = make_env();
+    // Pin kimi_root away from KIMI_CODE_HOME so the test never touches real config.
+    env.sandbox = Some(env.home.clone());
+    fs::create_dir_all(env.real_home.join(".claude")).unwrap();
+    let root = env.home.join(".claude");
+    let plugin_dir = root.join("plugins/cache/demo/market/demo/1.2.0");
+    fs::create_dir_all(plugin_dir.join(".claude-plugin")).unwrap();
+    fs::write(
+        plugin_dir.join(".claude-plugin/plugin.json"),
+        r#"{"name":"Demo Plugin","version":"1.2.0","description":"demo desc"}"#,
+    )
+    .unwrap();
+    fs::create_dir_all(root.join("plugins")).unwrap();
+    fs::write(
+        root.join("plugins/installed_plugins.json"),
+        serde_json::json!({
+            "version": 2,
+            "plugins": {
+                "demo@market": [{
+                    "scope": "user",
+                    "installPath": plugin_dir.to_string_lossy(),
+                    "version": "1.2.0"
+                }]
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        root.join("settings.json"),
+        r#"{"model":"opus","enabledPlugins":{"other@m":true}}"#,
+    )
+    .unwrap();
+
+    let listed = ops::agent_plugins(&env, "claude-code:global").unwrap();
+    assert!(listed.supported);
+    assert_eq!(listed.plugins.len(), 1);
+    assert_eq!(listed.plugins[0].id, "demo@market");
+    assert_eq!(listed.plugins[0].name, "Demo Plugin");
+    assert_eq!(listed.plugins[0].version.as_deref(), Some("1.2.0"));
+    assert_eq!(listed.plugins[0].description.as_deref(), Some("demo desc"));
+    assert!(!listed.plugins[0].enabled);
+
+    let toggled = ops::set_agent_plugin_enabled(&env, "claude-code:global", "demo@market", true).unwrap();
+    assert!(toggled.plugins[0].enabled);
+    let settings: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(root.join("settings.json")).unwrap()).unwrap();
+    assert_eq!(settings["model"], "opus");
+    assert_eq!(settings["enabledPlugins"]["other@m"], true);
+    assert_eq!(settings["enabledPlugins"]["demo@market"], true);
+
+    let err = ops::set_agent_plugin_enabled(&env, "claude-code:global", "missing@m", false).unwrap_err();
+    assert!(err.to_string().contains("plugin not found: missing@m"), "{err}");
+
+    // Project agents and clients without a plugin registry are unsupported.
+    let project = tmp.path().join("project");
+    fs::create_dir_all(&project).unwrap();
+    ops::add_project_agent(&env, &project.to_string_lossy()).unwrap();
+    let project_id = format!(
+        "{}:project:{}",
+        icedog_core::adapters::CLIENT_ALL,
+        icedog_core::store::path_string(&project.canonicalize().unwrap())
+    );
+    assert!(!ops::agent_plugins(&env, &project_id).unwrap().supported);
+}
+
+#[test]
+fn kimi_plugins_list_and_toggle_native_config() {
+    let (_tmp, mut env) = make_env();
+    env.sandbox = Some(env.home.clone());
+    fs::create_dir_all(env.real_home.join(".kimi-code")).unwrap();
+    let root = env.home.join(".kimi-code");
+    let plugin_dir = root.join("plugins/managed/demo");
+    fs::create_dir_all(&plugin_dir).unwrap();
+    fs::write(
+        plugin_dir.join("kimi.plugin.json"),
+        r#"{"name":"Demo","version":"0.3.0","description":"kimi demo"}"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("plugins/installed.json"),
+        serde_json::json!({
+            "version": 1,
+            "plugins": [{
+                "id": "demo",
+                "root": plugin_dir.to_string_lossy(),
+                "source": "github",
+                "enabled": true
+            }, {
+                "id": "bare",
+                "root": plugin_dir.to_string_lossy()
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let listed = ops::agent_plugins(&env, "kimi-code:global").unwrap();
+    assert!(listed.supported);
+    assert_eq!(listed.plugins.len(), 2);
+    assert_eq!(listed.plugins[0].name, "Demo");
+    assert_eq!(listed.plugins[0].version.as_deref(), Some("0.3.0"));
+    assert!(listed.plugins[0].enabled);
+    assert!(!listed.plugins[1].enabled);
+
+    let toggled = ops::set_agent_plugin_enabled(&env, "kimi-code:global", "demo", false).unwrap();
+    assert!(!toggled.plugins[0].enabled);
+    let doc: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(root.join("plugins/installed.json")).unwrap()).unwrap();
+    assert_eq!(doc["plugins"][0]["source"], "github");
+    assert_eq!(doc["plugins"][0]["enabled"], false);
+    assert_eq!(doc["plugins"][1]["id"], "bare");
+    assert!(doc["plugins"][1].get("enabled").is_none());
+
+    let err = ops::set_agent_plugin_enabled(&env, "kimi-code:global", "nope", true).unwrap_err();
+    assert!(err.to_string().contains("plugin not found: nope"), "{err}");
+}
+
+#[test]
+fn unsupported_client_reports_no_plugin_support() {
+    let (_tmp, mut env) = make_env();
+    env.sandbox = Some(env.home.clone());
+    fs::create_dir_all(env.real_home.join(".codex")).unwrap();
+    let listed = ops::agent_plugins(&env, "codex:global").unwrap();
+    assert!(!listed.supported);
+    assert!(listed.plugins.is_empty());
+    let err = ops::set_agent_plugin_enabled(&env, "codex:global", "x", true).unwrap_err();
+    assert!(err.to_string().contains("client does not support plugins: codex"), "{err}");
+}
+
+#[test]
+fn opencode_plugins_list_and_toggle_native_config() {
+    let (_tmp, mut env) = make_env();
+    env.sandbox = Some(env.home.clone());
+    fs::create_dir_all(env.real_home.join(".config/opencode")).unwrap();
+    let path = env.home.join(".config/opencode/opencode.json");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, r#"{"theme":"dark","plugins":["a-plugin","-b-plugin"]}"#).unwrap();
+
+    let listed = ops::agent_plugins(&env, "opencode:global").unwrap();
+    assert!(listed.supported);
+    let by_id = |list: &icedog_core::plugins::AgentPlugins, id: &str| {
+        list.plugins.iter().find(|p| p.id == id).cloned()
+    };
+    assert!(by_id(&listed, "a-plugin").unwrap().enabled);
+    assert!(!by_id(&listed, "b-plugin").unwrap().enabled);
+
+    let toggled = ops::set_agent_plugin_enabled(&env, "opencode:global", "a-plugin", false).unwrap();
+    assert!(!by_id(&toggled, "a-plugin").unwrap().enabled);
+    let toggled = ops::set_agent_plugin_enabled(&env, "opencode:global", "b-plugin", true).unwrap();
+    assert!(by_id(&toggled, "b-plugin").unwrap().enabled);
+    let doc: serde_json::Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(doc["theme"], "dark");
+    assert_eq!(doc["plugins"], serde_json::json!(["-a-plugin", "b-plugin"]));
+
+    let err = ops::set_agent_plugin_enabled(&env, "opencode:global", "missing", true).unwrap_err();
+    assert!(err.to_string().contains("plugin not found: missing"), "{err}");
+}
+
+#[test]
+fn gemini_plugins_list_and_toggle_native_config() {
+    let (_tmp, mut env) = make_env();
+    env.sandbox = Some(env.home.clone());
+    fs::create_dir_all(env.real_home.join(".gemini")).unwrap();
+    let ext_dir = env.home.join(".gemini/extensions");
+    for (dir, manifest) in [
+        ("one", r#"{"name":"one","version":"1.0.0","description":"first"}"#),
+        ("two", r#"{"name":"two","version":"2.0.0"}"#),
+    ] {
+        let path = ext_dir.join(dir);
+        fs::create_dir_all(&path).unwrap();
+        fs::write(path.join("gemini-extension.json"), manifest).unwrap();
+    }
+    let enablement = ext_dir.join("extension-enablement.json");
+    fs::write(
+        &enablement,
+        r#"{"two":{"overrides":["!/*"]},"other":{"overrides":["!/proj/*"]}}"#,
+    )
+    .unwrap();
+
+    let listed = ops::agent_plugins(&env, "gemini-cli:global").unwrap();
+    assert!(listed.supported);
+    let one = listed.plugins.iter().find(|p| p.id == "one").unwrap();
+    assert!(one.enabled);
+    assert_eq!(one.version.as_deref(), Some("1.0.0"));
+    assert_eq!(one.description.as_deref(), Some("first"));
+    let two = listed.plugins.iter().find(|p| p.id == "two").unwrap();
+    assert!(!two.enabled);
+
+    let toggled = ops::set_agent_plugin_enabled(&env, "gemini-cli:global", "one", false).unwrap();
+    assert!(!toggled.plugins.iter().find(|p| p.id == "one").unwrap().enabled);
+    let toggled = ops::set_agent_plugin_enabled(&env, "gemini-cli:global", "two", true).unwrap();
+    assert!(toggled.plugins.iter().find(|p| p.id == "two").unwrap().enabled);
+    let doc: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&enablement).unwrap()).unwrap();
+    assert_eq!(doc["one"]["overrides"], serde_json::json!(["!/*"]));
+    assert_eq!(doc["two"]["overrides"], serde_json::json!([]));
+    assert_eq!(doc["other"]["overrides"], serde_json::json!(["!/proj/*"]));
+
+    let err = ops::set_agent_plugin_enabled(&env, "gemini-cli:global", "nope", true).unwrap_err();
+    assert!(err.to_string().contains("plugin not found: nope"), "{err}");
+}
+
+#[test]
+fn pi_plugins_list_and_toggle_native_config() {
+    let (_tmp, mut env) = make_env();
+    env.sandbox = Some(env.home.clone());
+    fs::create_dir_all(env.real_home.join(".pi/agent")).unwrap();
+    let path = env.home.join(".pi/agent/settings.json");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(
+        &path,
+        r#"{"packages":["npm:foo",{"source":"npm:bar","skills":["x"]}]}"#,
+    )
+    .unwrap();
+
+    let listed = ops::agent_plugins(&env, "pi:global").unwrap();
+    assert!(listed.supported);
+    assert_eq!(listed.plugins.len(), 2);
+    assert!(listed.plugins.iter().all(|p| p.enabled));
+
+    let toggled = ops::set_agent_plugin_enabled(&env, "pi:global", "npm:foo", false).unwrap();
+    assert!(!toggled.plugins.iter().find(|p| p.id == "npm:foo").unwrap().enabled);
+    let toggled = ops::set_agent_plugin_enabled(&env, "pi:global", "npm:foo", true).unwrap();
+    assert!(toggled.plugins.iter().find(|p| p.id == "npm:foo").unwrap().enabled);
+    let doc: serde_json::Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(doc["packages"][0], "npm:foo");
+
+    let err = ops::set_agent_plugin_enabled(&env, "pi:global", "missing", true).unwrap_err();
+    assert!(err.to_string().contains("plugin not found: missing"), "{err}");
+}
+
+#[test]
+fn hermes_plugins_list_and_toggle_native_config() {
+    let (_tmp, mut env) = make_env();
+    env.sandbox = Some(env.home.clone());
+    fs::create_dir_all(env.real_home.join(".hermes")).unwrap();
+    let root = env.home.join(".hermes");
+    let plugin_dir = root.join("plugins/demo");
+    fs::create_dir_all(&plugin_dir).unwrap();
+    fs::write(
+        plugin_dir.join("plugin.yaml"),
+        "name: demo-plugin\nversion: 1.0.0\ndescription: demo\n",
+    )
+    .unwrap();
+    let config = root.join("config.yaml");
+    fs::write(
+        &config,
+        "model: x\nplugins:\n  enabled:\n    - demo-plugin\n  entries:\n    sprites:\n      settings:\n        a: 1\n",
+    )
+    .unwrap();
+
+    let listed = ops::agent_plugins(&env, "hermes:global").unwrap();
+    assert!(listed.supported);
+    assert_eq!(listed.plugins.len(), 1);
+    assert_eq!(listed.plugins[0].name, "demo-plugin");
+    assert!(listed.plugins[0].enabled);
+
+    let toggled = ops::set_agent_plugin_enabled(&env, "hermes:global", "demo", false).unwrap();
+    assert!(!toggled.plugins[0].enabled);
+    let saved: serde_yaml::Value = serde_yaml::from_str(&fs::read_to_string(&config).unwrap()).unwrap();
+    assert_eq!(saved["model"].as_str(), Some("x"));
+    assert_eq!(saved["plugins"]["entries"]["sprites"]["settings"]["a"].as_i64(), Some(1));
+    let toggled = ops::set_agent_plugin_enabled(&env, "hermes:global", "demo", true).unwrap();
+    assert!(toggled.plugins[0].enabled);
+
+    let err = ops::set_agent_plugin_enabled(&env, "hermes:global", "nope", true).unwrap_err();
+    assert!(err.to_string().contains("plugin not found: nope"), "{err}");
+}
+
+#[test]
+fn oh_my_pi_plugins_list_and_toggle_native_config() {
+    let (_tmp, mut env) = make_env();
+    env.sandbox = Some(env.home.clone());
+    fs::create_dir_all(env.real_home.join(".omp/agent")).unwrap();
+    let path = env.home.join(".omp/agent/config.yml");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(
+        &path,
+        "extensions:\n  - ./ext/foo.ts\n  - ./ext/bar.ts\ndisabledExtensions:\n  - ./ext/bar.ts\n",
+    )
+    .unwrap();
+
+    let listed = ops::agent_plugins(&env, "oh-my-pi:global").unwrap();
+    assert!(listed.supported);
+    assert!(listed.plugins.iter().find(|p| p.id == "./ext/foo.ts").unwrap().enabled);
+    assert!(!listed.plugins.iter().find(|p| p.id == "./ext/bar.ts").unwrap().enabled);
+
+    let toggled = ops::set_agent_plugin_enabled(&env, "oh-my-pi:global", "./ext/bar.ts", true).unwrap();
+    assert!(toggled.plugins.iter().find(|p| p.id == "./ext/bar.ts").unwrap().enabled);
+    let toggled = ops::set_agent_plugin_enabled(&env, "oh-my-pi:global", "./ext/foo.ts", false).unwrap();
+    assert!(!toggled.plugins.iter().find(|p| p.id == "./ext/foo.ts").unwrap().enabled);
+
+    let err = ops::set_agent_plugin_enabled(&env, "oh-my-pi:global", "missing", true).unwrap_err();
+    assert!(err.to_string().contains("plugin not found: missing"), "{err}");
+}
+
+#[test]
+fn zcode_plugins_list_and_toggle_native_config() {
+    let (_tmp, mut env) = make_env();
+    env.sandbox = Some(env.home.clone());
+    fs::create_dir_all(env.real_home.join(".zcode")).unwrap();
+    let root = env.home.join(".zcode");
+    for (version, tag) in [("0.5.3", "old"), ("0.6.0", "new")] {
+        let dir = root.join("cli/plugins/cache/zcode-plugins-official/demo").join(version);
+        fs::create_dir_all(dir.join(".zcode-plugin")).unwrap();
+        fs::write(
+            dir.join(".zcode-plugin/plugin.json"),
+            format!(r#"{{"name":"Demo","version":"{version}","description":"{tag}"}}"#),
+        )
+        .unwrap();
+    }
+    let config = root.join("cli/config.json");
+    fs::write(
+        &config,
+        r#"{"mcp":{"servers":{}},"enabledPlugins":{"off@other":false}}"#,
+    )
+    .unwrap();
+
+    let listed = ops::agent_plugins(&env, "zcode:global").unwrap();
+    assert!(listed.supported);
+    assert_eq!(listed.plugins.len(), 1);
+    assert_eq!(listed.plugins[0].id, "demo@zcode-plugins-official");
+    assert_eq!(listed.plugins[0].version.as_deref(), Some("0.6.0"));
+    assert_eq!(listed.plugins[0].description.as_deref(), Some("new"));
+    assert!(listed.plugins[0].enabled);
+
+    let toggled = ops::set_agent_plugin_enabled(&env, "zcode:global", "demo@zcode-plugins-official", false).unwrap();
+    assert!(!toggled.plugins[0].enabled);
+    let doc: serde_json::Value = serde_json::from_str(&fs::read_to_string(&config).unwrap()).unwrap();
+    assert!(doc["mcp"]["servers"].is_object());
+    assert_eq!(doc["enabledPlugins"]["off@other"], false);
+    assert_eq!(doc["enabledPlugins"]["demo@zcode-plugins-official"], false);
+
+    let toggled = ops::set_agent_plugin_enabled(&env, "zcode:global", "demo@zcode-plugins-official", true).unwrap();
+    assert!(toggled.plugins[0].enabled);
+    let err = ops::set_agent_plugin_enabled(&env, "zcode:global", "nope@m", true).unwrap_err();
+    assert!(err.to_string().contains("plugin not found: nope@m"), "{err}");
+}

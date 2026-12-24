@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { toast } from "vue-sonner";
 import {
   ChevronDown,
@@ -20,12 +20,16 @@ import {
   deleteAgent,
   deleteConfig,
   deletePackage,
+  getAgentPlugins,
   openAgentDir,
   renameConfig,
+  setAgentPluginEnabled,
   setConfigEnabled,
   setConfigSkillEnabled,
   unbindAgentConfig,
   type AgentNode,
+  type AgentPlugin,
+  type AgentPlugins,
   type ConfigNode,
   type PackageNode,
 } from "@/api";
@@ -173,19 +177,6 @@ const boundProjects = computed(() => {
 });
 
 const boundCount = computed(() => boundAgents.value.length + boundProjects.value.length);
-
-const bindableAgents = computed(() => {
-  const data = nodeData.value;
-  if (!data || data.kind !== "config" || !store.snapshot) return [];
-  return store.snapshot.agents.filter((agent) => {
-    if (agent.scope !== "global") return false;
-    if (agent.configs.includes(data.item.name)) return false;
-    return !agent.configs.some((cfgName) => {
-      const cfg = store.snapshot?.configs.find((c) => c.name === cfgName);
-      return cfg?.package === data.item.package;
-    });
-  });
-});
 
 const agentBoundConfigs = computed(() => {
   const data = nodeData.value;
@@ -339,6 +330,46 @@ async function bindConfigToAgent(agentId: string, config: string) {
 
 async function unbindConfig(agentId: string, config: string) {
   await store.runAction(() => unbindAgentConfig(agentId, config), t("toast.unbound"));
+}
+
+const selectedAgentId = computed(() => {
+  const data = nodeData.value;
+  return data && data.kind === "agent" ? data.item.id.replace("agent:", "") : null;
+});
+const agentPlugins = ref<AgentPlugins | null>(null);
+const togglingPlugin = ref<string | null>(null);
+
+watch(
+  selectedAgentId,
+  async (agentId) => {
+    agentPlugins.value = null;
+    if (!agentId) return;
+    try {
+      const result = await getAgentPlugins(agentId);
+      if (selectedAgentId.value === agentId) agentPlugins.value = result;
+    } catch (err) {
+      if (selectedAgentId.value === agentId) toast.error(localizeError(err));
+    }
+  },
+  { immediate: true },
+);
+
+async function toggleAgentPlugin(plugin: AgentPlugin, enabled: boolean) {
+  const agentId = selectedAgentId.value;
+  if (!agentId || togglingPlugin.value !== null) return;
+  togglingPlugin.value = plugin.id;
+  try {
+    agentPlugins.value = await setAgentPluginEnabled(agentId, plugin.id, enabled);
+    toast.success(
+      t(enabled ? "inspector.pluginEnabledToast" : "inspector.pluginDisabledToast", {
+        name: plugin.name,
+      }),
+    );
+  } catch (err) {
+    toast.error(localizeError(err));
+  } finally {
+    togglingPlugin.value = null;
+  }
 }
 
 async function checkPackageUpdateAction() {
@@ -601,27 +632,6 @@ async function removeApplyEdge() {
               </div>
             </div>
 
-            <div v-if="bindableAgents.length > 0" class="space-y-2">
-              <div class="text-xs font-medium text-muted-foreground">{{ t("inspector.bindToAgent") }}</div>
-              <div
-                v-for="agent in bindableAgents"
-                :key="agent.id"
-                class="flex items-center justify-between gap-2 rounded-md border border-border px-3 py-2"
-              >
-                <div class="min-w-0">
-                  <div class="truncate text-sm">{{ agentDisplayLabel(agent) }}</div>
-                  <div class="font-mono text-[10px] text-muted-foreground">{{ agent.id }}</div>
-                </div>
-                <Button
-                  size="xs"
-                  variant="outline"
-                  @click="bindConfigToAgent(agent.id.replace('agent:', ''), nodeData.item.name)"
-                >
-                  <Link2 class="size-3" /> {{ t("inspector.bind") }}
-                </Button>
-              </div>
-            </div>
-
             <p v-if="boundCount > 0" class="text-[11px] text-muted-foreground">
               {{ t("inspector.unbindBeforeDelete", { count: boundCount }) }}
             </p>
@@ -706,6 +716,51 @@ async function removeApplyEdge() {
                   </div>
                 </template>
               </template>
+            </div>
+
+            <Separator />
+            <div class="space-y-2">
+              <div class="flex items-center justify-between">
+                <div class="text-xs font-medium text-muted-foreground">{{ t("inspector.plugins") }}</div>
+                <Badge v-if="agentPlugins?.supported" variant="secondary">{{ agentPlugins.plugins.length }}</Badge>
+              </div>
+              <template v-if="agentPlugins?.supported">
+                <p class="text-[11px] text-muted-foreground">{{ t("inspector.pluginsHint") }}</p>
+                <div
+                  v-if="agentPlugins.plugins.length === 0"
+                  class="rounded-md border border-dashed border-border px-3 py-4 text-center text-xs text-muted-foreground"
+                >
+                  {{ t("inspector.noPlugins") }}
+                </div>
+                <div
+                  v-for="plugin in agentPlugins.plugins"
+                  :key="plugin.id"
+                  class="flex items-center justify-between gap-1 rounded-md border border-border px-3 py-2"
+                >
+                  <div class="min-w-0 flex-1">
+                    <div class="truncate text-sm">
+                      {{ plugin.name }}
+                      <span v-if="plugin.version" class="text-[11px] text-muted-foreground">v{{ plugin.version }}</span>
+                    </div>
+                    <div class="truncate text-[11px] text-muted-foreground">{{ plugin.id }}</div>
+                    <div v-if="plugin.description" class="line-clamp-2 text-[11px] text-muted-foreground">
+                      {{ plugin.description }}
+                    </div>
+                  </div>
+                  <Switch
+                    :model-value="plugin.enabled"
+                    :disabled="togglingPlugin !== null"
+                    :aria-label="plugin.name"
+                    @update:model-value="(value: boolean) => toggleAgentPlugin(plugin, value)"
+                  />
+                </div>
+              </template>
+              <div
+                v-else-if="agentPlugins"
+                class="rounded-md border border-dashed border-border px-3 py-4 text-center text-xs text-muted-foreground"
+              >
+                {{ t("inspector.pluginsUnsupported") }}
+              </div>
             </div>
 
             <div v-if="agentBindableConfigs.length > 0" class="space-y-2">

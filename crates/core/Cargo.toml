@@ -6,11 +6,14 @@ description = "Core business logic for icedog"
 
 [dependencies]
 dirs = "7.0.0"
+jsonc-parser = { version = "0.34", features = ["cst", "serde", "serde_json"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
+serde_yaml = "0.9.34"
 sha2 = "0.11.3"
 thiserror = "2.0.21"
 toml = "1.2.3"
+toml_edit = "0.25"
 tracing = "0.1"
 tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

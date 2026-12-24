@@ -7,7 +7,7 @@ icedog 是本地 coding agent 的 skill / MCP 集中管理控制台：包统一�
 ## 仓库结构
 
 - `crates/core`：全部业务逻辑。
-  - `model.rs` 数据类型与图快照；`state.rs` 读写 `state.toml`、文件锁、旧版迁移；`store.rs` 导入暂存、digest、来源/启动命令解析；`ops.rs` 所有写操作与 `build_graph`；`adapters.rs` 客户端路径解析、链接、MCP 合并、状态检查。
+  - `model.rs` 数据类型与图快照；`state.rs` 读写 `state.toml`、文件锁、旧版迁移；`store.rs` 导入暂存、digest、来源/启动命令解析；`ops.rs` 所有写操作与 `build_graph`；`adapters.rs` 客户端路径解析、链接、MCP 合并、状态检查；`mcp_config.rs` 各客户端原生 MCP 文件格式（JSON / JSONC / TOML / YAML / DSH profile）与条目投影。
 - `crates/cli`：`icedog` 命令行，clap 解析后直接调用 `ops`。
 - `apps/desktop/src-tauri`：Tauri 命令层薄封装，全部 `async` + `spawn_blocking` 调 `ops`。
 - `apps/desktop/src`：Vue 3 前端。`api.ts` 是 invoke 类型与包装，`stores/graph.ts` Pinia store，`lib/layout.ts` dagre 布局，`lib/i18n.ts` 中英文案与错误本地化，`components/ui` 是 shadcn-vue 生成组件。

@@ -124,10 +124,10 @@ type HelpBlock =
   | { kind: "prompt"; text: string }
   | { kind: "code"; label?: string; text: string }
   | { kind: "list"; items: { text: string; code?: string }[] }
-  | { kind: "kv"; label?: string; items: { name: string; desc: string }[] }
+  | { kind: "kv"; label: string; items: { name: string; desc: string }[]; collapsible?: boolean }
   | { kind: "store" };
 
-const helpSections = computed<{ id: string; title: string; blocks: HelpBlock[] }[]>(() => [
+const helpSections = computed<{ id: string; title: string; group?: string; blocks: HelpBlock[] }[]>(() => [
   {
     id: "install",
     title: t("help.installTitle"),
@@ -144,7 +144,6 @@ const helpSections = computed<{ id: string; title: string; blocks: HelpBlock[] }
       { kind: "p", text: t("help.organize1") },
       { kind: "prompt", text: t("help.organizePrompt") },
       { kind: "p", text: t("help.organize2") },
-      { kind: "p", text: t("help.organize3") },
     ],
   },
   {
@@ -167,11 +166,11 @@ const helpSections = computed<{ id: string; title: string; blocks: HelpBlock[] }
   {
     id: "skill",
     title: t("help.skillTitle"),
+    group: t("help.hostTitle"),
     blocks: [
       { kind: "p", text: t("help.skill1") },
-      { kind: "code", label: t("help.skillLabel"), text: t("help.skillPaths") },
+      { kind: "code", text: t("help.skillPaths") },
       { kind: "p", text: t("help.skill2") },
-      { kind: "p", text: t("help.skill3") },
     ],
   },
   {
@@ -179,19 +178,15 @@ const helpSections = computed<{ id: string; title: string; blocks: HelpBlock[] }
     title: t("help.mcpTitle"),
     blocks: [
       { kind: "p", text: t("help.mcp1") },
-      { kind: "code", label: t("help.mcpStoreLabel"), text: t("help.mcpStorePath") },
+      { kind: "code", text: t("help.mcpPaths") },
       { kind: "p", text: t("help.mcp2") },
-      { kind: "code", label: t("help.mcpLabel"), text: t("help.mcpPaths") },
-      { kind: "p", text: t("help.mcp3") },
     ],
   },
   {
     id: "storage",
     title: t("help.storageTitle"),
     blocks: [
-      { kind: "p", text: t("help.storage1") },
-      { kind: "code", label: t("help.storageLabel"), text: t("help.storageTree") },
-      { kind: "p", text: t("help.storage2") },
+      { kind: "code", text: t("help.storageTree") },
       { kind: "code", text: t("help.storageDirs") },
       { kind: "store" },
       { kind: "p", text: t("help.storage3") },
@@ -202,10 +197,11 @@ const helpSections = computed<{ id: string; title: string; blocks: HelpBlock[] }
     title: t("help.invokeTitle"),
     blocks: [
       { kind: "p", text: t("help.invoke1") },
-      { kind: "code", label: t("help.invokeLabel"), text: t("help.invokeCommands") },
+      { kind: "code", text: t("help.invokeCommands") },
       {
         kind: "kv",
         label: t("help.invokeToolsLabel"),
+        collapsible: true,
         items: [
           { name: "get_status", desc: t("help.mcpGetStatus") },
           { name: "refresh", desc: t("help.mcpRefresh") },
@@ -224,6 +220,7 @@ const helpSections = computed<{ id: string; title: string; blocks: HelpBlock[] }
       {
         kind: "kv",
         label: t("help.invokeCliLabel"),
+        collapsible: true,
         items: [
           { name: "icedog add <source>", desc: t("help.cliAdd") },
           { name: "icedog package list | delete", desc: t("help.cliPackage") },
@@ -239,7 +236,6 @@ const helpSections = computed<{ id: string; title: string; blocks: HelpBlock[] }
           { name: "icedog mcp", desc: t("help.cliMcp") },
         ],
       },
-      { kind: "p", text: t("help.invoke2") },
     ],
   },
 ]);
@@ -396,8 +392,8 @@ onMounted(async () => {
         // ignore when not running inside Tauri
       }
     });
-    unlistenState = await listen("state-changed", () => {
-      void store.refresh();
+    unlistenState = await listen("state-changed", async () => {
+      if (await store.refresh()) fitCanvasView();
     });
     unlistenOpenAgent = await listen<string>("open-agent", (event) => {
       focusAgentNode(event.payload);
@@ -753,8 +749,12 @@ async function refreshLocalAgents() {
   refreshingAgents.value = true;
   try {
     const ok = await store.runAction(() => refreshAgents());
-    if (ok && !agentConnectTarget.value && agentConnectCandidates.value.length === 1) {
-      agentConnectTarget.value = agentConnectCandidates.value[0].id;
+    if (ok) {
+      store.relayout();
+      fitCanvasView();
+      if (!agentConnectTarget.value && agentConnectCandidates.value.length === 1) {
+        agentConnectTarget.value = agentConnectCandidates.value[0].id;
+      }
     }
   } finally {
     refreshingAgents.value = false;
@@ -797,6 +797,21 @@ function toggleMcpGuide(id: string) {
   expandedMcpGuide.value = expandedMcpGuide.value === id ? null : id;
 }
 
+async function copyMcpSnippet(text: string) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast.success(t("settings.mcpCopied"));
+  } catch {
+    toast.error(t("settings.mcpCopyFailed"));
+  }
+}
+
+const allSelfMcpRegistered = computed(
+  () =>
+    mcpStatuses.value.length > 0 &&
+    mcpStatuses.value.every((item) => item.state === "ok" || item.state === "added"),
+);
+
 const mcpGuides = computed<
   { id: string; name: string; hint: string; cli?: string; code: string }[]
 >(() => {
@@ -810,31 +825,65 @@ const mcpGuides = computed<
     }
   }
 }`;
-  const vscode = `{
-  "servers": {
+  const enabledServers = `{
+  "mcpServers": {
     "icedog": {
       "type": "stdio",
       "command": ${quoted},
-      "args": ["mcp"]
+      "args": ["mcp"],
+      "enabled": true
     }
   }
 }`;
-  const vscodeAddMcp = JSON.stringify({ name: "icedog", command: cmd, args: ["mcp"] })
-    .split('"')
-    .join('\\"');
-  const codex = `[mcp_servers.icedog]
-command = ${quoted}
-args = ["mcp"]`;
-  const zed = `{
-  "context_servers": {
+  const antigravity = `{
+  "mcpServers": {
     "icedog": {
-      "command": {
-        "path": ${quoted},
-        "args": ["mcp"]
+      "type": "stdio",
+      "command": ${quoted},
+      "args": ["mcp"],
+      "disabled": false
+    }
+  }
+}`;
+  const opencode = `{
+  "mcp": {
+    "icedog": {
+      "type": "local",
+      "command": [${quoted}, "mcp"],
+      "enabled": true
+    }
+  }
+}`;
+  const hermes = `mcp_servers:
+  icedog:
+    command: ${quoted}
+    args:
+      - mcp
+    enabled: true`;
+  const dsh = `- insert:
+    - id: icedog-mcp-icedog
+      name: "@deepseek-ai/dsh-mcp-client"
+      config:
+        serverName: icedog
+        transport: stdio
+        command: ${quoted}
+        args:
+          - mcp`;
+  const zcode = `{
+  "mcp": {
+    "servers": {
+      "icedog": {
+        "type": "stdio",
+        "command": ${quoted},
+        "args": ["mcp"],
+        "enabled": true
       }
     }
   }
 }`;
+  const codex = `[mcp_servers.icedog]
+command = ${quoted}
+args = ["mcp"]`;
   return [
     {
       id: "claude-code",
@@ -844,17 +893,6 @@ args = ["mcp"]`;
       code: mcpServers,
     },
     { id: "kimi-code", name: "Kimi Code", hint: t("settings.mcpGuides.kimiCode"), code: mcpServers },
-    { id: "cursor", name: "Cursor", hint: t("settings.mcpGuides.cursor"), code: mcpServers },
-    { id: "windsurf", name: "Windsurf", hint: t("settings.mcpGuides.windsurf"), code: mcpServers },
-    {
-      id: "vscode",
-      name: "VS Code (Copilot)",
-      hint: t("settings.mcpGuides.vscode"),
-      cli: `code --add-mcp "${vscodeAddMcp}"`,
-      code: vscode,
-    },
-    { id: "cline", name: "Cline", hint: t("settings.mcpGuides.cline"), code: mcpServers },
-    { id: "roo-code", name: "Roo Code", hint: t("settings.mcpGuides.rooCode"), code: mcpServers },
     {
       id: "codex",
       name: "Codex CLI",
@@ -869,14 +907,31 @@ args = ["mcp"]`;
       cli: `gemini mcp add --scope user icedog "${cmd}" mcp`,
       code: mcpServers,
     },
+    { id: "grok-build", name: "Grok Build", hint: t("settings.mcpGuides.grokBuild"), code: codex },
+    { id: "opencode", name: "OpenCode", hint: t("settings.mcpGuides.opencode"), code: opencode },
+    { id: "hermes", name: "Hermes Agent", hint: t("settings.mcpGuides.hermes"), code: hermes },
+    { id: "pi", name: "Pi", hint: t("settings.mcpGuides.pi"), code: enabledServers },
     {
-      id: "qwen-code",
-      name: "Qwen Code",
-      hint: t("settings.mcpGuides.qwenCode"),
-      cli: `qwen mcp add --scope user icedog "${cmd}" mcp`,
-      code: mcpServers,
+      id: "minimax-code",
+      name: "MiniMax Code",
+      hint: t("settings.mcpGuides.minimaxCode"),
+      code: enabledServers,
     },
-    { id: "zed", name: "Zed", hint: t("settings.mcpGuides.zed"), code: zed },
+    {
+      id: "deepseek-harness",
+      name: "DeepSeek Harness",
+      hint: t("settings.mcpGuides.deepseekHarness"),
+      code: dsh,
+    },
+    {
+      id: "antigravity",
+      name: "Antigravity",
+      hint: t("settings.mcpGuides.antigravity"),
+      code: antigravity,
+    },
+    { id: "oh-my-pi", name: "Oh My Pi", hint: t("settings.mcpGuides.ohMyPi"), code: enabledServers },
+    { id: "zcode", name: "ZCode", hint: t("settings.mcpGuides.zcode"), code: zcode },
+    { id: "cursor", name: "Cursor", hint: t("settings.mcpGuides.cursor"), code: mcpServers },
   ];
 });
 
@@ -918,6 +973,7 @@ function mcpStateLabel(item: SelfMcpStatus) {
 
 watch(settingsOpen, (open) => {
   if (open) void loadSelfMcpStatus();
+  else expandedMcpGuide.value = null;
 });
 
 async function submitConnectAgent() {
@@ -1492,19 +1548,16 @@ async function checkDoctor() {
           </div>
           <SheetDescription>{{ t("settings.description") }}</SheetDescription>
         </SheetHeader>
-        <div class="flex-1 space-y-6 overflow-y-auto p-5">
-          <section>
-            <h3 class="mb-3 text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+        <div class="min-h-0 flex-1 space-y-6 overflow-y-auto p-5">
+          <section class="space-y-2.5">
+            <h3 class="text-xs font-semibold tracking-wide text-foreground">
               {{ t("settings.interface") }}
             </h3>
-            <div class="divide-y divide-border">
-              <div class="flex items-center justify-between gap-3 pb-4">
-                <div>
-                  <div class="text-sm font-medium">{{ t("settings.language") }}</div>
-                  <div class="text-xs text-muted-foreground">{{ t("settings.languageDescription") }}</div>
-                </div>
+            <div class="divide-y divide-border rounded-md border border-border bg-muted/20 px-3">
+              <div class="flex items-center justify-between gap-3 py-2.5">
+                <span class="text-sm font-medium">{{ t("settings.language") }}</span>
                 <Select :model-value="locale" @update:model-value="(value: any) => setLocale(value as Locale)">
-                  <SelectTrigger class="w-[140px]">
+                  <SelectTrigger size="sm" class="w-[140px]">
                     <SelectValue>{{ languageLabel }}</SelectValue>
                   </SelectTrigger>
                   <SelectContent>
@@ -1513,13 +1566,10 @@ async function checkDoctor() {
                   </SelectContent>
                 </Select>
               </div>
-              <div class="flex items-center justify-between gap-3 pt-4">
-                <div>
-                  <div class="text-sm font-medium">{{ t("settings.theme") }}</div>
-                  <div class="text-xs text-muted-foreground">{{ t("settings.themeDescription") }}</div>
-                </div>
+              <div class="flex items-center justify-between gap-3 py-2.5">
+                <span class="text-sm font-medium">{{ t("settings.theme") }}</span>
                 <Select :model-value="theme" @update:model-value="(value: any) => setTheme(value as Theme)">
-                  <SelectTrigger class="w-[140px]">
+                  <SelectTrigger size="sm" class="w-[140px]">
                     <SelectValue>{{ themeLabel }}</SelectValue>
                   </SelectTrigger>
                   <SelectContent>
@@ -1532,104 +1582,161 @@ async function checkDoctor() {
             </div>
           </section>
 
-          <section>
-            <h3 class="mb-3 text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-              {{ t("settings.mcp") }}
-            </h3>
-            <p class="text-xs leading-relaxed text-muted-foreground">
-              {{ t("settings.mcpDescription") }}
-            </p>
-            <div class="mt-3 flex items-center justify-between gap-2">
-              <span class="text-xs font-medium">{{ t("settings.mcpStatus") }}</span>
+          <section class="space-y-3">
+            <div class="space-y-1">
+              <h3 class="text-xs font-semibold tracking-wide text-foreground">
+                {{ t("settings.mcp") }}
+              </h3>
+              <p class="text-xs leading-relaxed text-muted-foreground">
+                {{ t("settings.mcpDescription") }}
+              </p>
+            </div>
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-xs font-medium text-foreground">{{ t("settings.mcpStatus") }}</span>
               <Button
                 variant="outline"
                 size="sm"
-                class="h-7 px-2 text-xs"
+                class="h-7 px-2.5 text-xs"
                 :disabled="mcpLoading"
                 @click="submitRegisterSelfMcp"
               >
-                {{ t("settings.mcpRegister") }}
+                <RefreshCw v-if="mcpLoading" class="size-3 animate-spin" />
+                {{ t(allSelfMcpRegistered ? "settings.mcpReRegister" : "settings.mcpRegister") }}
               </Button>
             </div>
-            <ul v-if="mcpStatuses.length > 0" class="mt-2 space-y-2">
+            <ul
+              v-if="mcpStatuses.length > 0"
+              class="divide-y divide-border overflow-hidden rounded-md border border-border bg-muted/20"
+            >
               <li
                 v-for="item in mcpStatuses"
                 :key="item.client"
-                class="rounded-md border border-border px-3 py-2 text-xs"
+                class="px-3 py-2 text-xs"
               >
                 <div class="flex items-center justify-between gap-2">
-                  <span class="flex items-center gap-1.5">
+                  <span class="flex min-w-0 items-center gap-1.5">
                     <AgentLogo :client="item.client" class="size-3.5 shrink-0" />
-                    <span class="font-medium">{{ item.clientLabel }}</span>
+                    <span class="truncate font-medium">{{ item.clientLabel }}</span>
                   </span>
                   <span
-                    class="text-[11px]"
+                    class="flex shrink-0 items-center gap-1.5 text-[11px]"
                     :class="
                       item.state === 'ok' || item.state === 'added'
                         ? 'text-foreground'
                         : item.state === 'missing'
-                          ? 'text-muted-foreground'
+                          ? 'text-amber-600 dark:text-amber-400'
                           : 'text-destructive'
                     "
                   >
+                    <span
+                      class="size-1.5 rounded-full"
+                      :class="
+                        item.state === 'ok' || item.state === 'added'
+                          ? 'bg-green-500'
+                          : item.state === 'missing'
+                            ? 'bg-amber-500'
+                            : 'bg-destructive'
+                      "
+                    />
                     {{ mcpStateLabel(item) }}
                   </span>
                 </div>
-                <div class="mt-1 truncate font-mono text-[10px] text-muted-foreground" :title="item.path">
+                <div class="mt-0.5 truncate font-mono text-[10px] text-muted-foreground" :title="item.path">
                   {{ item.path }}
                 </div>
-                <div v-if="item.message" class="mt-1 break-all text-[10px] text-muted-foreground">
-                  {{ item.message }}
+                <div v-if="item.message" class="mt-0.5 break-all text-[10px] text-muted-foreground">
+                  {{ localizeError(item.message) }}
                 </div>
               </li>
             </ul>
-            <p v-else-if="!mcpLoading" class="mt-2 text-xs text-muted-foreground">
+            <p
+              v-else-if="mcpLoading"
+              class="rounded-md border border-dashed border-border px-3 py-2.5 text-xs text-muted-foreground"
+            >
+              {{ t("settings.mcpLoading") }}
+            </p>
+            <p
+              v-else
+              class="rounded-md border border-dashed border-border px-3 py-2.5 text-xs text-muted-foreground"
+            >
               {{ t("settings.mcpNoAgents") }}
             </p>
-            <div class="mt-4 text-xs font-medium">{{ t("settings.mcpManual") }}</div>
-            <div class="mt-1.5 divide-y divide-border overflow-hidden rounded-md border border-border">
-              <div v-for="guide in mcpGuides" :key="guide.id">
-                <button
-                  type="button"
-                  class="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs font-medium transition-colors hover:bg-accent"
-                  :aria-expanded="expandedMcpGuide === guide.id"
-                  @click="toggleMcpGuide(guide.id)"
-                >
-                  <span class="flex min-w-0 items-center gap-2">
-                    <AgentLogo :client="guide.id" class="size-4 shrink-0" />
-                    <span>{{ guide.name }}</span>
-                  </span>
-                  <ChevronDown
-                    class="size-3.5 shrink-0 text-muted-foreground transition-transform"
-                    :class="expandedMcpGuide === guide.id && 'rotate-180'"
-                  />
-                </button>
-                <div
-                  v-if="expandedMcpGuide === guide.id"
-                  class="space-y-2 border-t border-border bg-muted/20 px-3 py-2.5"
-                >
-                  <p class="text-[11px] leading-relaxed text-muted-foreground">{{ guide.hint }}</p>
-                  <div v-if="guide.cli" class="space-y-1">
-                    <div class="text-[10px] font-medium text-muted-foreground">
-                      {{ t("settings.mcpCli") }}
+            <details class="group overflow-hidden rounded-md border border-border">
+              <summary
+                class="flex cursor-pointer list-none items-center justify-between bg-muted/20 px-3 py-2 text-xs font-medium text-foreground transition-colors select-none hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden"
+              >
+                <span>{{ t("settings.mcpManual", { count: mcpGuides.length }) }}</span>
+                <ChevronDown
+                  class="size-3.5 shrink-0 text-muted-foreground transition-transform group-open:rotate-180"
+                />
+              </summary>
+              <div class="divide-y divide-border border-t border-border">
+                <div v-for="guide in mcpGuides" :key="guide.id">
+                  <button
+                    type="button"
+                    class="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left text-xs font-medium transition-colors hover:bg-accent"
+                    :aria-expanded="expandedMcpGuide === guide.id"
+                    @click="toggleMcpGuide(guide.id)"
+                  >
+                    <span class="flex min-w-0 items-center gap-2">
+                      <AgentLogo :client="guide.id" class="size-4 shrink-0" />
+                      <span>{{ guide.name }}</span>
+                    </span>
+                    <ChevronDown
+                      class="size-3.5 shrink-0 text-muted-foreground transition-transform"
+                      :class="expandedMcpGuide === guide.id && 'rotate-180'"
+                    />
+                  </button>
+                  <div
+                    v-if="expandedMcpGuide === guide.id"
+                    class="space-y-2 border-t border-border bg-muted/20 px-3 py-2.5"
+                  >
+                    <p class="text-[11px] leading-relaxed text-muted-foreground">{{ guide.hint }}</p>
+                    <div v-if="guide.cli" class="space-y-1">
+                      <div class="flex items-center justify-between gap-2">
+                        <span class="text-[10px] font-medium text-muted-foreground">
+                          {{ t("settings.mcpCli") }}
+                        </span>
+                        <button
+                          type="button"
+                          class="inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                          @click="copyMcpSnippet(guide.cli!)"
+                        >
+                          <Copy class="size-3" />
+                          {{ t("settings.mcpCopy") }}
+                        </button>
+                      </div>
+                      <pre
+                        class="overflow-x-auto rounded-md border border-border bg-muted/40 px-2.5 py-2 font-mono text-[10px] leading-relaxed"
+                      >{{ guide.cli }}</pre>
                     </div>
-                    <pre
-                      class="overflow-x-auto rounded-md border border-border bg-muted/40 px-2.5 py-2 font-mono text-[10px] leading-relaxed"
-                    >{{ guide.cli }}</pre>
-                  </div>
-                  <div class="space-y-1">
-                    <div class="text-[10px] font-medium text-muted-foreground">
-                      {{ t("settings.mcpConfig") }}
+                    <div class="space-y-1">
+                      <div class="flex items-center justify-between gap-2">
+                        <span class="text-[10px] font-medium text-muted-foreground">
+                          {{ t("settings.mcpConfig") }}
+                        </span>
+                        <button
+                          type="button"
+                          class="inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                          @click="copyMcpSnippet(guide.code)"
+                        >
+                          <Copy class="size-3" />
+                          {{ t("settings.mcpCopy") }}
+                        </button>
+                      </div>
+                      <pre
+                        class="overflow-x-auto rounded-md border border-border bg-muted/40 px-2.5 py-2 font-mono text-[10px] leading-relaxed"
+                      >{{ guide.code }}</pre>
                     </div>
-                    <pre
-                      class="overflow-x-auto rounded-md border border-border bg-muted/40 px-2.5 py-2 font-mono text-[10px] leading-relaxed"
-                    >{{ guide.code }}</pre>
                   </div>
                 </div>
               </div>
-            </div>
-            <p class="mt-3 text-xs leading-relaxed text-muted-foreground">
-              {{ t("settings.mcpNote") }}
+              <p class="border-t border-border bg-muted/20 px-3 py-2 text-[11px] leading-relaxed text-muted-foreground">
+                {{ t("settings.mcpNote") }}
+              </p>
+            </details>
+            <p class="text-[11px] leading-relaxed text-muted-foreground">
+              {{ t("settings.mcpManualHint") }}
             </p>
           </section>
         </div>
@@ -1683,6 +1790,12 @@ async function checkDoctor() {
         </SheetHeader>
         <div class="flex-1 space-y-6 overflow-y-auto p-5">
           <section v-for="section in helpSections" :key="section.id" class="space-y-2.5">
+            <h2
+              v-if="section.group"
+              class="border-b border-border pb-1.5 text-sm font-semibold text-foreground"
+            >
+              {{ section.group }}
+            </h2>
             <h3 class="text-xs font-semibold tracking-wide text-foreground">{{ section.title }}</h3>
             <template v-for="(block, index) in section.blocks" :key="index">
               <p
@@ -1717,11 +1830,19 @@ async function checkDoctor() {
                   >{{ item.code }}</pre>
                 </li>
               </ul>
-              <div v-else-if="block.kind === 'kv'" class="space-y-1">
-                <div v-if="block.label" class="text-[11px] text-muted-foreground">
-                  {{ block.label }}
-                </div>
-                <div class="divide-y divide-border rounded-md border border-border bg-muted/40">
+              <details
+                v-else-if="block.kind === 'kv'"
+                class="group rounded-md border border-border bg-muted/40"
+              >
+                <summary
+                  class="flex cursor-pointer list-none items-center justify-between px-3 py-2 text-xs font-medium text-foreground select-none [&::-webkit-details-marker]:hidden"
+                >
+                  <span>{{ block.label }}</span>
+                  <ChevronDown
+                    class="size-3.5 shrink-0 text-muted-foreground transition-transform group-open:rotate-180"
+                  />
+                </summary>
+                <div class="divide-y divide-border border-t border-border">
                   <div
                     v-for="item in block.items"
                     :key="item.name"
@@ -1735,7 +1856,7 @@ async function checkDoctor() {
                     </span>
                   </div>
                 </div>
-              </div>
+              </details>
               <div v-else-if="block.kind === 'store'" class="space-y-1">
                 <div class="text-[11px] text-muted-foreground">{{ t("help.storageOpen") }}</div>
                 <button
@@ -1823,22 +1944,27 @@ async function checkDoctor() {
 .is-connecting,
 .is-connecting *,
 .is-connecting .vue-flow__pane::before {
-  cursor: grabbing !important;
+  cursor: pointer !important;
 }
 .is-pan-pressed .vue-flow__pane,
 .is-pan-pressed .vue-flow__pane::before {
-  cursor: grabbing !important;
+  cursor: pointer !important;
 }
 .vue-flow__pane,
-.vue-flow__pane::before {
-  cursor: grab;
+.vue-flow__pane::before,
+.vue-flow__pane.draggable::before {
+  cursor: pointer;
 }
 .vue-flow__pane.dragging::before {
-  cursor: grabbing;
+  cursor: pointer;
 }
 .vue-flow__node,
 .vue-flow__node.selectable,
-.vue-flow__node.draggable {
+.vue-flow__node.draggable,
+.vue-flow__node.draggable.dragging {
+  cursor: default;
+}
+.vue-flow__nodesselection-rect {
   cursor: default;
 }
 .vue-flow__node .vue-flow__handle:not(.icedog-tail-handle) {
@@ -1872,7 +1998,7 @@ html.dark {
   height: 20px;
   border: none;
   background: transparent;
-  cursor: grab;
+  cursor: pointer;
 }
 .vue-flow__handle.icedog-tail-handle::after {
   content: "";
@@ -1899,7 +2025,7 @@ html.dark {
     0 0 16px color-mix(in oklab, var(--foreground) 14%, transparent);
 }
 .vue-flow__handle.icedog-tail-handle:hover {
-  cursor: grab;
+  cursor: pointer;
 }
 .vue-flow__controls-button svg,
 .vue-flow__controls-help svg {

@@ -1,12 +1,24 @@
 use crate::error::{CoreError, Result};
+use crate::mcp_config::{self, EntryStyle, FileKind, NativeMcp};
 use crate::model::{Agent, AgentScope, PackageKind, State};
-use crate::state::{atomic_write, IcedogPaths};
+use crate::state::IcedogPaths;
 use crate::store;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 pub const CLIENT_KIMI: &str = "kimi-code";
 pub const CLIENT_CLAUDE: &str = "claude-code";
+pub const CLIENT_CODEX: &str = "codex";
+pub const CLIENT_GEMINI: &str = "gemini-cli";
+pub const CLIENT_GROK: &str = "grok-build";
+pub const CLIENT_OPENCODE: &str = "opencode";
+pub const CLIENT_HERMES: &str = "hermes";
+pub const CLIENT_PI: &str = "pi";
+pub const CLIENT_MINIMAX: &str = "minimax-code";
+pub const CLIENT_DSH: &str = "deepseek-harness";
+pub const CLIENT_ANTIGRAVITY: &str = "antigravity";
+pub const CLIENT_OMP: &str = "oh-my-pi";
+pub const CLIENT_ZCODE: &str = "zcode";
 /// Client of project-scoped agents: applies to every supported client.
 pub const CLIENT_ALL: &str = "*";
 pub const MCP_KEY_PREFIX: &str = "icedog-";
@@ -86,8 +98,32 @@ impl AdapterEnv {
     }
 }
 
-pub fn supported_clients() -> [&'static str; 2] {
-    [CLIENT_KIMI, CLIENT_CLAUDE]
+const CLIENTS: &[&str] = &[
+    CLIENT_KIMI,
+    CLIENT_CLAUDE,
+    CLIENT_CODEX,
+    CLIENT_GEMINI,
+    CLIENT_GROK,
+    CLIENT_OPENCODE,
+    CLIENT_HERMES,
+    CLIENT_PI,
+    CLIENT_MINIMAX,
+    CLIENT_DSH,
+    CLIENT_ANTIGRAVITY,
+    CLIENT_OMP,
+    CLIENT_ZCODE,
+];
+
+/// Clients with project-level skill/MCP conventions; project agents only write
+/// to these.
+const PROJECT_CLIENTS: &[&str] = &[CLIENT_KIMI, CLIENT_CLAUDE];
+
+pub fn supported_clients() -> &'static [&'static str] {
+    CLIENTS
+}
+
+pub fn project_clients() -> &'static [&'static str] {
+    PROJECT_CLIENTS
 }
 
 pub fn is_supported_client(client: &str) -> bool {
@@ -98,20 +134,147 @@ pub fn client_label(client: &str) -> &str {
     match client {
         CLIENT_KIMI => "Kimi Code",
         CLIENT_CLAUDE => "Claude Code",
+        CLIENT_CODEX => "Codex",
+        CLIENT_GEMINI => "Gemini CLI",
+        CLIENT_GROK => "Grok Build",
+        CLIENT_OPENCODE => "OpenCode",
+        CLIENT_HERMES => "Hermes Agent",
+        CLIENT_PI => "Pi",
+        CLIENT_MINIMAX => "MiniMax Code",
+        CLIENT_DSH => "DeepSeek Harness",
+        CLIENT_ANTIGRAVITY => "Antigravity",
+        CLIENT_OMP => "Oh My Pi",
+        CLIENT_ZCODE => "ZCode",
         CLIENT_ALL => "项目",
         _ => client,
     }
 }
 
+fn env_dir(env: &AdapterEnv, vars: &[&str]) -> Option<PathBuf> {
+    if env.sandbox.is_some() {
+        return None;
+    }
+    vars.iter().find_map(|var| {
+        std::env::var_os(var)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+    })
+}
+
+fn hermes_platform_dir(home: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        home.join("AppData").join("Local").join("hermes")
+    }
+    #[cfg(not(windows))]
+    {
+        home.join(".hermes")
+    }
+}
+
+fn hermes_root(env: &AdapterEnv) -> PathBuf {
+    if let Some(dir) = env_dir(env, &["HERMES_HOME"]) {
+        return dir;
+    }
+    #[cfg(windows)]
+    {
+        let platform = hermes_platform_dir(&env.real_home);
+        if !platform.exists() && env.real_home.join(".hermes").exists() {
+            return env.home.join(".hermes");
+        }
+    }
+    hermes_platform_dir(&env.home)
+}
+
+pub(crate) fn client_root(env: &AdapterEnv, client: &str) -> Result<PathBuf> {
+    Ok(match client {
+        CLIENT_CLAUDE => env.home.join(".claude"),
+        CLIENT_KIMI => env.kimi_root(),
+        CLIENT_CODEX => env.home.join(".codex"),
+        CLIENT_GEMINI => env.home.join(".gemini"),
+        CLIENT_GROK => env.home.join(".grok"),
+        CLIENT_OPENCODE => env.home.join(".config").join("opencode"),
+        CLIENT_HERMES => hermes_root(env),
+        CLIENT_PI => env_dir(env, &["PI_CODING_AGENT_DIR"])
+            .unwrap_or_else(|| env.home.join(".pi").join("agent")),
+        CLIENT_MINIMAX => env_dir(env, &["MINIMAX_DATA_DIR", "MAVIS_DATA_DIR"])
+            .unwrap_or_else(|| env.home.join(".minimax")),
+        CLIENT_DSH => env_dir(env, &["DSH_HOME"]).unwrap_or_else(|| env.home.join(".dsh")),
+        CLIENT_ANTIGRAVITY => env.home.join(".gemini").join("config"),
+        CLIENT_OMP => env.home.join(".omp").join("agent"),
+        CLIENT_ZCODE => env.home.join(".zcode"),
+        other => return Err(CoreError::msg(format!("unsupported client: {other}"))),
+    })
+}
+
+/// Whether a client directory holds anything besides `skills/` trees.
+///
+/// External skill installers create `<client>/skills/` (or nested config
+/// folders that only contain `skills/`) even when the agent itself is not
+/// installed, so a directory with nothing but skills does not count as a
+/// detected agent. An empty root still counts, matching the plain
+/// "config dir exists" heuristic for freshly initialized clients.
+fn has_client_data(dir: &Path, allow_empty: bool) -> bool {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    let entries: Vec<_> = entries.flatten().collect();
+    if entries.is_empty() {
+        return allow_empty;
+    }
+    entries.iter().any(|entry| {
+        if entry.file_name() == "skills" {
+            return false;
+        }
+        let path = entry.path();
+        if is_link_entry(&path) {
+            return true;
+        }
+        if path.is_dir() {
+            return has_client_data(&path, false);
+        }
+        true
+    })
+}
+
+fn client_dir_detected(dir: &Path) -> bool {
+    dir.is_dir() && has_client_data(dir, true)
+}
+
+fn detect_global_client(env: &AdapterEnv, client: &str) -> bool {
+    let real = &env.real_home;
+    match client {
+        CLIENT_CLAUDE => {
+            client_dir_detected(&real.join(".claude")) || real.join(".claude.json").exists()
+        }
+        CLIENT_KIMI => client_dir_detected(&real.join(".kimi-code")),
+        CLIENT_CODEX => client_dir_detected(&real.join(".codex")),
+        CLIENT_GEMINI => client_dir_detected(&real.join(".gemini")),
+        CLIENT_GROK => client_dir_detected(&real.join(".grok")),
+        CLIENT_OPENCODE => client_dir_detected(&real.join(".config").join("opencode")),
+        CLIENT_HERMES => {
+            client_dir_detected(&real.join(".hermes")) || client_dir_detected(&hermes_platform_dir(real))
+        }
+        CLIENT_PI => client_dir_detected(&real.join(".pi").join("agent")),
+        CLIENT_MINIMAX => client_dir_detected(&real.join(".minimax")),
+        CLIENT_DSH => client_dir_detected(&real.join(".dsh")),
+        CLIENT_ANTIGRAVITY => {
+            client_dir_detected(&real.join(".gemini").join("antigravity-cli"))
+                || client_dir_detected(&real.join(".gemini").join("antigravity"))
+                || client_dir_detected(&real.join(".gemini").join("config"))
+        }
+        CLIENT_OMP => client_dir_detected(&real.join(".omp").join("agent")),
+        CLIENT_ZCODE => client_dir_detected(&real.join(".zcode")),
+        _ => false,
+    }
+}
+
 pub fn detect_global_clients(env: &AdapterEnv) -> Vec<&'static str> {
-    let mut clients = Vec::new();
-    if env.real_home.join(".kimi-code").exists() {
-        clients.push(CLIENT_KIMI);
-    }
-    if env.real_home.join(".claude").exists() || env.real_home.join(".claude.json").exists() {
-        clients.push(CLIENT_CLAUDE);
-    }
-    clients
+    supported_clients()
+        .iter()
+        .copied()
+        .filter(|client| detect_global_client(env, client))
+        .collect()
 }
 
 fn global_agent(client: &str) -> Agent {
@@ -124,20 +287,12 @@ fn global_agent(client: &str) -> Agent {
 }
 
 fn is_link_entry(path: &Path) -> bool {
-    if fs::symlink_metadata(path)
+    // Rust reports junctions as symlinks too. `junction::exists` opens with
+    // share_mode(0), so a concurrent inspection fails and a managed link looks
+    // like a plain directory.
+    fs::symlink_metadata(path)
         .map(|meta| meta.file_type().is_symlink())
         .unwrap_or(false)
-    {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        junction::exists(path).unwrap_or(false)
-    }
-    #[cfg(not(windows))]
-    {
-        false
-    }
 }
 
 /// Existing skill directories under the client's global skill dir that icedog
@@ -174,26 +329,23 @@ pub fn unmanaged_global_mcps(
     env: &AdapterEnv,
     client: &str,
 ) -> Result<Vec<(String, serde_json::Value)>> {
-    let agent = global_agent(client);
-    let path = mcp_config_path_for(env, &agent, client)?;
-    let Some(doc) = read_mcp_doc(&path)? else {
+    let target = global_mcp_target(env, client)?;
+    let Some(entries) = mcp_config::read_entries(&target)? else {
         return Ok(Vec::new());
     };
-    let Some(servers) = doc.get("mcpServers").and_then(|value| value.as_object()) else {
-        return Ok(Vec::new());
-    };
-    Ok(servers
+    Ok(entries
         .iter()
         .filter(|(key, _)| !key.starts_with(MCP_KEY_PREFIX) && key.as_str() != SELF_MCP_KEY)
-        .map(|(key, value)| (key.clone(), value.clone()))
+        .map(|(key, value)| (key.clone(), mcp_config::parse_entry(target.style, value)))
         .collect())
 }
 
-fn matches_self_mcp(existing: &serde_json::Value, command: &Path) -> bool {
+fn matches_self_mcp(style: EntryStyle, existing: &serde_json::Value, command: &Path) -> bool {
+    let manifest = mcp_config::parse_entry(style, existing);
     let expected = serde_json::json!([ "mcp" ]);
-    existing.get("command").and_then(|value| value.as_str())
+    manifest.get("command").and_then(|value| value.as_str())
         == Some(store::path_string(command).as_str())
-        && existing.get("args") == Some(&expected)
+        && manifest.get("args") == Some(&expected)
 }
 
 fn self_mcp_for_client(env: &AdapterEnv, client: &str, command: &Path) -> SelfMcpStatus {
@@ -204,43 +356,32 @@ fn self_mcp_for_client(env: &AdapterEnv, client: &str, command: &Path) -> SelfMc
         state: "error".to_string(),
         message: None,
     };
-    let path = match global_mcp_config_path(env, client) {
-        Ok(path) => path,
+    let target = match global_mcp_target(env, client) {
+        Ok(target) => target,
         Err(err) => {
             status.message = Some(err.to_string());
             return status;
         }
     };
-    status.path = store::path_string(&path);
-    let doc = match read_mcp_doc(&path) {
-        Ok(Some(doc)) => doc,
-        Ok(None) => serde_json::json!({}),
+    status.path = store::path_string(&target.path);
+    let entries = match mcp_config::read_entries(&target) {
+        Ok(entries) => entries.unwrap_or_default(),
         Err(err) => {
             status.state = "conflict".to_string();
             status.message = Some(err.to_string());
             return status;
         }
     };
-    if doc
-        .get("mcpServers")
-        .is_some_and(|servers| !servers.is_object())
-    {
-        status.state = "conflict".to_string();
-        status.message = Some(format!("mcpServers must be an object in {}", path.display()));
-        return status;
-    }
-    let existing = doc
-        .get("mcpServers")
-        .and_then(|servers| servers.get(SELF_MCP_KEY));
-    match existing {
-        Some(entry) if matches_self_mcp(entry, command) => {
+    match entries.get(SELF_MCP_KEY) {
+        Some(entry) if matches_self_mcp(target.style, entry, command) => {
             status.state = "ok".to_string();
         }
         Some(entry) => {
             status.state = "conflict".to_string();
+            let manifest = mcp_config::parse_entry(target.style, entry);
             status.message = Some(format!(
                 "command: {}",
-                entry.get("command").and_then(|value| value.as_str()).unwrap_or("?")
+                manifest.get("command").and_then(|value| value.as_str()).unwrap_or("?")
             ));
         }
         None => {
@@ -260,27 +401,22 @@ pub fn self_mcp_status(env: &AdapterEnv, command: &Path) -> Vec<SelfMcpStatus> {
 }
 
 pub fn global_mcp_config_path(env: &AdapterEnv, client: &str) -> Result<PathBuf> {
-    mcp_config_path_for(env, &global_agent(client), client)
+    Ok(global_mcp_target(env, client)?.path)
 }
 
 /// Remove a non-managed MCP entry from the client's global MCP file so the
 /// adopted entry can be rewritten under its `icedog-` key.
 pub fn remove_global_mcp_entry(env: &AdapterEnv, client: &str, key: &str) -> Result<()> {
-    let path = global_mcp_config_path(env, client)?;
-    let Some(mut doc) = read_mcp_doc(&path)? else {
+    let target = global_mcp_target(env, client)?;
+    let Some(old) = mcp_config::read_entries(&target)? else {
         return Ok(());
     };
-    let Some(servers) = doc
-        .get_mut("mcpServers")
-        .and_then(|value| value.as_object_mut())
-    else {
+    if !old.contains_key(key) {
         return Ok(());
-    };
-    if servers.remove(key).is_some() {
-        let text = serde_json::to_string_pretty(&doc)? + "\n";
-        atomic_write(&path, text.as_bytes())?;
     }
-    Ok(())
+    let mut new = old.clone();
+    new.remove(key);
+    mcp_config::write_entries(&target, Some(&old), &new)
 }
 
 pub fn project_target(agent: &Agent) -> Result<PathBuf> {
@@ -303,59 +439,122 @@ pub fn project_target(agent: &Agent) -> Result<PathBuf> {
 pub fn agent_write_dir(env: &AdapterEnv, agent: &Agent) -> Result<PathBuf> {
     match agent.scope {
         AgentScope::Project => project_target(agent),
-        AgentScope::Global => match agent.client.as_str() {
-            CLIENT_CLAUDE => Ok(env.home.join(".claude")),
-            CLIENT_KIMI => Ok(env.kimi_root()),
-            other => Err(CoreError::msg(format!("unsupported client: {other}"))),
-        },
+        AgentScope::Global => client_root(env, &agent.client),
     }
 }
 
 /// Clients an agent writes to: a project agent with the wildcard client
-/// targets every supported client.
+/// targets every client that has project-level conventions.
 fn agent_clients(agent: &Agent) -> Result<Vec<&'static str>> {
     if agent.client == CLIENT_ALL {
         if agent.scope == AgentScope::Project {
-            return Ok(supported_clients().to_vec());
+            return Ok(project_clients().to_vec());
         }
         return Err(CoreError::msg(format!("unsupported client: {}", agent.client)));
     }
     validate_client(&agent.client)?;
     Ok(supported_clients()
-        .into_iter()
+        .iter()
+        .copied()
         .filter(|client| *client == agent.client)
         .collect())
 }
 
 fn skill_dir_for(env: &AdapterEnv, agent: &Agent, client: &str) -> Result<PathBuf> {
     match (client, agent.scope) {
-        (CLIENT_KIMI, AgentScope::Global) => Ok(env.kimi_root().join("skills")),
         (CLIENT_KIMI, AgentScope::Project) => {
             Ok(project_target(agent)?.join(".kimi-code").join("skills"))
         }
-        (CLIENT_CLAUDE, AgentScope::Global) => Ok(env.home.join(".claude").join("skills")),
         (CLIENT_CLAUDE, AgentScope::Project) => {
             Ok(project_target(agent)?.join(".claude").join("skills"))
         }
-        _ => Err(CoreError::msg(format!("unsupported client: {client}"))),
+        (_, AgentScope::Project) => Err(CoreError::msg(format!("unsupported client: {client}"))),
+        (_, AgentScope::Global) => Ok(client_root(env, client)?.join("skills")),
     }
 }
 
-fn mcp_config_path_for(env: &AdapterEnv, agent: &Agent, client: &str) -> Result<PathBuf> {
-    match (client, agent.scope) {
-        (CLIENT_KIMI, AgentScope::Global) => Ok(env.kimi_root().join("mcp.json")),
-        (CLIENT_KIMI, AgentScope::Project) => {
-            Ok(project_target(agent)?.join(".kimi-code").join("mcp.json"))
+fn json_mcp_target(path: PathBuf, style: EntryStyle) -> NativeMcp {
+    NativeMcp {
+        path,
+        kind: FileKind::JsonMcpServers,
+        style,
+    }
+}
+
+fn global_mcp_target(env: &AdapterEnv, client: &str) -> Result<NativeMcp> {
+    let root = client_root(env, client)?;
+    Ok(match client {
+        CLIENT_CLAUDE => json_mcp_target(env.home.join(".claude.json"), EntryStyle::Raw),
+        CLIENT_KIMI => json_mcp_target(root.join("mcp.json"), EntryStyle::Raw),
+        CLIENT_CODEX => NativeMcp {
+            path: root.join("config.toml"),
+            kind: FileKind::TomlMcpServers,
+            style: EntryStyle::Codex,
+        },
+        CLIENT_GEMINI => json_mcp_target(root.join("settings.json"), EntryStyle::Gemini),
+        CLIENT_GROK => NativeMcp {
+            path: root.join("config.toml"),
+            kind: FileKind::TomlMcpServers,
+            style: EntryStyle::Grok,
+        },
+        CLIENT_OPENCODE => {
+            let jsonc = root.join("opencode.jsonc");
+            let path = if jsonc.exists() {
+                jsonc
+            } else {
+                root.join("opencode.json")
+            };
+            NativeMcp {
+                path,
+                kind: FileKind::OpenCodeJson,
+                style: EntryStyle::OpenCode,
+            }
         }
-        (CLIENT_CLAUDE, AgentScope::Global) => Ok(env.home.join(".claude.json")),
-        (CLIENT_CLAUDE, AgentScope::Project) => Ok(project_target(agent)?.join(".mcp.json")),
-        _ => Err(CoreError::msg(format!("unsupported client: {client}"))),
+        CLIENT_HERMES => NativeMcp {
+            path: root.join("config.yaml"),
+            kind: FileKind::HermesYaml,
+            style: EntryStyle::Hermes,
+        },
+        CLIENT_PI => json_mcp_target(root.join("mcp.json"), EntryStyle::Pi),
+        CLIENT_MINIMAX => json_mcp_target(root.join("mcp.json"), EntryStyle::TypedEnabled),
+        CLIENT_DSH => NativeMcp {
+            path: root.join("profiles").join("web").join("cordis.patch.yml"),
+            kind: FileKind::DshProfiles,
+            style: EntryStyle::Dsh,
+        },
+        CLIENT_ANTIGRAVITY => {
+            json_mcp_target(root.join("mcp_config.json"), EntryStyle::Antigravity)
+        }
+        CLIENT_OMP => json_mcp_target(root.join("mcp.json"), EntryStyle::TypedEnabled),
+        CLIENT_ZCODE => NativeMcp {
+            path: root.join("cli").join("config.json"),
+            kind: FileKind::ZCodeJson,
+            style: EntryStyle::TypedEnabled,
+        },
+        other => return Err(CoreError::msg(format!("unsupported client: {other}"))),
+    })
+}
+
+fn mcp_target_for(env: &AdapterEnv, agent: &Agent, client: &str) -> Result<NativeMcp> {
+    match agent.scope {
+        AgentScope::Global => global_mcp_target(env, client),
+        AgentScope::Project => match client {
+            CLIENT_KIMI => Ok(json_mcp_target(
+                project_target(agent)?.join(".kimi-code").join("mcp.json"),
+                EntryStyle::Raw,
+            )),
+            CLIENT_CLAUDE => Ok(json_mcp_target(
+                project_target(agent)?.join(".mcp.json"),
+                EntryStyle::Raw,
+            )),
+            _ => Err(CoreError::msg(format!("unsupported client: {client}"))),
+        },
     }
 }
 
 struct TargetPaths {
     skill_dir: PathBuf,
-    mcp_path: PathBuf,
+    mcp: NativeMcp,
 }
 
 fn target_paths(env: &AdapterEnv, agent: &Agent) -> Result<Vec<TargetPaths>> {
@@ -363,7 +562,7 @@ fn target_paths(env: &AdapterEnv, agent: &Agent) -> Result<Vec<TargetPaths>> {
     for client in agent_clients(agent)? {
         targets.push(TargetPaths {
             skill_dir: skill_dir_for(env, agent, client)?,
-            mcp_path: mcp_config_path_for(env, agent, client)?,
+            mcp: mcp_target_for(env, agent, client)?,
         });
     }
     Ok(targets)
@@ -452,36 +651,28 @@ fn desired_for_agent(env: &AdapterEnv, state: &State, agent: &Agent) -> Result<D
     Ok(Desired { skills, mcps })
 }
 
+/// Whether an adopted native entry matches a stored MCP manifest (ignoring
+/// inferred `type` differences).
+pub fn mcp_manifest_matches(manifest: &serde_json::Value, entry: &serde_json::Value) -> bool {
+    mcp_config::manifest_matches(manifest, entry)
+}
+
 fn path_lexists(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok()
 }
 
 fn link_target(path: &Path) -> Option<PathBuf> {
-    #[cfg(windows)]
-    {
-        if junction::exists(path).ok()? {
-            let target = junction::get_target(path).ok()?;
-            return Some(fs::canonicalize(&target).unwrap_or(target));
-        }
-        fs::read_link(path).ok().map(|t| {
-            let resolved = if t.is_absolute() {
-                t
-            } else {
-                path.parent().unwrap_or_else(|| Path::new(".")).join(t)
-            };
-            fs::canonicalize(&resolved).unwrap_or(resolved)
-        })
-    }
-    #[cfg(not(windows))]
-    {
-        let raw = fs::read_link(path).ok()?;
-        let resolved = if raw.is_absolute() {
-            raw
-        } else {
-            path.parent().unwrap_or_else(|| Path::new(".")).join(raw)
-        };
-        Some(fs::canonicalize(&resolved).unwrap_or(resolved))
-    }
+    // `fs::read_link` reads junctions and symlinks on Windows with normal
+    // sharing; the junction crate opens with share_mode(0), so overlapping
+    // inspections fail with a sharing violation and misreport links as
+    // unmanaged conflicts.
+    let raw = fs::read_link(path).ok()?;
+    let resolved = if raw.is_absolute() {
+        raw
+    } else {
+        path.parent().unwrap_or_else(|| Path::new(".")).join(raw)
+    };
+    Some(fs::canonicalize(&resolved).unwrap_or(resolved))
 }
 
 fn managed_link_target(path: &Path, store_dir: &Path) -> Option<PathBuf> {
@@ -518,56 +709,15 @@ fn create_dir_link(target: &Path, link: &Path) -> Result<()> {
 fn remove_dir_link(path: &Path) -> Result<()> {
     #[cfg(windows)]
     {
-        if junction::exists(path).unwrap_or(false) {
-            junction::delete(path)?;
-            // Removing the reparse point leaves an empty directory behind.
-            let _ = fs::remove_dir(path);
-        } else {
-            fs::remove_dir(path)?;
-        }
+        // RemoveDirectory deletes a junction/symlink reparse point itself and
+        // leaves the target untouched; `junction::delete` opens exclusively.
+        fs::remove_dir(path)?;
     }
     #[cfg(not(windows))]
     {
         fs::remove_file(path)?;
     }
     Ok(())
-}
-
-fn read_mcp_doc(path: &Path) -> Result<Option<serde_json::Value>> {
-    if !path.exists() {
-        return Ok(None);
-    }
-    let text = fs::read_to_string(path)?;
-    if text.trim().is_empty() {
-        return Ok(Some(serde_json::json!({})));
-    }
-    let value: serde_json::Value = serde_json::from_str(&text)
-        .map_err(|e| CoreError::msg(format!("invalid JSON in {}: {e}", path.display())))?;
-    if !value.is_object() {
-        return Err(CoreError::msg(format!(
-            "MCP config root must be an object: {}",
-            path.display()
-        )));
-    }
-    Ok(Some(value))
-}
-
-fn mcp_servers_map<'a>(
-    doc: &'a mut serde_json::Value,
-    path: &Path,
-) -> Result<&'a mut serde_json::Map<String, serde_json::Value>> {
-    let object = doc
-        .as_object_mut()
-        .ok_or_else(|| CoreError::msg(format!("MCP config root must be an object: {}", path.display())))?;
-    let servers = object
-        .entry("mcpServers")
-        .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
-    servers.as_object_mut().ok_or_else(|| {
-        CoreError::msg(format!(
-            "mcpServers must be an object in {}",
-            path.display()
-        ))
-    })
 }
 
 fn inspect_skill_link(
@@ -691,82 +841,79 @@ pub fn remove_self_mcp_entry(env: &AdapterEnv, state: &State, agent: &Agent) -> 
         return Ok(());
     };
     for target in targets {
-        let Some(mut doc) = read_mcp_doc(&target.mcp_path)? else {
+        let Some(old) = mcp_config::read_entries(&target.mcp)? else {
             continue;
         };
-        let Some(servers) = doc
-            .get_mut("mcpServers")
-            .and_then(|value| value.as_object_mut())
-        else {
+        let Some(existing) = old.get(SELF_MCP_KEY) else {
             continue;
         };
-        if servers.get(SELF_MCP_KEY) != Some(&manifest) {
+        let expected = mcp_config::render_entry(target.mcp.style, SELF_MCP_KEY, &manifest).ok();
+        if expected.as_ref() != Some(existing) {
             continue;
         }
-        servers.remove(SELF_MCP_KEY);
-        let text = serde_json::to_string_pretty(&doc)? + "\n";
-        atomic_write(&target.mcp_path, text.as_bytes())?;
+        let mut new = old.clone();
+        new.remove(SELF_MCP_KEY);
+        mcp_config::write_entries(&target.mcp, Some(&old), &new)?;
     }
     Ok(())
 }
 
 fn inspect_mcp_config(
-    mcp_path: &Path,
+    target: &NativeMcp,
     desired: &Desired,
     self_manifest: Option<&serde_json::Value>,
     status: &mut Status,
     messages: &mut Vec<String>,
 ) {
     let mut local = Status::Ok;
-    match read_mcp_doc(mcp_path) {
+    let style = target.style;
+    match mcp_config::read_entries(target) {
         Err(err) => {
             local = Status::Conflict;
             messages.push(err.to_string());
         }
-        Ok(doc) => {
-            let servers_value = doc.as_ref().and_then(|d| d.get("mcpServers"));
-            if servers_value.is_some_and(|value| !value.is_object()) {
-                local = Status::Conflict;
-                messages.push(format!(
-                    "mcpServers must be an object in {}",
-                    mcp_path.display()
-                ));
-            } else {
-                let servers = servers_value.and_then(|v| v.as_object());
-                for item in &desired.mcps {
-                    let existing = servers.and_then(|s| s.get(&item.key));
-                    match existing {
-                        None => {
-                            if local < Status::Missing {
-                                local = Status::Missing;
-                            }
-                            messages.push(format!("缺少 MCP 条目: {}", item.key));
+        Ok(entries) => {
+            let servers = entries.unwrap_or_default();
+            for item in &desired.mcps {
+                let expected = match mcp_config::render_entry(style, &item.key, &item.entry) {
+                    Ok(expected) => expected,
+                    Err(err) => {
+                        local = Status::Conflict;
+                        messages.push(err.to_string());
+                        continue;
+                    }
+                };
+                match servers.get(&item.key) {
+                    None => {
+                        if local < Status::Missing {
+                            local = Status::Missing;
                         }
-                        Some(value) if value == &item.entry => {}
-                        Some(_) => {
-                            if local < Status::Drifted {
-                                local = Status::Drifted;
-                            }
-                            messages.push(format!("MCP 条目与期望不一致: {}", item.key));
+                        messages.push(format!("缺少 MCP 条目: {}", item.key));
+                    }
+                    Some(value) if value == &expected => {}
+                    Some(_) => {
+                        if local < Status::Drifted {
+                            local = Status::Drifted;
                         }
+                        messages.push(format!("MCP 条目与期望不一致: {}", item.key));
                     }
                 }
-                if let Some(servers) = servers {
-                    let desired_keys: Vec<&str> =
-                        desired.mcps.iter().map(|m| m.key.as_str()).collect();
-                    for (key, value) in servers {
-                        if desired_keys.contains(&key.as_str()) {
-                            continue;
-                        }
-                        let stale = key.starts_with(MCP_KEY_PREFIX)
-                            || (key == SELF_MCP_KEY && self_manifest == Some(value));
-                        if stale {
-                            if local < Status::Drifted {
-                                local = Status::Drifted;
-                            }
-                            messages.push(format!("存在多余的托管 MCP 条目: {key}"));
-                        }
+            }
+            let desired_keys: Vec<&str> =
+                desired.mcps.iter().map(|m| m.key.as_str()).collect();
+            let self_native = self_manifest
+                .and_then(|manifest| mcp_config::render_entry(style, SELF_MCP_KEY, manifest).ok());
+            for (key, value) in &servers {
+                if desired_keys.contains(&key.as_str()) {
+                    continue;
+                }
+                let stale = key.starts_with(MCP_KEY_PREFIX)
+                    || (key == SELF_MCP_KEY && self_native.as_ref() == Some(value));
+                if stale {
+                    if local < Status::Drifted {
+                        local = Status::Drifted;
                     }
+                    messages.push(format!("存在多余的托管 MCP 条目: {key}"));
                 }
             }
         }
@@ -834,7 +981,7 @@ pub fn inspect_agent(
     for target in &targets {
         inspect_skill_entries(target, &desired, &store_dir, &mut status, &mut messages);
         inspect_mcp_config(
-            &target.mcp_path,
+            &target.mcp,
             &desired,
             self_manifest.as_ref(),
             &mut status,
@@ -863,8 +1010,8 @@ pub fn apply_agent(env: &AdapterEnv, state: &State, agent: &Agent) -> Result<Vec
     let store_dir = env.paths.store_dir();
     let targets = target_paths(env, agent)?;
 
-    // Pre-validate conflicts across every target before writing anything.
-    let mut mcp_docs = Vec::with_capacity(targets.len());
+    // Pre-validate conflicts and render desired MCP entries before writing anything.
+    let mut mcp_snapshots = Vec::with_capacity(targets.len());
     for target in &targets {
         for item in &desired.skills {
             let link_path = target.skill_dir.join(&item.name);
@@ -875,17 +1022,15 @@ pub fn apply_agent(env: &AdapterEnv, state: &State, agent: &Agent) -> Result<Vec
                 )));
             }
         }
-        let mcp_doc = read_mcp_doc(&target.mcp_path)?;
-        if let Some(doc) = &mcp_doc
-            && let Some(servers) = doc.get("mcpServers")
-            && !servers.is_object()
-        {
-            return Err(CoreError::msg(format!(
-                "mcpServers must be an object in {}",
-                target.mcp_path.display()
-            )));
+        let old_mcp = mcp_config::read_entries(&target.mcp)?;
+        let mut rendered = Vec::with_capacity(desired.mcps.len());
+        for item in &desired.mcps {
+            rendered.push((
+                item.key.clone(),
+                mcp_config::render_entry(target.mcp.style, &item.key, &item.entry)?,
+            ));
         }
-        mcp_docs.push(mcp_doc);
+        mcp_snapshots.push((old_mcp, rendered));
     }
 
     let mut changed: Vec<String> = Vec::new();
@@ -901,7 +1046,7 @@ pub fn apply_agent(env: &AdapterEnv, state: &State, agent: &Agent) -> Result<Vec
         None
     };
 
-    for (target, mut mcp_doc) in targets.iter().zip(mcp_docs) {
+    for (target, (old_mcp, rendered)) in targets.iter().zip(mcp_snapshots) {
         let skills_dir = &target.skill_dir;
         if !desired.skills.is_empty() || skills_dir.exists() {
             fs::create_dir_all(skills_dir)?;
@@ -947,41 +1092,38 @@ pub fn apply_agent(env: &AdapterEnv, state: &State, agent: &Agent) -> Result<Vec
 
         // Merge MCP managed entries into the native config file.
         let desired_keys: Vec<&str> = desired.mcps.iter().map(|m| m.key.as_str()).collect();
-        let mut doc = mcp_doc
-            .take()
-            .unwrap_or_else(|| serde_json::json!({ "mcpServers": {} }));
+        let self_native = self_manifest.as_ref().and_then(|manifest| {
+            mcp_config::render_entry(target.mcp.style, SELF_MCP_KEY, manifest).ok()
+        });
+        let mut servers = old_mcp.clone().unwrap_or_default();
         let mut mcp_changed = false;
-        {
-            let servers = mcp_servers_map(&mut doc, &target.mcp_path)?;
-            let extra_keys: Vec<String> = servers
-                .keys()
-                .filter(|key| {
-                    !desired_keys.contains(&key.as_str())
-                        && (key.starts_with(MCP_KEY_PREFIX)
-                            || (key.as_str() == SELF_MCP_KEY
-                                && servers
-                                    .get(key.as_str())
-                                    .is_some_and(|value| self_manifest.as_ref() == Some(value))))
-                })
-                .cloned()
-                .collect();
-            for key in extra_keys {
-                servers.remove(&key);
+        let extra_keys: Vec<String> = servers
+            .keys()
+            .filter(|key| {
+                !desired_keys.contains(&key.as_str())
+                    && (key.starts_with(MCP_KEY_PREFIX)
+                        || (key.as_str() == SELF_MCP_KEY
+                            && servers
+                                .get(key.as_str())
+                                .is_some_and(|value| self_native.as_ref() == Some(value))))
+            })
+            .cloned()
+            .collect();
+        for key in extra_keys {
+            servers.remove(&key);
+            mcp_changed = true;
+            changed.push(format!("remove mcp {key}"));
+        }
+        for (key, native) in rendered {
+            if servers.get(&key) != Some(&native) {
+                servers.insert(key.clone(), native);
                 mcp_changed = true;
-                changed.push(format!("remove mcp {key}"));
-            }
-            for item in &desired.mcps {
-                if servers.get(&item.key) != Some(&item.entry) {
-                    servers.insert(item.key.clone(), item.entry.clone());
-                    mcp_changed = true;
-                    changed.push(format!("mcp {}", item.key));
-                }
+                changed.push(format!("mcp {key}"));
             }
         }
         // Only touch the user's MCP config file when a managed entry actually changed.
         if mcp_changed {
-            let text = serde_json::to_string_pretty(&doc)? + "\n";
-            atomic_write(&target.mcp_path, text.as_bytes())?;
+            mcp_config::write_entries(&target.mcp, old_mcp.as_ref(), &servers)?;
         }
     }
 
@@ -1056,14 +1198,15 @@ mod tests {
         fs::write(target.join("SKILL.md"), "x").unwrap();
         let link = tmp.path().join("link");
         create_dir_link(&target, &link).unwrap();
-        #[cfg(windows)]
-        assert!(junction::exists(&link).unwrap());
+        assert!(is_link_entry(&link));
         assert_eq!(
             managed_link_target(&link, tmp.path()),
             Some(fs::canonicalize(&target).unwrap())
         );
         remove_dir_link(&link).unwrap();
         assert!(!link.exists());
+        assert!(!path_lexists(&link));
+        assert!(target.join("SKILL.md").exists());
     }
 
     #[test]

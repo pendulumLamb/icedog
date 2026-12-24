@@ -27,19 +27,28 @@ export function buildFlowGraph(
   layout: LayoutData,
   viewport: ViewportView,
   anchor: NewNodeAnchor | null = null,
+  relayout = false,
 ): { nodes: Node[]; edges: Edge[] } {
   if (snapshot.packages.length === 0) {
     return { nodes: [], edges: [] };
   }
   const g = new dagre.graphlib.Graph();
   g.setDefaultEdgeLabel(() => ({}));
-  g.setGraph({ rankdir: "LR", nodesep: 36, ranksep: 110, marginx: 32, marginy: 32 });
+  g.setGraph({
+    rankdir: "LR",
+    nodesep: 56,
+    ranksep: 240,
+    edgesep: 28,
+    marginx: 40,
+    marginy: 40,
+  });
 
   const nodeDefs: Node[] = [];
   const nodeIds = new Set<string>();
+  // dagre writes x/y back into the label object, so every node needs its own copy.
   for (const item of snapshot.packages) {
     nodeIds.add(item.id);
-    g.setNode(item.id, SIZES.package);
+    g.setNode(item.id, { ...SIZES.package });
     nodeDefs.push({
       id: item.id,
       type: "package",
@@ -49,7 +58,7 @@ export function buildFlowGraph(
   }
   for (const item of snapshot.configs) {
     nodeIds.add(item.id);
-    g.setNode(item.id, SIZES.config);
+    g.setNode(item.id, { ...SIZES.config });
     nodeDefs.push({
       id: item.id,
       type: "config",
@@ -59,7 +68,7 @@ export function buildFlowGraph(
   }
   for (const item of snapshot.agents) {
     nodeIds.add(item.id);
-    g.setNode(item.id, SIZES.agent);
+    g.setNode(item.id, { ...SIZES.agent });
     nodeDefs.push({
       id: item.id,
       type: "agent",
@@ -75,10 +84,29 @@ export function buildFlowGraph(
   for (const edge of visibleEdges) {
     g.setEdge(edge.source, edge.target);
   }
+  // Unconnected nodes (e.g. an agent with no config bound yet) would land in
+  // the leftmost rank; give them an invisible edge so they line up in the
+  // column of their own kind.
+  const connected = new Set<string>();
+  for (const edge of visibleEdges) {
+    connected.add(edge.source);
+    connected.add(edge.target);
+  }
+  const firstPackage = snapshot.packages[0]?.id;
+  const firstConfig = snapshot.configs[0]?.id;
+  for (const node of nodeDefs) {
+    if (connected.has(node.id)) continue;
+    if (node.type === "config" && firstPackage) {
+      g.setEdge(firstPackage, node.id, { weight: 0, minlen: 1 });
+    } else if (node.type === "agent") {
+      if (firstConfig) g.setEdge(firstConfig, node.id, { weight: 0, minlen: 1 });
+      else if (firstPackage) g.setEdge(firstPackage, node.id, { weight: 0, minlen: 2 });
+    }
+  }
   dagre.layout(g);
 
   const configById = new Map(snapshot.configs.map((c) => [c.id, c]));
-  const savedPositions = layout.nodes ?? {};
+  const savedPositions = relayout ? {} : (layout.nodes ?? {});
 
   const nodes: Node[] = nodeDefs.map((node) => {
     const saved = savedPositions[node.id];
@@ -94,9 +122,10 @@ export function buildFlowGraph(
 
   // Newly added nodes (no saved position) are translated together so their
   // bounding box is centered in the current viewport without changing the
-  // user's zoom or pan.
+  // user's zoom or pan. A full relayout keeps the dagre origin instead and
+  // lets the caller fit the view.
   const newNodes = nodes.filter((node) => !savedPositions[node.id]);
-  if (newNodes.length > 0) {
+  if (!relayout && newNodes.length > 0) {
     let minX = Infinity;
     let minY = Infinity;
     let maxX = -Infinity;

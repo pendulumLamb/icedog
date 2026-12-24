@@ -19,7 +19,7 @@
 |---|---|---|
 | 包 | 逻辑身份：一个 skill、一个多 skill 集合或一个 MCP；保存唯一一份最新快照 | 名称、类型（`skill` / `mcp`）、来源、digest、commit、skill 列表 |
 | 配置 | 原子配置：只对应一个包，可整体启用/停用，并可逐项选择启用包内的哪些 skill | `package`、`enabled`、`disabled_skills` |
-| Agent | 实际消费者：某客户端的全局位置，或某个项目（项目内所有受支持的客户端） | 客户端（项目 Agent 为 `*`）、作用域（global / project）、目标路径、配置列表 |
+| Agent | 实际消费者：某客户端的全局位置，或某个项目（项目内支持项目级配置的客户端） | 客户端（项目 Agent 为 `*`）、作用域（global / project）、目标路径、配置列表 |
 
 约束：
 
@@ -122,7 +122,7 @@ configs = ["ponytail-default"]
 
 - `packages.<name>`：`kind`、`source`、`digest`（内容摘要）、可选 `commit`。
 - `configs.<name>`：`package`（必须是已存在的包）、`enabled`（默认 `true`）与可选 `disabled_skills`（该配置停用的 skill 名列表，默认空即全部启用）。`enabled` 为 `false` 时保留配置与绑定，但不写入 Agent 并清理已写入的托管产物；`disabled_skills` 中的 skill 同样不写入并被清理。
-- `agents.<id>`：`client`、`scope`、项目作用域的 `target`、`configs` 列表（同一包不可重复）。项目 Agent 的 id 为 `*:project:<target>`、`client = "*"`，表示同时作用于项目内所有受支持的客户端；全局 Agent 仍按客户端区分（`claude-code:global`、`kimi-code:global`）。
+- `agents.<id>`：`client`、`scope`、项目作用域的 `target`、`configs` 列表（同一包不可重复）。项目 Agent 的 id 为 `*:project:<target>`、`client = "*"`，表示同时作用于项目内支持项目级配置的客户端（Claude Code、Kimi Code）；全局 Agent 仍按客户端区分（`claude-code:global`、`kimi-code:global`、`codex:global` 等）。
 - `ignored_agents`（可选）：不再自动探测显示的全局 Agent id 列表。
 
 ### 3.3 `ui-layout.json`
@@ -137,7 +137,7 @@ configs = ["ponytail-default"]
 }
 ```
 
-节点 ID 使用稳定格式：`pkg:<package>`、`cfg:<config>`、`agent:<agent-id>`。布局文件缺失或损坏时用 dagre 重新计算。
+节点 ID 使用稳定格式：`pkg:<package>`、`cfg:<config>`、`agent:<agent-id>`。布局文件缺失或损坏时用 dagre 重新计算（左到右三层：包 → 配置 → Agent；无连线的孤立节点也按类型对齐到对应列）。点击刷新或外部状态变化（如 Agent 调用 MCP `refresh` 整理）导致节点/连线增删时，会用 dagre 重排全部节点并保存坐标、自动适配视口，避免新节点叠在一起。
 
 ## 4. 写入各 Agent 的规则
 
@@ -149,7 +149,7 @@ configs = ["ponytail-default"]
 规则：
 
 - 对每个 Agent，期望状态由它绑定的原子配置推导：skill 配置对应包内每个未停用 skill 的链接（单 skill 一个，多 skill 多个），MCP 配置对应一条托管配置项；多个原子配置互不影响。停用的配置与配置内停用的 skill 不进入期望状态，已有托管产物会被清理，绑定关系保留。
-- 项目 Agent（`client = "*"`）同时作用于所有受支持客户端，写入前对所有目标统一校验冲突，任一目标冲突则整体不写入。skill 链接直接指向中央 store，MCP 合并写入各客户端的原生项目配置文件，与全局 Agent 规则一致。
+- 项目 Agent（`client = "*"`）同时作用于支持项目级配置的客户端（Claude Code、Kimi Code），写入前对所有目标统一校验冲突，任一目标冲突则整体不写入。skill 链接直接指向中央 store，MCP 合并写入各客户端的原生项目配置文件，与全局 Agent 规则一致。
 - **保留未托管内容**：Agent 配置文件中已有条目、环境变量等原样保留；只增删改 icedog 自己管理的条目。
 - 目标位置已存在同名的非托管 skill 或 MCP 条目时，不覆盖，记为 `conflict`。
 - **`icedog-` 前缀归 icedog 管理**：MCP 配置里任何以 `icedog-` 开头的 key 都视为托管条目，apply 会覆盖为期望内容或清理多余项；用户自定义的 MCP 不要使用该前缀。icedog 自身的 MCP 使用保留包名 `icedog`，托管 key 为不带前缀的 `icedog`：仅当 Agent 绑定了 `icedog` 包的配置时，内容与 `store/icedog/mcp.toml` 一致的 `icedog` 条目才按托管条目清理，手工写入且命令不同的 `icedog` 条目始终保留。
@@ -161,10 +161,27 @@ configs = ["ponytail-default"]
 
 客户端路径：
 
-| 客户端 | 全局 skill / MCP | 项目 skill / MCP |
-|---|---|---|
-| `kimi-code` | `~/.kimi-code/skills/`、`~/.kimi-code/mcp.json` | `.kimi-code/skills/`、`.kimi-code/mcp.json` |
-| `claude-code` | `~/.claude/skills/`、`~/.claude.json` | `.claude/skills/`、`.mcp.json` |
+支持 13 种主流 skill / MCP 客户端。全局 skill 一律写入 `<客户端目录>/skills/`，全局 MCP 按各自原生格式写入：
+
+| 客户端 | 全局目录 | 全局 MCP 配置（格式） | 项目 skill / MCP |
+|---|---|---|---|
+| `claude-code` | `~/.claude` | `~/.claude.json`（JSON `mcpServers`） | `.claude/skills/`、`.mcp.json` |
+| `kimi-code` | `~/.kimi-code` | `~/.kimi-code/mcp.json`（JSON `mcpServers`） | `.kimi-code/skills/`、`.kimi-code/mcp.json` |
+| `codex` | `~/.codex` | `~/.codex/config.toml`（TOML `[mcp_servers]`，`headers` 写作 `http_headers`） | — |
+| `gemini-cli` | `~/.gemini` | `~/.gemini/settings.json`（JSON `mcpServers`，HTTP 用 `httpUrl`，无 `type`） | — |
+| `grok-build` | `~/.grok` | `~/.grok/config.toml`（TOML `[mcp_servers]`） | — |
+| `opencode` | `~/.config/opencode` | `opencode.jsonc` / `opencode.json`（JSONC，`mcp` 下的 `local` / `remote` 条目，既有 `mcp.servers` v2 布局时写入该处） | — |
+| `hermes` | Windows `%LOCALAPPDATA%\hermes`，其他 `~/.hermes`；`HERMES_HOME` 可覆盖 | `config.yaml`（YAML `mcp_servers`，只替换该顶层 section） | — |
+| `pi` | `~/.pi/agent`；`PI_CODING_AGENT_DIR` 可覆盖 | `mcp.json`（JSON `mcpServers`，不接受 SSE，名称仅字母数字 `_` `-`） | — |
+| `minimax-code` | `~/.minimax`；`MINIMAX_DATA_DIR` / `MAVIS_DATA_DIR` 可覆盖 | `mcp.json`（JSON `mcpServers`，带 `type` 与 `enabled`） | — |
+| `deepseek-harness` | `~/.dsh`；`DSH_HOME` 可覆盖 | `profiles/{web,desktop}/cordis.patch.yml`（存在时也写 `headless`、`acp`），以 `@deepseek-ai/dsh-mcp-client` 插件条目写入；名称限 1–32 位字母数字 `_` `-`，不接受 SSE | — |
+| `antigravity` | `~/.gemini/config` | `mcp_config.json`（JSON `mcpServers`，带 `type`、`disabled: false`，不接受 SSE） | — |
+| `oh-my-pi` | `~/.omp/agent` | `mcp.json`（JSON `mcpServers`，带 `type` 与 `enabled`） | — |
+| `zcode` | `~/.zcode` | `cli/config.json`（JSON `mcp.servers`，带 `type` 与 `enabled`） | — |
+
+已移除（不再支持、也不再出现在手动配置参考中）：GitHub Copilot CLI、WorkBuddy、CodeBuddy CLI、Qoder CLI，以及仅作参考的 Windsurf、VS Code (Copilot)、Cline、Roo Code、Qwen Code、Zed；state 中属于已移除客户端的全局 Agent 会在加载时自动清理。
+
+条目从 `store/<package>/mcp.toml` 的统一 JSON 清单投影到各客户端原生格式（`crates/core/src/mcp_config.rs`），刷新接管时反向归一化（`type` 由字段推断）；未托管条目、注释（JSONC / YAML section / TOML 其余内容）都原样保留。客户端目录探测在真实 home 下进行（`~/.codex`、`~/.config/opencode`、`~/.gemini/config`、`%LOCALAPPDATA%\hermes` 等）；只包含 `skills/` 树（由外部 skill 安装器创建）的目录不算已安装，空目录仍按“配置目录存在”视为已安装。加载时若某个已保存的全局 Agent 不再被探测到且只绑定了 icedog 自身的 MCP 配置（或没有绑定），会自动从 state 中清理。（`shortcut:` DSH 改写插件 patch 时会整体重排对应 YAML，其它 patch 的注释/锚点不保留。）
 
 ## 5. 架构
 
@@ -190,7 +207,18 @@ docs/development.md
 - `ops`：所有写操作与引用/冲突校验。
 - `classify`：刷新接管时识别 skill / MCP 的原仓库（skill-lock 文件、GitHub 搜索与文件树、npm / PyPI 元数据、名称前缀兜底）。
 - `logging`：`tracing` 日志写入 `<state_dir>/logs/icedog.log.<日期>`（按天滚动，默认 `info`，`RUST_LOG` 可覆盖），只写文件不占 stdout/stderr，不影响 CLI JSON 与 MCP stdio；`read_recent` 读取最近的日志行。CLI 与桌面端启动时各初始化一次；桌面端启动时会先清空已有日志文件并写入一条启动记录，保证每次启动看到的是本次会话的日志。
-- `adapters`：Kimi Code / Claude Code 路径解析、链接、MCP 配置合并、状态检查。
+- `adapters`：13 种受支持客户端的路径解析、全局探测、链接、MCP 配置合并、状态检查。
+- `mcp_config`：各客户端原生 MCP 配置文件的读写（JSON / JSONC / TOML / YAML / DSH profile patch）与条目格式投影（`render_entry` / `parse_entry`）。
+- `plugins`：读取并直接改写 Agent 自身插件注册表，不在 icedog state 里建模（`ops::agent_plugins` / `ops::set_agent_plugin_enabled`，Tauri 命令 `agent_plugins` / `set_agent_plugin_enabled`）。已支持全局客户端：
+  - `claude-code`：读 `~/.claude/plugins/installed_plugins.json`，启停写 `~/.claude/settings.json` 的 `enabledPlugins[id]`。
+  - `kimi-code`：读 `~/.kimi-code/plugins/installed.json` 的 `plugins[]`，启停写同级 `enabled`。
+  - `opencode`：读 `~/.config/opencode/opencode.json(c)` 的 `plugins` 数组，字符串条目用 `-` 前缀停用，对象条目（`{package, options}`）写 `options.enabled`（`shortcut:` JSONC 写回不保留注释）。
+  - `gemini-cli`：读 `~/.gemini/extensions/<name>/gemini-extension.json`，启停写 `~/.gemini/extensions/extension-enablement.json` 的 `overrides`（停用追加 `!/*`，启用移除匹配根路径的规则）。
+  - `pi`：读 `~/.pi/agent/settings.json` 的 `packages` 数组，停用把该条目改为四类资源过滤均为空数组的对象（`shortcut:` 会覆盖原有过滤条件），启用移除空过滤。
+  - `hermes`：扫描 `~/.hermes/plugins/<name>/plugin.yaml`（或 `plugin.json`），启停改 `~/.hermes/config.yaml` 的 `plugins.enabled` / `plugins.disabled`（`shortcut:` YAML 重写不保留注释）。
+  - `oh-my-pi`：读 `~/.omp/agent/config.yml`（或已有 `config.yaml`）的 `extensions` 数组，启停改 `disabledExtensions` / `enabledExtensions`（`shortcut:` YAML 重写不保留注释）。
+  - `zcode`：按官方文档的插件结构扫描 `~/.zcode/cli/plugins/cache/<marketplace>/<plugin>/<version>/`（取最新版本，清单优先 `.zcode-plugin/plugin.json`，回退 `.claude-plugin/plugin.json`），id 为 `<plugin>@<marketplace>`；启停写 `~/.zcode/cli/config.json` 的 `enabledPlugins[id]`，未设置视为启用（与 ZCode 内置插件默认启用一致；`shortcut:` 开关键名按 Claude 兼容格式推断，官方文档只说明开关存于 `config.json`，待安装 ZCode 后核实）。
+  - 未接入（没有可验证的原生插件注册表）：`codex`、`grok-build`、`minimax-code`、`deepseek-harness`、`antigravity`；它们与项目级 Agent 返回 `supported = false`，抽屉里显示「暂不支持插件管理」。
 - `graph`（在 ops 中）：由 state 与适配器检查结果生成完整图快照。
 
 ### 5.3 CLI
@@ -222,7 +250,7 @@ icedog mcp
 
 `icedog mcp` 以 stdio 方式运行 MCP 服务（换行分隔的 JSON-RPC 2.0），让 Agent（Claude Code / Kimi Code 等）直接连接 icedog 帮用户整理配置；桌面端可执行文件同样支持 `icedog-desktop mcp` 子命令（逻辑在 `crates/core/src/mcp.rs`，不打开窗口），因此只安装桌面端的用户也能使用。工具：`get_status`、`refresh`、`import_package`、`create_config`、`set_config_enabled`、`bind_config`、`unbind_config`、`connect_config_to_project`、`delete_config`、`delete_package`、`apply`、`doctor`，全部薄封装 `ops` 并共用同一状态目录与文件锁。
 
-**自动注册**：桌面端每次启动（`setup`）都会调用 `ops::register_self_mcp(当前 exe 路径)` → `ensure_self_mcp_package`：把 icedog 自身的 MCP 作为托管 MCP 包 `icedog` 写入 `store/icedog/mcp.toml`（`command = <exe 绝对路径>`、`args = ["mcp"]`，来源记为 `cmd: <exe> mcp`），自动创建 `<package>-default` 即 `icedog-default` 配置并绑定到所有已检测到的全局 Agent，再由 apply 以 `mcpServers.icedog = { command, args }` 写入 `~/.claude.json`、`~/.kimi-code/mcp.json`（debug 构建写沙箱 `targets/`）。整个过程幂等：已有相同条目不重写文件，exe 路径变化时更新快照与已绑定 Agent 的条目；已有手工写入且命令不同的 `icedog` 条目的 Agent 不绑定、不覆盖，状态报冲突并在设置面板提示；包名 `icedog` 保留，导入同名包会被拒绝。该条目随配置生命周期管理：停用配置或解绑时删除托管条目，重新启用或再次注册时恢复；刷新接管时仍跳过裸 `icedog` 条目（不会被当成未托管 MCP 导入），但绑定了 `icedog` 配置的 Agent 在刷新后仍由 apply 维护该条目。设置面板「MCP」分区可查看每个 Agent 的注册状态并手动重新注册（Tauri 命令 `self_mcp_status` / `register_self_mcp`）。手动接入方式（与桌面端使用同一构建与 `ICEDOG_HOME`，否则状态目录不同）：
+**自动注册**：桌面端每次启动（`setup`）都会调用 `ops::register_self_mcp(当前 exe 路径)` → `ensure_self_mcp_package`：把 icedog 自身的 MCP 作为托管 MCP 包 `icedog` 写入 `store/icedog/mcp.toml`（`command = <exe 绝对路径>`、`args = ["mcp"]`，来源记为 `cmd: <exe> mcp`），自动创建 `<package>-default` 即 `icedog-default` 配置并绑定到所有已检测到的全局 Agent，再由 apply 按各客户端原生格式写入 `icedog` 条目（Claude `~/.claude.json`、Kimi `~/.kimi-code/mcp.json`、Codex `~/.codex/config.toml`、Gemini `~/.gemini/settings.json`、OpenCode `~/.config/opencode/opencode.json`、Hermes `config.yaml` 等；debug 构建写沙箱 `targets/`）。整个过程幂等：已有相同条目不重写文件，exe 路径变化时更新快照与已绑定 Agent 的条目；已有手工写入且命令不同的 `icedog` 条目的 Agent 不绑定、不覆盖，状态报冲突并在设置面板提示；包名 `icedog` 保留，导入同名包会被拒绝。该条目随配置生命周期管理：停用配置或解绑时删除托管条目，重新启用或再次注册时恢复；刷新接管时仍跳过裸 `icedog` 条目（不会被当成未托管 MCP 导入），但绑定了 `icedog` 配置的 Agent 在刷新后仍由 apply 维护该条目。设置面板「MCP」分区可查看每个 Agent 的注册状态并手动重新注册（Tauri 命令 `self_mcp_status` / `register_self_mcp`）。手动接入方式（与桌面端使用同一构建与 `ICEDOG_HOME`，否则状态目录不同）：
 
 ```json
 {
@@ -237,7 +265,7 @@ Claude Code 可用 `claude mcp add icedog -- icedog mcp`；debug 构建指向 `t
 ### 5.4 Tauri 桌面端
 
 - 前端只通过 `invoke` 调用命令，不直接读写文件；目录选择用 `dialog` 插件，打开目录由 Rust 端 `opener` 插件完成。前端能力只授予 `dialog:allow-open` 与窗口控制权限（`core:default` 已含事件监听），不授予未在前端使用的 `opener:*` 权限。
-- 后台线程每 800ms 检查 `state.toml` 的修改时间与大小，变化时发出 `state-changed` 事件，前端收到后重新拉取快照；因此 CLI 或 `icedog mcp` 改动状态后画布自动刷新。
+- 后台线程每 800ms 检查 `state.toml` 的修改时间与大小，变化时发出 `state-changed` 事件，前端收到后重新拉取快照；因此 CLI 或 `icedog mcp` 改动状态后画布自动刷新。若快照的节点或连线集合发生变化（例如 Agent 调用 MCP `refresh` 接管/整理了本机配置），前端会自动用 dagre 重新布局全部节点并适配视口；顶部刷新按钮每次都会重排并适配视口。
 - 常驻托盘：关闭主窗口（包括标题栏关闭按钮）只隐藏窗口不退出；托盘图标左键恢复主窗口（`tauri` 启用 `tray-icon` 特性）。右键不弹原生菜单，而是弹出独立的面板窗口 `tray`（`index.html?view=tray`，无边框、透明画布、无系统阴影、置顶、不进任务栏，前端 `TrayPanel.vue` 渲染，样式参考 cc-switch：卡片实色 `#ebebed`/`#242428` + 1px 内描边，12px 圆角）。弹出流程：右键事件记录托盘图标物理矩形并通知前端 `tray-shown`，前端刷新 `get_graph` 并回报内容高度（`tray_resize`），Rust 按图标所在显示器的工作区和图标矩形居中定位到图标正上方（6px 间距，向上/向下及左右均做边界钳制），用 `SetWindowRgn` 把窗口裁剪成与卡片一致的圆角区域后再显示并聚焦，避免出现未裁剪的透明画布或闪烁；内容变化时只更新尺寸和区域。失焦或 Esc 自动隐藏；350ms 内的失焦隐藏后的右键抬起视为关闭（右键开/关切换）。点击某个 Agent 调用 `tray_open_agent`：隐藏面板、恢复主窗口并发出 `open-agent` 事件，前端选中该节点、居中画布并展开检查抽屉。主题和语言通过 localStorage 的 storage 事件在主窗口与面板窗口间同步。
 - 涉及文件系统、锁等待或 git 的命令统一使用 `async` + `spawn_blocking`，避免阻塞主线程/WebView。
 - 生产与开发 CSP 在 `tauri.conf.json` 的 `app.security` 中配置：仅允许自身脚本/样式（`style-src` 含 `unsafe-inline` 以支持 Vue Flow 与动态样式）、本地字体、`data:` 光标图片，以及 Tauri IPC（`ipc: http://ipc.localhost`）与 Vite HMR 连接。
@@ -258,7 +286,7 @@ Claude Code 可用 `claude mcp add icedog -- icedog mcp`；debug 构建指向 `t
 
 ### 6.2 页面结构与交互
 
-- 顶部工具栏右侧只保留 **刷新、体检、日志、设置、应用** 五个按钮，前四个为 ghost 文字按钮、应用为主按钮（日志按钮打开运行日志面板，显示最近 500 行并可按需刷新；设置按钮打开设置面板）。刷新会重新检测本机全局 Agent（恢复此前删除的全局 Agent），并把本机全局目录里已有、尚未托管的 skill 与 MCP 接管进来：`<client>/skills/<name>` 的真实目录（不是链接、含 `SKILL.md`）移入 store，生成包和 `<name>-default` 配置并绑定到该 Agent，由 apply 在原位置创建指向 store 的链接；全局 MCP 文件里不带 `icedog-` 前缀的条目写成 `store/<name>/mcp.toml`，从原文件删除原 key 后由 apply 以 `icedog-<name>` 写回（注意 key 会改名，其他工具若引用旧 key 需同步更新，日志会记录每次接管的改名）；Claude 与 Kimi 同时配置了同名同内容的 MCP 时，第二个客户端会复用已有的包和配置并绑定到自己的全局 Agent，内容不同则跳过保留原条目；包名/配置名/技能名冲突或名称不合法的条目跳过。重复刷新是幂等的。
+- 顶部工具栏右侧只保留 **刷新、体检、日志、设置、应用** 五个按钮，前四个为 ghost 文字按钮、应用为主按钮（日志按钮打开运行日志面板，显示最近 500 行并可按需刷新；设置按钮打开设置面板）。刷新会重新检测本机全局 Agent（恢复此前删除的全局 Agent），并把本机全局目录里已有、尚未托管的 skill 与 MCP 接管进来：`<client>/skills/<name>` 的真实目录（不是链接、含 `SKILL.md`）移入 store，生成包和 `<name>-default` 配置并绑定到该 Agent，由 apply 在原位置创建指向 store 的链接；全局 MCP 文件里不带 `icedog-` 前缀的条目写成 `store/<name>/mcp.toml`，从原文件删除原 key 后由 apply 以 `icedog-<name>` 写回（注意 key 会改名，其他工具若引用旧 key 需同步更新，日志会记录每次接管的改名）；不同客户端同时配置了同名同内容的 MCP（含 Codex TOML、Gemini JSON、OpenCode local 等原生格式）时，后扫描的客户端会复用已有的包和配置并绑定到自己的全局 Agent，内容不同则跳过保留原条目；包名/配置名/技能名冲突或名称不合法的条目跳过。重复刷新是幂等的。
 - 刷新时的来源分类（`crates/core/src/classify.rs`，通过系统 `curl` 查询，可用 `GITHUB_TOKEN` 提高限额）：
   - skill 先看 `~/.agents/.skill-lock.json`：`github`/`git` 条目按仓库合并（单 skill 包取 skill 名与 `skillPath` 所在目录，多 skill 包取仓库名与共同父目录），`well-known` 条目按站点合并（包名取共同名称前缀，否则取域名），来源记为本地。
   - 其余 skill 在 GitHub 搜索仓库（按名称独特性从高到低，取前 3 个），读取仓库文件树，找出包含 `*/<skill>/SKILL.md`（或根 `SKILL.md` 且与仓库同名）的仓库，选覆盖最多待分类 skill 的父目录作为 `github: <repo>/<path>` 来源，并把该仓库覆盖的其他 skill 一并归入同一多 skill 包（包名取仓库名）。
@@ -268,10 +296,10 @@ Claude Code 可用 `claude mcp add icedog -- icedog mcp`；debug 构建指向 `t
 - 右键画布弹出菜单，选项为「添加包」；点击后打开导入对话框，可输入地址、选择本地文件夹，可选包名；目录下有多个 skill 子目录时会合并成一个多 skill 包。
 - 包和配置节点右侧有尾巴（source handle）；Agent 与项目节点只有左侧的入连接点，没有尾巴，不能从它们再向外连接。从尾巴拉线松开会在鼠标位置弹出操作选项：
   - 包：新建配置、查看详情
-  - 配置：启用/停用、连接到项目（选择项目目录，创建或复用该项目的项目 Agent 并绑定该配置；项目 Agent 会写入项目内所有受支持的客户端，项目内使用任何 Agent 都会启用）、连接到 Agent（弹窗选择本机可绑定的全局 Agent，标题旁的刷新按钮与顶部刷新相同：重新检测本机 Agent 并接管已有全局 skill / MCP、恢复此前删除的全局 Agent，绑定后对该 Agent 全局生效）、打开配置面板
+  - 配置：启用/停用、连接到项目（选择项目目录，创建或复用该项目的项目 Agent 并绑定该配置；项目 Agent 会写入项目内支持项目级配置的客户端 Claude Code / Kimi Code）、连接到 Agent（弹窗选择本机可绑定的全局 Agent，标题旁的刷新按钮与顶部刷新相同：重新检测本机 Agent 并接管已有全局 skill / MCP、恢复此前删除的全局 Agent，绑定后对该 Agent 全局生效）、打开配置面板
   - 拖到目标节点上松开时，菜单顶部优先给出“配置 → Agent 绑定”等直达操作。
-- 点击节点或连线打开右侧 Sheet 抽屉：展示详情、状态、绑定列表、启停开关等；配置抽屉中按包内 skill 列出名称与描述，每个 skill 一个开关决定是否启用；配置名旁的铅笔按钮可重命名配置（同步更新已绑定 Agent 的引用）；每个节点抽屉底部有删除按钮，点击后先弹出确认对话框再执行；连线抽屉中 apply 连线可解除绑定。
-- 弹窗：添加包、新建配置（从包的节点菜单进入，只需填写配置名）、连接到项目（只需选择项目目录，可浏览选择）、连接到 Agent（选择本机可绑定的全局 Agent，可刷新本机 Agent）、删除确认。设置面板分「界面」（语言、主题）与「MCP」（本机 Agent 注册状态与手动注册按钮，以及可点击展开的常见 Agent 手动配置说明：Claude Code、Kimi Code、Cursor、Windsurf、VS Code Copilot、Cline、Roo Code、Codex CLI、Gemini CLI、Qwen Code、Zed；有 CLI 的 Agent（Claude Code、VS Code、Codex CLI、Gemini CLI、Qwen Code）同时给出一条 `mcp add` 命令，其余给配置文件写法，片段自动填入当前桌面端可执行文件路径）。
+- 点击节点或连线打开右侧 Sheet 抽屉：展示详情、状态、绑定列表、启停开关等；配置抽屉中按包内 skill 列出名称与描述，每个 skill 一个开关决定是否启用；配置名旁的铅笔按钮可重命名配置（同步更新已绑定 Agent 的引用）；每个节点抽屉底部有删除按钮，点击后先弹出确认对话框再执行；连线抽屉中 apply 连线可解除绑定。Agent 抽屉在「已绑定配置」下方展示「插件管理」（所有 Agent 都会显示，未接入的客户端显示暂不支持）：列出该 Agent 自身注册表里已安装的插件（名称、版本、id、描述），开关直接改写客户端原生插件配置（Claude Code `settings.json` 的 `enabledPlugins` / Kimi Code `installed.json` 的 `enabled` / OpenCode `plugins` 数组 / Gemini CLI `extension-enablement.json` / Pi `settings.json` 的 `packages` / Hermes `config.yaml` 的 `plugins.enabled` / Oh My Pi `config.yml` 的 `disabledExtensions` / ZCode `config.json` 的 `enabledPlugins`），与用户在 Agent 内手动启停一致，不走 icedog 的 state / apply 流程。
+- 弹窗：添加包、新建配置（从包的节点菜单进入，只需填写配置名）、连接到项目（只需选择项目目录，可浏览选择）、连接到 Agent（选择本机可绑定的全局 Agent，可刷新本机 Agent）、删除确认。设置面板分「界面」（语言、主题）与「MCP」（本机 Agent 注册状态与手动注册按钮，以及可点击展开的常见 Agent 手动配置说明：Claude Code、Kimi Code、Codex CLI、Gemini CLI、Grok Build、OpenCode、Hermes Agent、Pi、MiniMax Code、DeepSeek Harness、Antigravity、Oh My Pi、ZCode、Cursor；有 CLI 的 Agent（Claude Code、Codex CLI、Gemini CLI）同时给出一条 `mcp add` 命令，其余给配置文件写法，片段自动填入当前桌面端可执行文件路径）。
 
 ### 6.3 节点与边
 
@@ -310,10 +338,10 @@ pnpm build
 ## 8. 测试
 
 - core 单元测试：目录/沙箱解析、junction 往返、非托管目录识别。
-- 集成测试（临时目录）：本地 skill/MCP 完整流程（导入、建配置、项目 Agent、绑定、写入、停用清理、重新启用、冲突、引用保护）、按相对引用自动合并多 skill 包并多链接写入、同名包重导更新、删除 Agent 清理并隐藏全局 Agent、旧版四层 state 迁移。
+- 集成测试（临时目录）：本地 skill/MCP 完整流程（导入、建配置、项目 Agent、绑定、写入、停用清理、重新启用、冲突、引用保护）、按相对引用自动合并多 skill 包并多链接写入、同名包重导更新、删除 Agent 清理并隐藏全局 Agent、旧版四层 state 迁移、原生插件的列出与启停（Claude Code、Kimi Code、OpenCode、Gemini CLI、Pi、Hermes、Oh My Pi、ZCode，保留配置文件其余字段）、不支持客户端的 `supported = false`。
 - 前端：`pnpm build`（vue-tsc + vite build）验证类型与打包。
 
 ## 9. 已知限制 / 后续
 
 - 没有版本历史/回滚界面；重复导入同名包会更新到仓库最新 tag（或默认分支 HEAD）。
-- 链接创建失败时的复制模式回退、安装包发布脚本、更多客户端适配器（Codex、Cursor 等）尚未实现。
+- 链接创建失败时的复制模式回退、安装包发布脚本、cc-switch 之外的 IDE 适配器（Cursor 等）尚未实现。
