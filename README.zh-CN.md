@@ -80,6 +80,8 @@ skill 通过目录链接分发到各客户端；MCP 合并写入各客户端原�
 | Windows | x64 | [`releases/v0.1.0/icedog_0.1.0_x64-setup.exe`](releases/v0.1.0/icedog_0.1.0_x64-setup.exe) |
 | macOS | Universal（Apple Silicon + Intel） | [`releases/v0.1.0/icedog_0.1.0_universal.dmg`](releases/v0.1.0/icedog_0.1.0_universal.dmg) |
 
+SHA-256 校验和：[`releases/v0.1.0/SHA256SUMS.txt`](releases/v0.1.0/SHA256SUMS.txt)。
+
 > 当前安装包未签名。Windows 如遇 SmartScreen 提示请选择「更多信息 → 仍要运行」；macOS 请右键应用选择「打开」，或执行 `xattr -dr com.apple.quarantine /Applications/icedog.app`。
 
 Windows 需要 [WebView2](https://developer.microsoft.com/microsoft-edge/webview2/)（Windows 11 与较新的 Windows 10 已自带）。

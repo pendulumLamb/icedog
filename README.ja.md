@@ -80,6 +80,8 @@ skill はディレクトリリンクで配布し、MCP は各クライアント�
 | Windows | x64 | [`releases/v0.1.0/icedog_0.1.0_x64-setup.exe`](releases/v0.1.0/icedog_0.1.0_x64-setup.exe) |
 | macOS | Universal（Apple Silicon + Intel） | [`releases/v0.1.0/icedog_0.1.0_universal.dmg`](releases/v0.1.0/icedog_0.1.0_universal.dmg) |
 
+SHA-256 チェックサム：[`releases/v0.1.0/SHA256SUMS.txt`](releases/v0.1.0/SHA256SUMS.txt)。
+
 > 現在のインストーラーは未署名です。Windows で SmartScreen が表示された場合は「詳細情報 → 実行」を選択してください。macOS ではアプリを右クリックして「開く」を選ぶか、`xattr -dr com.apple.quarantine /Applications/icedog.app` を実行してください。
 
 Windows では [WebView2](https://developer.microsoft.com/microsoft-edge/webview2/) が必要です（Windows 11 と最新の Windows 10 には同梱）。
