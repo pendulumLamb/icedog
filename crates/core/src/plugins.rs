@@ -1,7 +1,8 @@
-//! Native plugin registries of agents: list installed plugins and toggle
-//! their enabled flag directly in each client's own config files. Unlike
-//! skills/MCP this is not part of icedog's desired state — it mirrors what
-//! the user would do inside the agent itself.
+//! 各 Agent 原生插件注册表：列出已安装插件，并直接在客户端自己的配置里切换启停。
+//! 与 skill/MCP 不同，插件不进入 icedog state，也不走 apply —— 只镜像用户在
+//! Agent 内部手动操作开关的效果。支持范围见各客户端分段与 `list`。
+//! 约定：修改用户配置一律经 `state::atomic_write`（保留权限、原子替换），
+//! 解析失败或结构不符时报错而不写回，避免覆盖用户的手写配置。
 
 use crate::adapters::{self, AdapterEnv};
 use crate::error::{CoreError, Result};
@@ -55,24 +56,26 @@ fn read_json(path: &Path) -> Result<Option<Value>> {
         return Ok(None);
     }
     let text = fs::read_to_string(path)?;
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
     if text.trim().is_empty() {
         return Ok(None);
     }
-    let value: Value = serde_json::from_str(&text)
+    let value: Value = serde_json::from_str(text)
         .map_err(|e| msg(format!("invalid JSON in {}: {e}", path.display())))?;
     Ok(Some(value))
 }
 
-// opencode config may be JSONC; comments are dropped when writing back.
+// shortcut: opencode.jsonc 写回时按纯 JSON 输出，JSONC 注释会丢失；仅在用户手动切换插件时发生。
 fn read_jsonc(path: &Path) -> Result<Option<Value>> {
     if !path.exists() {
         return Ok(None);
     }
     let text = fs::read_to_string(path)?;
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
     if text.trim().is_empty() {
         return Ok(None);
     }
-    let value: Value = jsonc_parser::parse_to_serde_value(&text, &ParseOptions::default())
+    let value: Value = jsonc_parser::parse_to_serde_value(text, &ParseOptions::default())
         .map_err(|e| msg(format!("invalid JSON in {}: {e}", path.display())))?;
     Ok(Some(value))
 }
@@ -87,10 +90,11 @@ fn read_yaml(path: &Path) -> Result<Option<serde_yaml::Value>> {
         return Ok(None);
     }
     let text = fs::read_to_string(path)?;
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
     if text.trim().is_empty() {
         return Ok(None);
     }
-    let value: serde_yaml::Value = serde_yaml::from_str(&text)
+    let value: serde_yaml::Value = serde_yaml::from_str(text)
         .map_err(|e| msg(format!("invalid YAML in {}: {e}", path.display())))?;
     Ok(Some(value))
 }
@@ -102,7 +106,8 @@ fn write_yaml(path: &Path, value: &serde_yaml::Value) -> Result<()> {
 
 fn read_manifest(path: &Path) -> Option<Value> {
     let text = fs::read_to_string(path).ok()?;
-    serde_json::from_str(&text).ok()
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    serde_json::from_str(text).ok()
 }
 
 fn manifest_str(manifest: Option<&Value>, key: &str) -> Option<String> {
@@ -166,6 +171,7 @@ fn claude_plugins(env: &AdapterEnv) -> Result<Vec<AgentPlugin>> {
     };
     let mut out = Vec::new();
     for (id, records) in plugins {
+        // 同一插件可能按不同 scope 安装多次，优先取 user 级记录，否则取最后一条。
         let record = records.as_array().and_then(|items| {
             items
                 .iter()
@@ -276,7 +282,9 @@ fn set_kimi_enabled(env: &AdapterEnv, id: &str, enabled: bool) -> Result<()> {
 }
 
 // ---------------------------------------------------------------------------
-// OpenCode: `plugins` array in opencode.json(c)
+// OpenCode: opencode.json(c) 的 `plugins` 数组。官方按顺序处理条目：
+// 字符串是指令（`-` 前缀禁用，`*` 匹配全部、`.*` 后缀匹配前缀），
+// 对象 `{package, options}` 声明外部插件及其选项。
 // ---------------------------------------------------------------------------
 
 fn opencode_config_path(env: &AdapterEnv) -> Result<PathBuf> {
@@ -287,6 +295,45 @@ fn opencode_config_path(env: &AdapterEnv) -> Result<PathBuf> {
     } else {
         root.join("opencode.json")
     })
+}
+
+fn opencode_is_wildcard(pattern: &str) -> bool {
+    pattern == "*" || pattern.ends_with(".*")
+}
+
+fn opencode_pattern_matches(pattern: &str, id: &str) -> bool {
+    if pattern == "*" {
+        return true;
+    }
+    if let Some(prefix) = pattern.strip_suffix(".*") {
+        return id
+            .strip_prefix(prefix)
+            .is_some_and(|rest| rest.starts_with('.'));
+    }
+    pattern == id
+}
+
+/// 按顺序计算插件当前是否启用：对象声明启用，之后匹配的字符串指令按其 `-` 前缀覆盖。
+fn opencode_enabled(items: &[Value], id: &str) -> bool {
+    let mut enabled = false;
+    for entry in items {
+        match entry {
+            Value::String(s) => {
+                let disabled = s.starts_with('-');
+                let pattern = s.trim_start_matches('-').trim();
+                if !pattern.is_empty() && opencode_pattern_matches(pattern, id) {
+                    enabled = !disabled;
+                }
+            }
+            Value::Object(obj) => {
+                if obj.get("package").and_then(Value::as_str) == Some(id) {
+                    enabled = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    enabled
 }
 
 fn opencode_plugins(env: &AdapterEnv) -> Result<Vec<AgentPlugin>> {
@@ -301,71 +348,69 @@ fn opencode_plugins(env: &AdapterEnv) -> Result<Vec<AgentPlugin>> {
         .as_array()
         .ok_or_else(|| msg(format!("plugins must be an array in {}", path.display())))?;
     let mut out = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
     for entry in items {
-        match entry {
+        let id = match entry {
             Value::String(s) => {
                 let id = s.trim_start_matches('-').trim();
-                if !id.is_empty() {
-                    out.push(plugin(id, id, None, None, !s.starts_with('-')));
-                }
-            }
-            Value::Object(obj) => {
-                let Some(pkg) = obj.get("package").and_then(Value::as_str) else {
+                if id.is_empty() || opencode_is_wildcard(id) {
                     continue;
-                };
-                let enabled = obj
-                    .get("options")
-                    .and_then(|o| o.get("enabled"))
-                    .and_then(Value::as_bool)
-                    .unwrap_or(true);
-                out.push(plugin(pkg, pkg, None, None, enabled));
+                }
+                id.to_string()
             }
-            _ => {}
+            Value::Object(obj) => match obj.get("package").and_then(Value::as_str) {
+                Some(package) if !package.trim().is_empty() => package.to_string(),
+                _ => continue,
+            },
+            _ => continue,
+        };
+        if seen.contains(&id) {
+            continue;
         }
+        let enabled = opencode_enabled(items, &id);
+        seen.push(id.clone());
+        out.push(plugin(id.clone(), id, None, None, enabled));
     }
     Ok(out)
 }
 
 fn set_opencode_enabled(env: &AdapterEnv, id: &str, enabled: bool) -> Result<()> {
     let path = opencode_config_path(env)?;
-    let mut doc = read_jsonc(&path)?;
-    let items = doc
-        .as_mut()
-        .and_then(|d| d.get_mut("plugins"))
-        .and_then(Value::as_array_mut)
-        .ok_or_else(|| msg(format!("plugin not found: {id}")))?;
-    let mut found = false;
-    for entry in items.iter_mut() {
-        match entry {
-            Value::String(s) => {
-                if s.trim_start_matches('-').trim() == id {
-                    *s = if enabled { id.to_string() } else { format!("-{id}") };
-                    found = true;
-                    break;
-                }
-            }
-            Value::Object(obj) => {
-                if obj.get("package").and_then(Value::as_str) == Some(id) {
-                    let options = obj
-                        .entry("options".to_string())
-                        .or_insert_with(|| Value::Object(Map::new()));
-                    if !options.is_object() {
-                        *options = Value::Object(Map::new());
-                    }
-                    if let Some(map) = options.as_object_mut() {
-                        map.insert("enabled".to_string(), Value::Bool(enabled));
-                    }
-                    found = true;
-                    break;
-                }
-            }
-            _ => {}
-        }
-    }
-    if !found {
+    if id.trim().is_empty() || opencode_is_wildcard(id) {
         return Err(msg(format!("plugin not found: {id}")));
     }
-    write_json(&path, doc.as_ref().expect("checked above"))
+    let mut doc = read_jsonc(&path)?.ok_or_else(|| msg(format!("plugin not found: {id}")))?;
+    let items = doc
+        .get_mut("plugins")
+        .and_then(Value::as_array_mut)
+        .ok_or_else(|| msg(format!("plugin not found: {id}")))?;
+    let has_object = items.iter().any(|entry| {
+        matches!(entry, Value::Object(obj) if obj.get("package").and_then(Value::as_str) == Some(id))
+    });
+    let had_directive = items.iter().any(|entry| {
+        matches!(entry, Value::String(s) if {
+            let pattern = s.trim_start_matches('-').trim();
+            !opencode_is_wildcard(pattern) && pattern == id
+        })
+    });
+    if !has_object && !had_directive {
+        return Err(msg(format!("plugin not found: {id}")));
+    }
+    // 移除该插件的显式指令后把新指令追加到末尾：OpenCode 后者覆盖前者，
+    // 末尾指令可以压过前面的通配指令；对象声明（含 options）保持不动。
+    items.retain(|entry| match entry {
+        Value::String(s) => {
+            let pattern = s.trim_start_matches('-').trim();
+            opencode_is_wildcard(pattern) || pattern != id
+        }
+        _ => true,
+    });
+    if enabled {
+        items.push(Value::String(id.to_string()));
+    } else {
+        items.push(Value::String(format!("-{id}")));
+    }
+    write_json(&path, &doc)
 }
 
 // ---------------------------------------------------------------------------
@@ -388,9 +433,8 @@ fn gemini_normalize(path: &str) -> String {
     result
 }
 
-/// Match a Gemini enablement override rule against the global root path `/`.
-/// Rules are paths with an optional leading `!` (disable) and trailing `*`
-/// (include subdirectories).
+/// 匹配 Gemini enablement 规则：路径可用 `!` 前缀表示禁用、`*` 后缀匹配子目录。
+/// 只看全局根 `/` 是否受影响，判定该扩展在全局开关下的启停状态。
 fn gemini_rule_matches(rule: &str, current: &str) -> bool {
     let is_disable = rule.starts_with('!');
     let rest = if is_disable { &rule[1..] } else { rule };
@@ -538,6 +582,7 @@ fn pi_package(entry: &Value) -> Option<(String, bool)> {
         Value::String(s) if !s.trim().is_empty() => Some((s.clone(), true)),
         Value::Object(obj) => {
             let source = obj.get("source").and_then(Value::as_str)?;
+            // 对象条目用四类资源过滤表达启停：四类都显式写成空数组视为停用。
             let disabled = PI_RESOURCE_KEYS.iter().all(|key| {
                 obj.get(*key)
                     .and_then(Value::as_array)
@@ -710,6 +755,7 @@ fn hermes_plugins(env: &AdapterEnv) -> Result<Vec<AgentPlugin>> {
         let matches = |list: &[String]| {
             list.iter().any(|item| item == &id || item == &name)
         };
+        // 必须在 enabled 列表里且不在 disabled 列表里才算启用（disabled 优先）。
         let enabled = matches(&enabled_names) && !matches(&disabled_names);
         out.push(plugin(
             id,
@@ -724,7 +770,13 @@ fn hermes_plugins(env: &AdapterEnv) -> Result<Vec<AgentPlugin>> {
 
 fn set_hermes_enabled(env: &AdapterEnv, id: &str, enabled: bool) -> Result<()> {
     let root = adapters::client_root(env, adapters::CLIENT_HERMES)?;
-    let plugin_dir = root.join("plugins").join(id);
+    // 只用目录列举结果匹配 id，避免把用户传入的 id 直接拼进路径。
+    let Some((_, plugin_dir)) = list_subdirs(&root.join("plugins"))
+        .into_iter()
+        .find(|(name, _)| name == id)
+    else {
+        return Err(msg(format!("plugin not found: {id}")));
+    };
     let Some(manifest) = hermes_manifest(&plugin_dir) else {
         return Err(msg(format!("plugin not found: {id}")));
     };
@@ -842,6 +894,7 @@ fn omp_plugins(env: &AdapterEnv) -> Result<Vec<AgentPlugin>> {
         let Some(id) = omp_extension_id(entry) else {
             continue;
         };
+        // 显式 enabled 优先，其次看是否不在 disabled 列表（默认启用）。
         let is_enabled = enabled.iter().any(|e| e == &id) || !disabled.iter().any(|e| e == &id);
         out.push(plugin(id.clone(), id, None, None, is_enabled));
     }
@@ -869,12 +922,12 @@ fn set_omp_enabled(env: &AdapterEnv, id: &str, enabled: bool) -> Result<()> {
     if !extensions.iter().filter_map(omp_extension_id).any(|ext| ext == id) {
         return Err(msg(format!("plugin not found: {id}")));
     }
-    let mut disabled = yaml_string_list(root.get(serde_yaml::Value::String(
-        "disabledExtensions".to_string(),
-    )));
-    let mut enabled_list = yaml_string_list(root.get(serde_yaml::Value::String(
-        "enabledExtensions".to_string(),
-    )));
+    let disabled_key = serde_yaml::Value::String("disabledExtensions".to_string());
+    let enabled_key = serde_yaml::Value::String("enabledExtensions".to_string());
+    let had_disabled_key = root.contains_key(&disabled_key);
+    let had_enabled_key = root.contains_key(&enabled_key);
+    let mut disabled = yaml_string_list(root.get(&disabled_key));
+    let mut enabled_list = yaml_string_list(root.get(&enabled_key));
     if enabled {
         disabled.retain(|item| item != id);
         enabled_list.retain(|item| item != id);
@@ -884,20 +937,20 @@ fn set_omp_enabled(env: &AdapterEnv, id: &str, enabled: bool) -> Result<()> {
             disabled.push(id.to_string());
         }
     }
-    for (key, list) in [
-        ("disabledExtensions", disabled),
-        ("enabledExtensions", enabled_list),
+    // 只写回实际需要的键：原本不存在的空列表不再塞进用户配置。
+    for (key, existed, list) in [
+        (disabled_key, had_disabled_key, disabled),
+        (enabled_key, had_enabled_key, enabled_list),
     ] {
-        let value = if list.is_empty() {
-            serde_yaml::Value::Sequence(Vec::new())
-        } else {
-            serde_yaml::Value::Sequence(
-                list.into_iter()
-                    .map(serde_yaml::Value::String)
-                    .collect(),
-            )
-        };
-        root.insert(serde_yaml::Value::String(key.to_string()), value);
+        if list.is_empty() && !existed {
+            continue;
+        }
+        let value = serde_yaml::Value::Sequence(
+            list.into_iter()
+                .map(serde_yaml::Value::String)
+                .collect(),
+        );
+        root.insert(key, value);
     }
     // shortcut: rewriting config.yml is a serde_yaml round-trip, so comments
     // and custom formatting are not preserved.
@@ -938,6 +991,8 @@ fn latest_version_dir(plugin_dir: &Path) -> Option<PathBuf> {
 }
 
 fn zcode_plugin_enabled(config: &Value, id: &str) -> bool {
+    // shortcut: ZCode 官方文档未给出插件开关的具体键名，这里按 Claude 兼容的
+    // enabledPlugins 推断；官方明确后只需改这里和 set_zcode_enabled。
     config
         .get("enabledPlugins")
         .and_then(|map| map.get(id))
@@ -1011,9 +1066,8 @@ fn set_zcode_enabled(env: &AdapterEnv, id: &str, enabled: bool) -> Result<()> {
 // Public API
 // ---------------------------------------------------------------------------
 
-/// Plugins installed for a global agent's client, read live from the client's
-/// own plugin registry. Project agents and clients without a known plugin
-/// registry report `supported = false`.
+/// 列出某个全局 Agent 客户端的已安装插件（实时读客户端自己的注册表）。
+/// 项目级 Agent 与未接入原生插件格式的客户端返回 `supported = false`。
 pub fn list(env: &AdapterEnv, agent: &Agent) -> Result<AgentPlugins> {
     if agent.scope != AgentScope::Global {
         return Ok(AgentPlugins {
@@ -1043,8 +1097,7 @@ pub fn list(env: &AdapterEnv, agent: &Agent) -> Result<AgentPlugins> {
     })
 }
 
-/// Toggle a plugin's enabled flag in the client's own config, then return the
-/// refreshed list.
+/// 直接改客户端原生配置切换插件启停，返回重新读取后的插件列表。
 pub fn set_enabled(
     env: &AdapterEnv,
     agent: &Agent,

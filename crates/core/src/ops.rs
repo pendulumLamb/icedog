@@ -27,6 +27,14 @@ pub struct DoctorReport {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct RestoreReport {
+    pub snapshot: GraphSnapshot,
+    pub changed: Vec<String>,
+    pub errors: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ImportOutcome {
     pub snapshot: GraphSnapshot,
     pub already_imported_into: Option<String>,
@@ -40,13 +48,17 @@ pub struct UpdateOutcome {
     pub updated: bool,
 }
 
+/// 把当前机器上探测到的全局 Agent 同步进 state：
+/// - 移除已下线客户端（含旧版项目级 Agent）的节点，避免永久 apply 报错；
+/// - 只绑定了自动内容（空或 icedog 自身 MCP）且已探测不到的全局 Agent 会被清理；
+/// - 新探测到的客户端自动加入（除非用户曾删除并记入 ignored_agents）。
 fn ensure_detected_agents(env: &AdapterEnv, state: &mut State) {
-    // Agents for clients icedog no longer supports are dropped from state.
     let removed: Vec<String> = state
         .agents
         .iter()
         .filter(|(_, agent)| {
-            agent.scope == AgentScope::Global && !adapters::is_supported_client(&agent.client)
+            agent.client != adapters::CLIENT_ALL
+                && !adapters::is_supported_client(&agent.client)
         })
         .map(|(id, _)| id.clone())
         .collect();
@@ -118,8 +130,8 @@ fn apply_all_state(env: &AdapterEnv, state: &State) -> ApplyReport {
     ApplyReport { changed, errors }
 }
 
-/// Persist state and reconcile agent directories. Must be called while the
-/// state lock is held so concurrent writers cannot interleave save and apply.
+/// 保存 state 后按需 apply：调用方必须持有 state 锁，保证“保存 + 写入 Agent 产物”原子串行。
+/// apply 的单项错误记录在 `state.apply_errors` 里随快照返回，不阻止其他 Agent 继续应用。
 fn save_and_apply(env: &AdapterEnv, state: &mut State, auto_apply: bool) -> Result<()> {
     state::save_state_to(&env.paths, state)?;
     state.apply_errors.clear();
@@ -196,8 +208,10 @@ pub fn refresh_agents_with(env: &AdapterEnv, fetch: classify::Fetch) -> Result<G
             state.ignored_agents.remove(&format!("{client}:global"));
         }
         ensure_detected_agents(env, state);
-        adopt_existing_skills(env, state, fetch)?;
-        adopt_existing_mcps(env, state, fetch)?;
+        // 接管步骤内部按客户端容错并逐步保存 state：之后某个客户端读取失败也不会
+        // 让已经移入 store 的 skill 或已重写的 MCP 条目在 state 中丢失。
+        adopt_existing_skills(env, state, fetch);
+        adopt_existing_mcps(env, state, fetch);
         save_and_apply(env, state, true)?;
         tracing::info!(
             "refresh: {} packages ({} adopted), {} configs",
@@ -244,17 +258,20 @@ fn adopt_binding(state: &mut State, agent_id: &str, package: &str, config_name: 
     }
 }
 
-fn adopt_existing_skills(
-    env: &AdapterEnv,
-    state: &mut State,
-    fetch: classify::Fetch,
-) -> Result<()> {
+fn adopt_existing_skills(env: &AdapterEnv, state: &mut State, fetch: classify::Fetch) {
     for client in adapters::supported_clients() {
         let agent_id = format!("{client}:global");
         if !state.agents.contains_key(&agent_id) {
             continue;
         }
-        let candidates: Vec<(String, PathBuf)> = adapters::unmanaged_global_skills(env, client)?
+        let skills = match adapters::unmanaged_global_skills(env, client) {
+            Ok(items) => items,
+            Err(err) => {
+                tracing::warn!("refresh: skip skills on {client}: {err}");
+                continue;
+            }
+        };
+        let candidates: Vec<(String, PathBuf)> = skills
             .into_iter()
             .filter(|(name, _)| {
                 !state.packages.contains_key(name)
@@ -280,7 +297,6 @@ fn adopt_existing_skills(
             }
         }
     }
-    Ok(())
 }
 
 fn adopt_skill_group(
@@ -290,6 +306,15 @@ fn adopt_skill_group(
     group: &classify::SkillGroup,
 ) {
     let package_name = group.package_name.as_str();
+    // 兜底：同名包或 skill 已被前面的分组占用时跳过，避免覆盖 state 或写冲突链接。
+    if state.packages.contains_key(package_name)
+        || group
+            .items
+            .iter()
+            .any(|(name, _)| skill_name_taken(env, state, name))
+    {
+        return;
+    }
     let staged = if group.items.len() == 1 {
         store::stage_local_package(
             &store::path_string(&group.items[0].1),
@@ -317,6 +342,13 @@ fn adopt_skill_group(
         let _ = fs::remove_dir_all(&dest);
         return;
     }
+    if removed < group.items.len() {
+        // 部分目录删除失败（如被占用）时保留已接管的部分，剩余目录下次刷新再处理。
+        tracing::warn!(
+            "adopt skill group {package_name}: removed {removed}/{} original directories",
+            group.items.len()
+        );
+    }
     let source = match &group.source {
         classify::GroupSource::Repo { repo, path } => PackageSource::Github {
             repo: repo.clone(),
@@ -337,6 +369,10 @@ fn adopt_skill_group(
         },
     );
     adopt_binding(state, agent_id, package_name, &config_name);
+    // 立即持久化：即使后续客户端出错或最终保存失败，已移入 store 的 skill 也不会丢。
+    if let Err(err) = state::save_state_to(&env.paths, state) {
+        tracing::warn!("adopt skill group {package_name}: failed to save state: {err}");
+    }
 }
 
 fn enabled_config_for(state: &State, package: &str) -> Option<String> {
@@ -396,72 +432,112 @@ fn adopt_existing_mcp_for_client(
     {
         agent.configs.push(config_name);
     }
+    if let Err(err) = state::save_state_to(&env.paths, state) {
+        tracing::warn!("adopt mcp {name} on {agent_id}: failed to save state: {err}");
+    }
     tracing::info!("adopted mcp {name} on {agent_id} into existing package (key icedog-{name})");
     Ok(())
 }
 
+/// 把各客户端 MCP 配置里的未托管条目收进 store 并绑定回对应 Agent。
+/// 单个条目/客户端失败只记日志继续，避免前面的接管因后面的错误回滚丢失。
 fn adopt_existing_mcps(
     env: &AdapterEnv,
     state: &mut State,
     fetch: classify::Fetch,
-) -> Result<()> {
+) {
     let store_dir = env.paths.store_dir();
     for client in adapters::supported_clients() {
         let agent_id = format!("{client}:global");
         if !state.agents.contains_key(&agent_id) {
             continue;
         }
-        for (name, entry) in adapters::unmanaged_global_mcps(env, client)? {
+        let entries = match adapters::unmanaged_global_mcps(env, client) {
+            Ok(items) => items,
+            Err(err) => {
+                tracing::warn!("refresh: skip mcp entries on {client}: {err}");
+                continue;
+            }
+        };
+        for (name, entry) in entries {
             if store::validate_package_name(&name).is_err() {
                 continue;
             }
-            if state.packages.contains_key(&name) {
-                adopt_existing_mcp_for_client(env, state, client, &agent_id, &name, &entry)?;
-                continue;
+            let result = if state.packages.contains_key(&name) {
+                adopt_existing_mcp_for_client(env, state, client, &agent_id, &name, &entry)
+            } else {
+                adopt_new_mcp(env, state, &store_dir, client, &agent_id, &name, &entry, fetch)
+            };
+            if let Err(err) = result {
+                tracing::warn!("refresh: adopt mcp {name} on {client} failed: {err}");
             }
-            let Ok(toml_value) = toml::Value::try_from(&entry) else {
-                continue;
-            };
-            let Ok(text) = toml::to_string_pretty(&toml_value) else {
-                continue;
-            };
-            let dest = store_dir.join(&name);
-            if dest.exists() {
-                continue;
-            }
-            fs::create_dir_all(&dest)?;
-            fs::write(dest.join("mcp.toml"), text)?;
-            let Ok(digest) = store::digest_dir(&dest) else {
-                let _ = fs::remove_dir_all(&dest);
-                continue;
-            };
-            if let Err(err) = adapters::remove_global_mcp_entry(env, client, &name) {
-                let _ = fs::remove_dir_all(&dest);
-                return Err(err);
-            }
-            let config_name = unique_config_name(state, &name);
-            let source = match classify::lookup_mcp_repo(&entry, fetch) {
-                Some(repo) => PackageSource::Github {
-                    repo,
-                    path: ".".to_string(),
-                },
-                None => PackageSource::Local {
-                    path: store::path_string(&adapters::global_mcp_config_path(env, client)?),
-                },
-            };
-            state.packages.insert(
-                name.clone(),
-                Package {
-                    kind: PackageKind::Mcp,
-                    source,
-                    commit: None,
-                    digest,
-                },
-            );
-            adopt_binding(state, &agent_id, &name, &config_name);
-            tracing::info!("adopted mcp {name} into package on {agent_id} (key icedog-{name})");
         }
     }
+}
+
+/// 为一个新的托管 MCP 包写入快照、从客户端原生配置移除旧条目并登记绑定。
+fn adopt_new_mcp(
+    env: &AdapterEnv,
+    state: &mut State,
+    store_dir: &Path,
+    client: &str,
+    agent_id: &str,
+    name: &str,
+    entry: &serde_json::Value,
+    fetch: classify::Fetch,
+) -> Result<()> {
+    let Ok(toml_value) = toml::Value::try_from(entry) else {
+        return Ok(());
+    };
+    let Ok(text) = toml::to_string_pretty(&toml_value) else {
+        return Ok(());
+    };
+    if state.configs.contains_key(name) {
+        return Ok(());
+    }
+    let dest = store_dir.join(name);
+    if dest.exists() {
+        return Ok(());
+    }
+    fs::create_dir_all(&dest)?;
+    if let Err(err) = fs::write(dest.join("mcp.toml"), text) {
+        let _ = fs::remove_dir_all(&dest);
+        return Err(err.into());
+    }
+    let digest = match store::digest_dir(&dest) {
+        Ok(digest) => digest,
+        Err(err) => {
+            let _ = fs::remove_dir_all(&dest);
+            return Err(err);
+        }
+    };
+    if let Err(err) = adapters::remove_global_mcp_entry(env, client, name) {
+        let _ = fs::remove_dir_all(&dest);
+        return Err(err);
+    }
+    let config_name = name.to_string();
+    let source = match classify::lookup_mcp_repo(entry, fetch) {
+        Some(repo) => PackageSource::Github {
+            repo,
+            path: ".".to_string(),
+        },
+        None => PackageSource::Local {
+            path: store::path_string(&adapters::global_mcp_config_path(env, client)?),
+        },
+    };
+    state.packages.insert(
+        name.to_string(),
+        Package {
+            kind: PackageKind::Mcp,
+            source,
+            commit: None,
+            digest,
+        },
+    );
+    adopt_binding(state, agent_id, name, &config_name);
+    // 立刻持久化，确保后续客户端出错时不会丢掉已从用户配置移除的条目。
+    state::save_state_to(&env.paths, state)?;
+    tracing::info!("adopted mcp {name} into package on {agent_id} (key icedog-{name})");
     Ok(())
 }
 
@@ -820,6 +896,16 @@ pub fn import_package(
         }
         let staged = pending.take().expect("staged package present");
         let updated = state.packages.contains_key(&package_name);
+        let needs_mcp_config = kind == PackageKind::Mcp
+            && !state
+                .configs
+                .values()
+                .any(|config| config.package == package_name);
+        if needs_mcp_config && state.configs.contains_key(&package_name) {
+            return Err(CoreError::msg(format!(
+                "config already exists: {package_name}"
+            )));
+        }
         let digest = staged.digest.clone();
         let commit = staged.commit.clone();
         replace_store_snapshot(env, &package_name, staged)?;
@@ -832,15 +918,9 @@ pub fn import_package(
                 digest,
             },
         );
-        if kind == PackageKind::Mcp
-            && !state
-                .configs
-                .values()
-                .any(|config| config.package == package_name)
-        {
-            let config_name = unique_config_name(state, &package_name);
+        if needs_mcp_config {
             state.configs.insert(
-                config_name,
+                package_name.clone(),
                 Config {
                     package: package_name.clone(),
                     enabled: true,
@@ -937,8 +1017,26 @@ pub fn create_config(env: &AdapterEnv, name: &str, package: &str) -> Result<Grap
         if state.configs.contains_key(name) {
             return Err(CoreError::msg(format!("config already exists: {name}")));
         }
-        if !state.packages.contains_key(package) {
-            return Err(CoreError::msg(format!("package not found: {package}")));
+        let package_kind = state
+            .packages
+            .get(package)
+            .map(|package| package.kind)
+            .ok_or_else(|| CoreError::msg(format!("package not found: {package}")))?;
+        if package_kind == PackageKind::Mcp {
+            if name != package {
+                return Err(CoreError::msg(format!(
+                    "mcp config name must match package name: {package}"
+                )));
+            }
+            if let Some((existing, _)) = state
+                .configs
+                .iter()
+                .find(|(_, config)| config.package == package)
+            {
+                return Err(CoreError::msg(format!(
+                    "package {package} already has a config: {existing}"
+                )));
+            }
         }
         state.configs.insert(
             name.to_string(),
@@ -977,6 +1075,14 @@ pub fn rename_config(env: &AdapterEnv, name: &str, new_name: &str) -> Result<Gra
         ensure_detected_agents(env, state);
         if !state.configs.contains_key(name) {
             return Err(CoreError::msg(format!("config not found: {name}")));
+        }
+        let is_mcp = state
+            .configs
+            .get(name)
+            .and_then(|config| state.packages.get(&config.package))
+            .is_some_and(|package| package.kind == PackageKind::Mcp);
+        if is_mcp {
+            return Err(CoreError::msg(format!("mcp config cannot be renamed: {name}")));
         }
         if name == new_name {
             return Err(CoreError::msg(format!("config name unchanged: {name}")));
@@ -1074,6 +1180,8 @@ pub fn delete_config(env: &AdapterEnv, name: &str) -> Result<GraphSnapshot> {
 }
 
 pub fn delete_package(env: &AdapterEnv, package: &str) -> Result<GraphSnapshot> {
+    // 名字校验兜底，防止被手工改坏的 state 让下面拼接的 store 路径逃逸到目录外。
+    store::validate_package_name(package)?;
     let state = state::with_state_lock(&env.paths, |state| {
         ensure_detected_agents(env, state);
         if !state.packages.contains_key(package) {
@@ -1110,6 +1218,16 @@ pub fn delete_agent(env: &AdapterEnv, agent_id: &str) -> Result<GraphSnapshot> {
             (AgentScope::Global, _) => true,
         };
         if can_clean {
+            // 裸 `icedog` 键（自身 MCP）不在 `icedog-` 前缀清理范围内，需先单独移除。
+            let bound_self = agent.configs.iter().any(|name| {
+                state
+                    .configs
+                    .get(name)
+                    .is_some_and(|config| config.package == adapters::SELF_MCP_PACKAGE)
+            });
+            if bound_self {
+                adapters::remove_self_mcp_entry(env, state, &agent)?;
+            }
             let mut cleaned = agent.clone();
             cleaned.configs.clear();
             adapters::apply_agent(env, state, &cleaned)?;
@@ -1282,30 +1400,36 @@ pub fn connect_config_to_project(
     build_graph(env, &state)
 }
 
+/// 手动 apply：持锁读取最新 state 后应用，避免与同时进行的写操作（save_and_apply）
+/// 交错改写用户配置；apply 自身不改 state，但要与 save_and_apply 串行。
 pub fn apply_all(env: &AdapterEnv) -> Result<ApplyReport> {
-    let state = load_detected(env)?;
-    Ok(apply_all_state(env, &state))
+    state::with_state_lock(&env.paths, |state| {
+        ensure_detected_agents(env, state);
+        Ok(apply_all_state(env, state))
+    })
 }
 
 pub fn apply_agent_by_id(env: &AdapterEnv, agent_id: &str) -> Result<ApplyReport> {
-    let state = load_detected(env)?;
-    let agent = state
-        .agents
-        .get(agent_id)
-        .ok_or_else(|| CoreError::msg(format!("agent not found: {agent_id}")))?;
-    let mut report = ApplyReport {
-        changed: Vec::new(),
-        errors: Vec::new(),
-    };
-    match adapters::apply_agent(env, &state, agent) {
-        Ok(items) => {
-            for item in items {
-                report.changed.push(format!("{agent_id}: {item}"));
+    state::with_state_lock(&env.paths, |state| {
+        ensure_detected_agents(env, state);
+        let agent = state
+            .agents
+            .get(agent_id)
+            .ok_or_else(|| CoreError::msg(format!("agent not found: {agent_id}")))?;
+        let mut report = ApplyReport {
+            changed: Vec::new(),
+            errors: Vec::new(),
+        };
+        match adapters::apply_agent(env, state, agent) {
+            Ok(items) => {
+                for item in items {
+                    report.changed.push(format!("{agent_id}: {item}"));
+                }
             }
+            Err(err) => report.errors.push(format!("{agent_id}: {err}")),
         }
-        Err(err) => report.errors.push(format!("{agent_id}: {err}")),
-    }
-    Ok(report)
+        Ok(report)
+    })
 }
 
 pub fn doctor(env: &AdapterEnv, fix: bool) -> Result<DoctorReport> {
@@ -1403,25 +1527,23 @@ pub fn ensure_self_mcp_package(env: &AdapterEnv, command: &Path) -> Result<()> {
                 },
             );
         }
-        let config_name = match state
-            .configs
-            .iter()
-            .find(|(_, config)| config.package == adapters::SELF_MCP_PACKAGE)
-        {
-            Some((name, _)) => name.clone(),
-            None => {
-                let name = unique_config_name(state, adapters::SELF_MCP_PACKAGE);
-                state.configs.insert(
-                    name.clone(),
-                    Config {
-                        package: adapters::SELF_MCP_PACKAGE.to_string(),
-                        enabled: true,
-                        disabled_skills: Vec::new(),
-                    },
-                );
-                name
+        let config_name = adapters::SELF_MCP_PACKAGE.to_string();
+        if let Some(config) = state.configs.get(&config_name) {
+            if config.package != config_name {
+                return Err(CoreError::msg(format!(
+                    "config already exists: {config_name}"
+                )));
             }
-        };
+        } else {
+            state.configs.insert(
+                config_name.clone(),
+                Config {
+                    package: config_name.clone(),
+                    enabled: true,
+                    disabled_skills: Vec::new(),
+                },
+            );
+        }
         let mut to_bind: Vec<String> = Vec::new();
         for (agent_id, agent) in &state.agents {
             if agent.scope != AgentScope::Global {
@@ -1480,6 +1602,64 @@ pub fn register_self_mcp(env: &AdapterEnv, command: &Path) -> Vec<adapters::Self
         }
     }
     statuses
+}
+
+/// 还原所有 Agent 配置（建议在卸载 icedog 前执行）：
+/// - 把客户端 skills 目录里所有指向 store 的托管链接复制回实体目录并删除链接；
+/// - 删除各客户端 MCP 配置里 icedog 写入的 `icedog-*` 与自身 `icedog` 条目，保留用户条目；
+/// - 清理项目 `.git/info/exclude` 中的托管路径；
+/// - 清空 state 里的所有绑定（包、配置与 store 快照保留，方便日后重新绑定）；
+/// 不会在还原后自动 apply，避免又把链接和 MCP 条目写回去。
+pub fn restore_all(env: &AdapterEnv) -> Result<RestoreReport> {
+    let (state, changed, errors) = state::with_state_lock(&env.paths, |state| {
+        ensure_detected_agents(env, state);
+        let mut changed = Vec::new();
+        let mut errors = Vec::new();
+        // 扫描所有受支持客户端（不只 state 里的 Agent），以便清理超出 state 记录的残留托管产物。
+        for client in adapters::supported_clients() {
+            let agent = Agent {
+                client: (*client).to_string(),
+                scope: AgentScope::Global,
+                target: None,
+                configs: Vec::new(),
+            };
+            let report = adapters::restore_agent(env, state, &agent);
+            let id = format!("{client}:global");
+            changed.extend(report.changed.into_iter().map(|item| format!("{id}: {item}")));
+            errors.extend(report.errors.into_iter().map(|item| format!("{id}: {item}")));
+        }
+        let projects: Vec<(String, Agent)> = state
+            .agents
+            .iter()
+            .filter(|(_, agent)| agent.scope == AgentScope::Project)
+            .map(|(id, agent)| (id.clone(), agent.clone()))
+            .collect();
+        for (id, agent) in projects {
+            let report = adapters::restore_agent(env, state, &agent);
+            changed.extend(report.changed.into_iter().map(|item| format!("{id}: {item}")));
+            errors.extend(report.errors.into_iter().map(|item| format!("{id}: {item}")));
+        }
+        for agent in state.agents.values_mut() {
+            agent.configs.clear();
+        }
+        state.apply_errors.clear();
+        state::save_state_to(&env.paths, state)?;
+        Ok((state.clone(), changed, errors))
+    })?;
+    let snapshot = build_graph(env, &state)?;
+    tracing::info!(
+        "restore all: {} changed, {} errors",
+        changed.len(),
+        errors.len()
+    );
+    for error in &errors {
+        tracing::warn!("restore error: {error}");
+    }
+    Ok(RestoreReport {
+        snapshot,
+        changed,
+        errors,
+    })
 }
 
 pub fn paths_for(env: &AdapterEnv) -> &IcedogPaths {

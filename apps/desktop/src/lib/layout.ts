@@ -2,6 +2,9 @@ import dagre from "@dagrejs/dagre";
 import { MarkerType, type Edge, type Node } from "@xyflow/vue";
 import type { GraphSnapshot, LayoutData } from "@/api";
 
+const NODE_SEP = 56;
+const AGENT_RANK_EXTRA = 80;
+
 const SIZES: Record<string, { width: number; height: number }> = {
   package: { width: 224, height: 90 },
   config: { width: 236, height: 78 },
@@ -36,7 +39,7 @@ export function buildFlowGraph(
   g.setDefaultEdgeLabel(() => ({}));
   g.setGraph({
     rankdir: "LR",
-    nodesep: 56,
+    nodesep: NODE_SEP,
     ranksep: 240,
     edgesep: 28,
     marginx: 40,
@@ -105,6 +108,39 @@ export function buildFlowGraph(
   }
   dagre.layout(g);
 
+  // dagre's BK positioning spreads some columns to align edges, leaving
+  // uneven vertical gaps; repack each rank tightly around the same center.
+  const positions = new Map<string, { x: number; y: number }>();
+  const columns = new Map<number, Array<{ id: string; y: number; height: number }>>();
+  let minTop = Infinity;
+  let maxBottom = -Infinity;
+  for (const node of nodeDefs) {
+    const pos = g.node(node.id);
+    if (!pos) continue;
+    positions.set(node.id, {
+      x: pos.x + (node.type === "agent" ? AGENT_RANK_EXTRA : 0),
+      y: pos.y,
+    });
+    const height = (SIZES[node.type ?? "package"] ?? SIZES.package).height;
+    minTop = Math.min(minTop, pos.y - height / 2);
+    maxBottom = Math.max(maxBottom, pos.y + height / 2);
+    const key = Math.round(pos.x);
+    const column = columns.get(key) ?? [];
+    column.push({ id: node.id, y: pos.y, height });
+    columns.set(key, column);
+  }
+  const centerY = (minTop + maxBottom) / 2;
+  for (const column of columns.values()) {
+    column.sort((a, b) => a.y - b.y);
+    const total =
+      column.reduce((sum, n) => sum + n.height, 0) + NODE_SEP * (column.length - 1);
+    let y = centerY - total / 2;
+    for (const n of column) {
+      positions.get(n.id)!.y = y + n.height / 2;
+      y += n.height + NODE_SEP;
+    }
+  }
+
   const configById = new Map(snapshot.configs.map((c) => [c.id, c]));
   const savedPositions = relayout ? {} : (layout.nodes ?? {});
 
@@ -113,7 +149,7 @@ export function buildFlowGraph(
     if (saved) {
       return { ...node, position: { x: saved.x, y: saved.y } };
     }
-    const pos = g.node(node.id);
+    const pos = positions.get(node.id);
     const size = SIZES[node.type ?? "package"] ?? SIZES.package;
     const x = pos ? pos.x - size.width / 2 : 0;
     const y = pos ? pos.y - size.height / 2 : 0;

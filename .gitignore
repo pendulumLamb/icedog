@@ -1,2 +1,15 @@
 /target/
 .DS_Store
+
+# Local agent / MCP configs
+.claude/
+.claude.json
+.agent/
+.agents/
+.codex/
+.kimi-code/
+.cursor/
+.gemini/
+.opencode/
+.hermes/
+.mcp.json

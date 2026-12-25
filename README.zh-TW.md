@@ -1,0 +1,168 @@
+<div align="center">
+  <img src="docs/assets/logo.webp" alt="icedog logo" width="112" />
+  <h1>icedog</h1>
+  <p><strong>本機 Coding Agent 的 Skill 與 MCP 集中控制台。</strong></p>
+  <p>內容只安裝一次到中央 store，依「套件 → 設定 → Agent」三層關係分發，<br/>在視覺化畫布中統一管理本機 13 個 Coding Agent。</p>
+</div>
+
+<p align="center">
+  <a href="https://icedog.wylong.uno"><img alt="官網" src="https://img.shields.io/badge/website-icedog.wylong.uno-2563eb?style=flat-square" /></a>
+  <img alt="平台" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS-111827?style=flat-square" />
+  <img alt="Rust" src="https://img.shields.io/badge/Rust-2024-dea584?style=flat-square&logo=rust&logoColor=white" />
+  <img alt="Tauri" src="https://img.shields.io/badge/Tauri-2-24C8DB?style=flat-square" />
+  <img alt="Vue" src="https://img.shields.io/badge/Vue-3-42b883?style=flat-square&logo=vuedotjs&logoColor=white" />
+  <img alt="狀態" src="https://img.shields.io/badge/status-private%20preview-6b7280?style=flat-square" />
+</p>
+
+<p align="center">
+  <a href="./README.md">English</a> · <a href="./README.zh-CN.md">简体中文</a> · <strong>繁體中文</strong> · <a href="./README.ja.md">日本語</a>
+</p>
+
+<p align="center">
+  <a href="https://icedog.wylong.uno"><strong>官網</strong></a> ·
+  <a href="#安裝"><strong>下載</strong></a> ·
+  <a href="docs/development.md"><strong>文件</strong></a>
+</p>
+
+![icedog 桌面端](docs/assets/app.webp)
+
+## 為什麼是 icedog
+
+每個 Coding Agent 都把 skill 與 MCP 服務放在不同目錄、使用不同格式儲存。同一個 skill 或 MCP 在五個用戶端各裝一份，既佔空間又容易不同步，解除安裝時還會留下失效連結與設定項目。
+
+icedog 把每個套件的內容只在中央 store 保存一份，其餘都是投影：
+
+```text
+套件（內容快照） ──▶ 設定（原子開關） ──▶ Agent（全域 / 專案）
+```
+
+skill 透過目錄連結分發到各用戶端；MCP 合併寫入各用戶端原生設定格式，icedog 只新增、修改或刪除自己管理的項目。
+
+## 功能
+
+- **統一的套件倉庫** — 支援從本機目錄、git / GitHub 倉庫或啟動命令（如 `npx -y tavily-mcp`）匯入 skill（`SKILL.md`）與 MCP（`mcp.toml`）。多 skill 倉庫自動歸為一個套件，遠端來源預設取最新穩定 tag，重複匯入會原地更新。
+- **原子設定** — 一個設定只對應一個套件，可啟用 / 停用，可綁定多個 Agent。skill 設定可逐一開關具體 skill；MCP 套件只有一個與套件同名的設定。
+- **視覺化控制台** — Tauri v2 + Vue 3 桌面端把套件、設定、Agent 畫成節點連線圖。從節點尾巴拖線即可綁定，右側抽屜檢視狀態，apply 後即時看到託管產物變化；外部修改 `state.toml` 時畫布會自動重新整理。
+- **支援 13 個 Agent** — Claude Code、Kimi Code、Codex、Gemini CLI、Grok Build、OpenCode、Hermes Agent、Pi、MiniMax Code、DeepSeek Harness、Antigravity、Oh My Pi、ZCode；依用戶端原生格式寫入 JSON、JSONC、TOML、YAML 或 DeepSeek Harness profile。
+- **接管既有設定** — 按下重新整理會重新偵測本機全域 Agent，把既有的全域 skill 與 MCP 項目匯入為套件與設定，並依 `.skill-lock.json`、GitHub 倉庫內容或名稱前綴歸類 skill；MCP 項目透過 npm / PyPI 中繼資料反查來源倉庫。
+- **專案層級 Agent** — 一個專案只需綁定一次設定。icedog 只寫入實際開啟過該專案的用戶端（Claude Code、Kimi Code），未使用過的用戶端不會出現多餘的 `.claude` 或 `.mcp.json`。
+- **只動託管內容** — 既有的同名非託管項目絕不覆寫，記為 `conflict`。apply 具冪等性並會清理多餘的託管產物；託管內容沒有變化時不重寫設定檔，未託管項目、註解與其他欄位原樣保留。
+- **內建 MCP 服務** — 桌面端啟動後會自動把自身註冊為保留的 `icedog` MCP 套件，Agent 可透過 MCP 查詢狀態、匯入套件、管理綁定、重新整理、apply 與健檢；若已有不同命令的手動 `icedog` 項目，會保留原項目並提示衝突。
+- **CLI 能力一致** — 所有操作只在 `crates/core` 實作一次，桌面端、`icedog` CLI 與 MCP 工具共用同一份邏輯與檔案鎖。
+- **外掛快速開關與一鍵還原** — Agent 抽屜可列出並啟停受支援用戶端的原生外掛。解除安裝 icedog 前使用設定裡的「還原所有設定」，會把託管 skill 連結複製回實體目錄、移除託管 MCP 項目、清理專案 `.git/info/exclude` 並清空綁定，但保留套件、設定與 store 快照。
+
+## 支援的 Agent
+
+| Agent | 全域 skill / MCP | 專案 skill / MCP | 原生外掛開關 |
+| --- | :---: | :---: | :---: |
+| Claude Code | ✅ | ✅ | ✅ |
+| Kimi Code | ✅ | ✅ | ✅ |
+| Codex | ✅ | — | — |
+| Gemini CLI | ✅ | — | ✅ |
+| Grok Build | ✅ | — | — |
+| OpenCode | ✅ | — | ✅ |
+| Hermes Agent | ✅ | — | ✅ |
+| Pi | ✅ | — | ✅ |
+| MiniMax Code | ✅ | — | — |
+| DeepSeek Harness | ✅ | — | — |
+| Antigravity | ✅ | — | — |
+| Oh My Pi | ✅ | — | ✅ |
+| ZCode | ✅ | — | ✅ |
+
+專案 Agent 只寫入實際以 Claude Code 或 Kimi Code 開啟過的專案；全域 Agent 會自動偵測。各用戶端的完整路徑與格式見 [docs/development.md](docs/development.md)。
+
+## 安裝
+
+預先建置的安裝檔放在 [`releases/`](releases/)：
+
+| 平台 | 架構 | 安裝檔 |
+| --- | --- | --- |
+| Windows | x64 | [`releases/v0.1.0/icedog_0.1.0_x64-setup.exe`](releases/v0.1.0/icedog_0.1.0_x64-setup.exe) |
+| macOS | Universal（Apple Silicon + Intel） | [`releases/v0.1.0/icedog_0.1.0_universal.dmg`](releases/v0.1.0/icedog_0.1.0_universal.dmg) |
+
+> 目前安裝檔未簽章。Windows 如遇 SmartScreen 提示請選擇「更多資訊 → 仍要執行」；macOS 請右鍵應用程式選擇「開啟」，或執行 `xattr -dr com.apple.quarantine /Applications/icedog.app`。
+
+Windows 需要 [WebView2](https://developer.microsoft.com/microsoft-edge/webview2/)（Windows 11 與較新的 Windows 10 已內建）。
+
+### 從原始碼建置
+
+前置：Rust stable（Windows 用 MSVC，macOS 用 Xcode Command Line Tools）、Node.js 20+、pnpm 10+。
+
+```bash
+# 桌面端開發
+cd apps/desktop
+pnpm install
+pnpm tauri dev
+
+# 建置正式安裝檔
+pnpm tauri build
+```
+
+提交前請執行測試與型別檢查：
+
+```bash
+cargo test --workspace
+cd apps/desktop && pnpm build
+```
+
+## 快速開始
+
+1. **啟動 icedog**：自動偵測本機全域 Agent，並把自身註冊為 `icedog` MCP 服務。
+2. **加入套件**：右鍵畫布可匯入本機目錄、GitHub 倉庫或啟動命令；內容統一存到 `~/.icedog/store/`。
+3. **建立設定並連線**：建立原子設定，從設定節點拖線到全域 Agent 或專案目錄，建立 `apply` 關係。
+4. **重新整理接管既有內容**：按下重新整理，將全域 Agent 目錄裡既有的 skill / MCP 匯入為套件與設定；既有的託管產物會以冪等方式校正。
+5. **解除安裝前還原**：在設定中執行「還原所有設定」，把託管連結還原成實體目錄並移除託管 MCP 項目。
+
+## 運作原理
+
+```mermaid
+flowchart LR
+  subgraph Store[中央 store]
+    P[套件快照]
+  end
+  subgraph Routing[原子路由]
+    C[設定]
+  end
+  P -->|select| C
+  C -->|apply| A[全域 Agent]
+  C -->|apply| J[專案 Agent]
+```
+
+- **狀態**：`~/.icedog/state.toml` 儲存套件、設定、Agent 與綁定關係；`~/.icedog/ui-layout.json` 只儲存畫布位置。
+- **內容**：`~/.icedog/store/<package>/` 每個套件只儲存一份快照。skill 以連結寫入目標；MCP 渲染成各用戶端原生格式。
+- **託管邊界**：skill 連結必須指向 store；MCP 中 `icedog-` 前綴的 key（以及保留的 `icedog` 自身項目）歸 icedog 管理，其餘使用者內容原樣保留。
+- **隔離**：release 建置使用 `~/.icedog`；debug 建置使用 `~/.icedog-dev`，並把全域 Agent 目標沙箱到 state 目錄，只有設定 `ICEDOG_ALLOW_REAL_TARGETS=1` 才會碰到真實設定。可用 `ICEDOG_HOME` 覆寫狀態目錄。
+- **衝突與錯誤**：既有的同名非託管 skill 或 MCP 項目會回報 `conflict` 且永不覆寫。apply 出錯時 state 已儲存不回滾，錯誤會顯示在介面與 `apply_errors` 中，並記錄到 `~/.icedog/logs/`。
+
+## CLI 與 MCP
+
+桌面端與 CLI 共用同一套核心邏輯與狀態目錄：
+
+```text
+icedog add <path-or-git-url> [--name <name>] [--path <subpath>]
+icedog package list | delete <package>
+icedog config create <name> <package> | enable <name> | disable <name> | delete <name>
+icedog agent list | add --project <path> | bind <agent-id> <config> | unbind <agent-id> <config>
+icedog apply [--agent <agent-id>]
+icedog status [--json]
+icedog doctor [--fix] [--json]
+icedog refresh
+icedog mcp
+```
+
+`icedog mcp`（以及 `icedog-desktop mcp`）提供 stdio MCP 服務，工具涵蓋狀態查詢、重新整理、匯入套件、設定管理、綁定、apply 與健檢，所有操作與桌面端共用同一把狀態鎖。
+
+## 文件
+
+- [官網](https://icedog.wylong.uno)
+- [開發文件](docs/development.md)：架構、磁碟配置、寫入規則、用戶端轉接器以及完整 CLI / MCP 參考
+- [AGENTS.md](AGENTS.md)：貢獻者與 Coding Agent 的約定
+- [發布套件](releases/)：Windows 與 macOS 預先建置安裝檔
+
+## 參與貢獻
+
+歡迎提交 Issue 與 Pull Request。業務邏輯請統一放在 `crates/core`，確保 CLI、桌面端與 MCP 服務行為一致；行為變更請在 `crates/core/tests/flow.rs` 補整合測試，並在提交前執行 `cargo test --workspace` 與 `pnpm build`。
+
+<div align="center">
+  <sub>Built with Rust, Tauri, and Vue. <a href="https://icedog.wylong.uno">icedog.wylong.uno</a></sub>
+</div>

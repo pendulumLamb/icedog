@@ -150,6 +150,7 @@ pub fn client_label(client: &str) -> &str {
     }
 }
 
+/// 客户端支持的环境变量覆盖目录；沙箱模式返回 None，确保 debug 构建不跟随真实环境变量。
 fn env_dir(env: &AdapterEnv, vars: &[&str]) -> Option<PathBuf> {
     if env.sandbox.is_some() {
         return None;
@@ -243,21 +244,35 @@ fn client_dir_detected(dir: &Path) -> bool {
 
 fn detect_global_client(env: &AdapterEnv, client: &str) -> bool {
     let real = &env.real_home;
+    // 探测始终看真实环境（沙箱下 env_dir 返回 None），但非沙箱时与写入目录一致地尊重环境变量覆盖。
+    let detect_root = |vars: &[&str], default: PathBuf| env_dir(env, vars).unwrap_or(default);
     match client {
         CLIENT_CLAUDE => {
             client_dir_detected(&real.join(".claude")) || real.join(".claude.json").exists()
         }
-        CLIENT_KIMI => client_dir_detected(&real.join(".kimi-code")),
+        CLIENT_KIMI => {
+            client_dir_detected(&detect_root(&["KIMI_CODE_HOME"], real.join(".kimi-code")))
+        }
         CLIENT_CODEX => client_dir_detected(&real.join(".codex")),
         CLIENT_GEMINI => client_dir_detected(&real.join(".gemini")),
         CLIENT_GROK => client_dir_detected(&real.join(".grok")),
         CLIENT_OPENCODE => client_dir_detected(&real.join(".config").join("opencode")),
-        CLIENT_HERMES => {
-            client_dir_detected(&real.join(".hermes")) || client_dir_detected(&hermes_platform_dir(real))
-        }
-        CLIENT_PI => client_dir_detected(&real.join(".pi").join("agent")),
-        CLIENT_MINIMAX => client_dir_detected(&real.join(".minimax")),
-        CLIENT_DSH => client_dir_detected(&real.join(".dsh")),
+        CLIENT_HERMES => match env_dir(env, &["HERMES_HOME"]) {
+            Some(dir) => client_dir_detected(&dir),
+            None => {
+                client_dir_detected(&real.join(".hermes"))
+                    || client_dir_detected(&hermes_platform_dir(real))
+            }
+        },
+        CLIENT_PI => client_dir_detected(&detect_root(
+            &["PI_CODING_AGENT_DIR"],
+            real.join(".pi").join("agent"),
+        )),
+        CLIENT_MINIMAX => client_dir_detected(&detect_root(
+            &["MINIMAX_DATA_DIR", "MAVIS_DATA_DIR"],
+            real.join(".minimax"),
+        )),
+        CLIENT_DSH => client_dir_detected(&detect_root(&["DSH_HOME"], real.join(".dsh"))),
         CLIENT_ANTIGRAVITY => {
             client_dir_detected(&real.join(".gemini").join("antigravity-cli"))
                 || client_dir_detected(&real.join(".gemini").join("antigravity"))
@@ -287,9 +302,8 @@ fn global_agent(client: &str) -> Agent {
 }
 
 fn is_link_entry(path: &Path) -> bool {
-    // Rust reports junctions as symlinks too. `junction::exists` opens with
-    // share_mode(0), so a concurrent inspection fails and a managed link looks
-    // like a plain directory.
+    // Rust 把 junction 也报告为 symlink。不要用 `junction::exists`：它以 share_mode(0)
+    // 打开目录，并发检查时会失败，把托管链接误判成普通目录。
     fs::symlink_metadata(path)
         .map(|meta| meta.file_type().is_symlink())
         .unwrap_or(false)
@@ -555,14 +569,104 @@ fn mcp_target_for(env: &AdapterEnv, agent: &Agent, client: &str) -> Result<Nativ
 struct TargetPaths {
     skill_dir: PathBuf,
     mcp: NativeMcp,
+    /// Wildcard project targets only write to clients that actually opened the
+    /// project; inactive targets only clean leftover managed artifacts.
+    active: bool,
+}
+
+fn normalize_path(raw: &str) -> String {
+    let trimmed = raw.trim().trim_matches('"');
+    let stripped = store::path_string(Path::new(trimmed));
+    let slashed = stripped.replace('\\', "/");
+    let trimmed_end = slashed.trim_end_matches('/');
+    if cfg!(windows) {
+        trimmed_end.to_lowercase()
+    } else {
+        trimmed_end.to_string()
+    }
+}
+
+fn kimi_uses_project(env: &AdapterEnv, project_key: &str) -> bool {
+    let root = env_dir(env, &["KIMI_CODE_HOME"])
+        .unwrap_or_else(|| env.real_home.join(".kimi-code"));
+    if let Ok(text) = fs::read_to_string(root.join("projects.json"))
+        && let Ok(doc) = serde_json::from_str::<serde_json::Value>(&text)
+        && let Some(projects) = doc.get("projects").and_then(serde_json::Value::as_object)
+    {
+        for project in projects.values() {
+            if project
+                .get("root")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|path| normalize_path(path) == project_key)
+            {
+                return true;
+            }
+            if project
+                .get("additional_dirs")
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(|dirs| {
+                    dirs.iter()
+                        .filter_map(serde_json::Value::as_str)
+                        .any(|path| normalize_path(path) == project_key)
+                })
+            {
+                return true;
+            }
+        }
+    }
+    fs::read_to_string(root.join("session_index.jsonl")).is_ok_and(|text| {
+        text.lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .any(|entry| {
+                entry
+                    .get("workDir")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|path| normalize_path(path) == project_key)
+            })
+    })
+}
+
+fn claude_uses_project(env: &AdapterEnv, project_key: &str) -> bool {
+    fs::read_to_string(env.real_home.join(".claude.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|doc| {
+            doc.get("projects")
+                .and_then(serde_json::Value::as_object)
+                .map(|projects| {
+                    projects
+                        .keys()
+                        .any(|key| normalize_path(key) == project_key)
+                })
+        })
+        .unwrap_or(false)
+}
+
+fn client_uses_project(env: &AdapterEnv, client: &str, project_key: &str) -> bool {
+    match client {
+        CLIENT_KIMI => kimi_uses_project(env, project_key),
+        CLIENT_CLAUDE => claude_uses_project(env, project_key),
+        _ => true,
+    }
 }
 
 fn target_paths(env: &AdapterEnv, agent: &Agent) -> Result<Vec<TargetPaths>> {
+    let project_key = if agent.scope == AgentScope::Project && agent.client == CLIENT_ALL {
+        let project = project_target(agent)?;
+        let canonical = fs::canonicalize(&project).unwrap_or(project);
+        Some(normalize_path(&store::path_string(&canonical)))
+    } else {
+        None
+    };
     let mut targets = Vec::new();
     for client in agent_clients(agent)? {
+        let active = project_key
+            .as_deref()
+            .is_none_or(|key| client_uses_project(env, client, key));
         targets.push(TargetPaths {
             skill_dir: skill_dir_for(env, agent, client)?,
             mcp: mcp_target_for(env, agent, client)?,
+            active,
         });
     }
     Ok(targets)
@@ -662,10 +766,8 @@ fn path_lexists(path: &Path) -> bool {
 }
 
 fn link_target(path: &Path) -> Option<PathBuf> {
-    // `fs::read_link` reads junctions and symlinks on Windows with normal
-    // sharing; the junction crate opens with share_mode(0), so overlapping
-    // inspections fail with a sharing violation and misreport links as
-    // unmanaged conflicts.
+    // `fs::read_link` 在 Windows 上能以正常共享模式读取 junction 和 symlink；
+    // 相对链接先按父目录解析，再 canonicalize 得到最终目标用于归属判断。
     let raw = fs::read_link(path).ok()?;
     let resolved = if raw.is_absolute() {
         raw
@@ -675,6 +777,8 @@ fn link_target(path: &Path) -> Option<PathBuf> {
     Some(fs::canonicalize(&resolved).unwrap_or(resolved))
 }
 
+/// 判断链接是否由 icedog 托管：解析后的最终目标必须位于 store 目录内。
+/// 不在 store 内的同名目录/链接一律视为用户内容，绝不删除或覆盖。
 fn managed_link_target(path: &Path, store_dir: &Path) -> Option<PathBuf> {
     let target = link_target(path)?;
     let store_canon = fs::canonicalize(store_dir).ok()?;
@@ -709,8 +813,8 @@ fn create_dir_link(target: &Path, link: &Path) -> Result<()> {
 fn remove_dir_link(path: &Path) -> Result<()> {
     #[cfg(windows)]
     {
-        // RemoveDirectory deletes a junction/symlink reparse point itself and
-        // leaves the target untouched; `junction::delete` opens exclusively.
+        // RemoveDirectory 只删除 junction/symlink 这个重解析点本身，目标目录不受影响；
+        // `junction::delete` 以独占方式打开，容易与 Agent 并发访问冲突。
         fs::remove_dir(path)?;
     }
     #[cfg(not(windows))]
@@ -841,8 +945,11 @@ pub fn remove_self_mcp_entry(env: &AdapterEnv, state: &State, agent: &Agent) -> 
         return Ok(());
     };
     for target in targets {
-        let Some(old) = mcp_config::read_entries(&target.mcp)? else {
-            continue;
+        let old = match mcp_config::read_entries(&target.mcp) {
+            Ok(Some(old)) => old,
+            Ok(None) => continue,
+            Err(_) if !target.active => continue,
+            Err(err) => return Err(err),
         };
         let Some(existing) = old.get(SELF_MCP_KEY) else {
             continue;
@@ -859,18 +966,21 @@ pub fn remove_self_mcp_entry(env: &AdapterEnv, state: &State, agent: &Agent) -> 
 }
 
 fn inspect_mcp_config(
-    target: &NativeMcp,
+    target: &TargetPaths,
     desired: &Desired,
     self_manifest: Option<&serde_json::Value>,
     status: &mut Status,
     messages: &mut Vec<String>,
 ) {
     let mut local = Status::Ok;
-    let style = target.style;
-    match mcp_config::read_entries(target) {
+    let native = &target.mcp;
+    let style = native.style;
+    match mcp_config::read_entries(native) {
         Err(err) => {
-            local = Status::Conflict;
-            messages.push(err.to_string());
+            if target.active {
+                local = Status::Conflict;
+                messages.push(err.to_string());
+            }
         }
         Ok(entries) => {
             let servers = entries.unwrap_or_default();
@@ -978,11 +1088,16 @@ pub fn inspect_agent(
         None
     };
 
+    let empty = Desired {
+        skills: Vec::new(),
+        mcps: Vec::new(),
+    };
     for target in &targets {
-        inspect_skill_entries(target, &desired, &store_dir, &mut status, &mut messages);
+        let target_desired = if target.active { &desired } else { &empty };
+        inspect_skill_entries(target, target_desired, &store_dir, &mut status, &mut messages);
         inspect_mcp_config(
-            &target.mcp,
-            &desired,
+            target,
+            target_desired,
             self_manifest.as_ref(),
             &mut status,
             &mut messages,
@@ -1001,9 +1116,12 @@ pub fn inspect_agent(
     }
 }
 
+/// 把一个 Agent 的期望状态落到对应客户端目录：创建/更新 store 内的 skill 链接、
+/// 清理多余的托管链接和 MCP 条目、按需合并写入 MCP 配置。
+/// 写入前先整体校验冲突并渲染全部 MCP 条目，任何冲突都会在任何写入前中止。
 pub fn apply_agent(env: &AdapterEnv, state: &State, agent: &Agent) -> Result<Vec<String>> {
     if agent.scope == AgentScope::Project && project_target(agent).is_err() {
-        // Never recreate a project directory the user deleted.
+        // 项目目录被用户删除时不要重新创建它。
         return Ok(Vec::new());
     }
     let desired = desired_for_agent(env, state, agent)?;
@@ -1011,9 +1129,14 @@ pub fn apply_agent(env: &AdapterEnv, state: &State, agent: &Agent) -> Result<Vec
     let targets = target_paths(env, agent)?;
 
     // Pre-validate conflicts and render desired MCP entries before writing anything.
+    let empty = Desired {
+        skills: Vec::new(),
+        mcps: Vec::new(),
+    };
     let mut mcp_snapshots = Vec::with_capacity(targets.len());
     for target in &targets {
-        for item in &desired.skills {
+        let target_desired = if target.active { &desired } else { &empty };
+        for item in &target_desired.skills {
             let link_path = target.skill_dir.join(&item.name);
             if path_lexists(&link_path) && managed_link_target(&link_path, &store_dir).is_none() {
                 return Err(CoreError::msg(format!(
@@ -1022,9 +1145,13 @@ pub fn apply_agent(env: &AdapterEnv, state: &State, agent: &Agent) -> Result<Vec
                 )));
             }
         }
-        let old_mcp = mcp_config::read_entries(&target.mcp)?;
-        let mut rendered = Vec::with_capacity(desired.mcps.len());
-        for item in &desired.mcps {
+        let old_mcp = match mcp_config::read_entries(&target.mcp) {
+            Ok(entries) => entries,
+            Err(_) if !target.active => None,
+            Err(err) => return Err(err),
+        };
+        let mut rendered = Vec::with_capacity(target_desired.mcps.len());
+        for item in &target_desired.mcps {
             rendered.push((
                 item.key.clone(),
                 mcp_config::render_entry(target.mcp.style, &item.key, &item.entry)?,
@@ -1047,12 +1174,13 @@ pub fn apply_agent(env: &AdapterEnv, state: &State, agent: &Agent) -> Result<Vec
     };
 
     for (target, (old_mcp, rendered)) in targets.iter().zip(mcp_snapshots) {
+        let target_desired = if target.active { &desired } else { &empty };
         let skills_dir = &target.skill_dir;
-        if !desired.skills.is_empty() || skills_dir.exists() {
+        if !target_desired.skills.is_empty() || skills_dir.exists() {
             fs::create_dir_all(skills_dir)?;
         }
 
-        for item in &desired.skills {
+        for item in &target_desired.skills {
             let link_path = skills_dir.join(&item.name);
             let expected = fs::canonicalize(&item.version_dir)?;
             let needs_create = match managed_link_target(&link_path, &store_dir) {
@@ -1073,7 +1201,11 @@ pub fn apply_agent(env: &AdapterEnv, state: &State, agent: &Agent) -> Result<Vec
 
         // Remove stale managed skill links.
         if let Ok(entries) = fs::read_dir(skills_dir) {
-            let desired_names: Vec<&str> = desired.skills.iter().map(|s| s.name.as_str()).collect();
+            let desired_names: Vec<&str> = target_desired
+                .skills
+                .iter()
+                .map(|s| s.name.as_str())
+                .collect();
             for entry in entries.flatten() {
                 let name = entry.file_name().to_string_lossy().into_owned();
                 if desired_names.contains(&name.as_str()) {
@@ -1091,7 +1223,11 @@ pub fn apply_agent(env: &AdapterEnv, state: &State, agent: &Agent) -> Result<Vec
         }
 
         // Merge MCP managed entries into the native config file.
-        let desired_keys: Vec<&str> = desired.mcps.iter().map(|m| m.key.as_str()).collect();
+        let desired_keys: Vec<&str> = target_desired
+            .mcps
+            .iter()
+            .map(|m| m.key.as_str())
+            .collect();
         let self_native = self_manifest.as_ref().and_then(|manifest| {
             mcp_config::render_entry(target.mcp.style, SELF_MCP_KEY, manifest).ok()
         });
@@ -1121,9 +1257,20 @@ pub fn apply_agent(env: &AdapterEnv, state: &State, agent: &Agent) -> Result<Vec
                 changed.push(format!("mcp {key}"));
             }
         }
-        // Only touch the user's MCP config file when a managed entry actually changed.
+        // 只在托管条目实际变化时才写用户的 MCP 配置文件，避免无意义重写。
         if mcp_changed {
             mcp_config::write_entries(&target.mcp, old_mcp.as_ref(), &servers)?;
+            if agent.scope == AgentScope::Project && servers.is_empty() {
+                mcp_config::prune_empty_json_servers(&target.mcp.path)?;
+            }
+        }
+        if agent.scope == AgentScope::Project {
+            // Project artifacts should not leave empty client folders behind,
+            // especially for clients that never opened the folder.
+            let _ = fs::remove_dir(skills_dir);
+            if let Some(parent) = skills_dir.parent() {
+                let _ = fs::remove_dir(parent);
+            }
         }
     }
 
@@ -1140,6 +1287,152 @@ pub fn apply_agent(env: &AdapterEnv, state: &State, agent: &Agent) -> Result<Vec
     Ok(changed)
 }
 
+/// 还原某个 Agent 时收集的变更与错误；由 `ops::restore_all` 汇总返回给前端。
+#[derive(Debug, Default)]
+pub(crate) struct RestoreAgentReport {
+    pub changed: Vec<String>,
+    pub errors: Vec<String>,
+}
+
+/// 把管理中的 skill 链接还原成实体目录、删除写入的 MCP 条目。
+/// 用于卸载前还原：扫描客户端 skills 目录里所有指向 store 的链接并复制回实体目录，
+/// 同时按托管规则移除 `icedog-*` 与自身 `icedog` MCP 条目，保留用户未托管内容。
+pub(crate) fn restore_agent(env: &AdapterEnv, state: &State, agent: &Agent) -> RestoreAgentReport {
+    let mut report = RestoreAgentReport::default();
+    if agent.scope == AgentScope::Project && project_target(agent).is_err() {
+        return report;
+    }
+    let targets = match target_paths(env, agent) {
+        Ok(targets) => targets,
+        Err(err) => {
+            report.errors.push(err.to_string());
+            return report;
+        }
+    };
+    let store_dir = env.paths.store_dir();
+    let self_manifest = self_mcp_manifest(env, state);
+    let mut restored_relative: Vec<String> = Vec::new();
+    for target in &targets {
+        if let Ok(entries) = fs::read_dir(&target.skill_dir) {
+            for entry in entries.flatten() {
+                let link_path = entry.path();
+                let Some(link_target) = managed_link_target(&link_path, &store_dir) else {
+                    continue;
+                };
+                match restore_link_to_dir(&link_path, &link_target) {
+                    Ok(()) => {
+                        if let Some(rel) = relative_link_path(agent, &link_path) {
+                            restored_relative.push(rel);
+                        }
+                        report.changed.push(format!("restore skill {}", link_path.display()));
+                    }
+                    Err(err) => report.errors.push(format!(
+                        "{}: {err}",
+                        link_path.display()
+                    )),
+                }
+            }
+        }
+        let style = target.mcp.style;
+        match mcp_config::read_entries(&target.mcp) {
+            Ok(Some(entries)) => {
+                let self_native = self_manifest
+                    .as_ref()
+                    .and_then(|manifest| mcp_config::render_entry(style, SELF_MCP_KEY, manifest).ok());
+                let mut managed: Vec<String> = Vec::new();
+                for (key, value) in &entries {
+                    let is_self = key == SELF_MCP_KEY
+                        && (self_native.as_ref() == Some(value)
+                            || is_self_command_entry(style, value));
+                    if key.starts_with(MCP_KEY_PREFIX) || is_self {
+                        managed.push(key.clone());
+                    }
+                }
+                if !managed.is_empty() {
+                    let mut remaining = entries.clone();
+                    for key in &managed {
+                        remaining.remove(key);
+                    }
+                    match mcp_config::write_entries(&target.mcp, Some(&entries), &remaining) {
+                        Ok(()) => {
+                            for key in managed {
+                                report.changed.push(format!("remove mcp {key}"));
+                            }
+                        }
+                        Err(err) => report.errors.push(err.to_string()),
+                    }
+                }
+            }
+            Ok(None) => {}
+            Err(err) => report.errors.push(err.to_string()),
+        }
+    }
+    if let Some(project) = agent.target.as_deref()
+        && !restored_relative.is_empty()
+        && let Err(err) =
+            update_project_exclude(Path::new(project), &[], &restored_relative)
+    {
+        report.errors.push(err.to_string());
+    }
+    report
+}
+
+/// 判断裸 `icedog` 条目是否像 icedog 桌面端自身注册的 MCP（state 丢失时的兜底识别）。
+fn is_self_command_entry(style: EntryStyle, value: &serde_json::Value) -> bool {
+    let manifest = mcp_config::parse_entry(style, value);
+    let command = manifest.get("command").and_then(|v| v.as_str()).unwrap_or_default();
+    let file_name = command.rsplit(['/', '\\']).next().unwrap_or(command);
+    let stem = file_name
+        .strip_suffix(".exe")
+        .or_else(|| file_name.strip_suffix(".EXE"))
+        .unwrap_or(file_name);
+    let args = manifest.get("args").and_then(|v| v.as_array());
+    (stem.eq_ignore_ascii_case("icedog") || stem.eq_ignore_ascii_case("icedog-desktop"))
+        && args.is_some_and(|items| {
+            items.len() == 1 && items[0].as_str() == Some("mcp")
+        })
+}
+
+/// 把指向 store 的链接替换为包含快照内容的真实目录；先复制再删链接，任一步失败都保留原链接。
+fn restore_link_to_dir(link_path: &Path, target_dir: &Path) -> Result<()> {
+    if !target_dir.is_dir() {
+        return Err(CoreError::msg(format!(
+            "store snapshot missing: {}",
+            target_dir.display()
+        )));
+    }
+    let parent = link_path
+        .parent()
+        .ok_or_else(|| CoreError::msg("skill link has no parent directory"))?;
+    let name = link_path
+        .file_name()
+        .map(|value| value.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let temp = parent.join(format!(
+        ".icedog-restore-{name}-{}-{nanos}",
+        std::process::id()
+    ));
+    if let Err(err) = store::copy_source_tree(target_dir, &temp) {
+        let _ = fs::remove_dir_all(&temp);
+        return Err(err);
+    }
+    if let Err(err) = remove_dir_link(link_path) {
+        let _ = fs::remove_dir_all(&temp);
+        return Err(err);
+    }
+    if let Err(err) = fs::rename(&temp, link_path) {
+        let _ = fs::remove_dir_all(&temp);
+        // 尽量把链接建回去，避免 skill 直接消失。
+        let _ = create_dir_link(target_dir, link_path);
+        return Err(err.into());
+    }
+    Ok(())
+}
+
 fn relative_link_path(agent: &Agent, link_path: &Path) -> Option<String> {
     if agent.scope != AgentScope::Project {
         return None;
@@ -1150,15 +1443,36 @@ fn relative_link_path(agent: &Agent, link_path: &Path) -> Option<String> {
     Some(format!("/{rel_str}"))
 }
 
+/// 维护项目 `.git/info/exclude` 中的托管链接路径，避免写入的链接污染 git 状态；
+/// 支持普通仓库与 `.git` 为文件（worktree / submodule 的 gitdir 指针）的情况。
 fn update_project_exclude(
     project_root: &Path,
     add_paths: &[String],
     remove_paths: &[String],
 ) -> Result<()> {
-    let git_dir = project_root.join(".git");
-    if !git_dir.is_dir() {
-        return Ok(());
-    }
+    let dot_git = project_root.join(".git");
+    let git_dir = if dot_git.is_dir() {
+        dot_git
+    } else {
+        let resolved = fs::read_to_string(&dot_git)
+            .ok()
+            .and_then(|text| {
+                text.trim()
+                    .strip_prefix("gitdir:")
+                    .map(|value| PathBuf::from(value.trim()))
+            })
+            .map(|path| {
+                if path.is_absolute() {
+                    path
+                } else {
+                    project_root.join(path)
+                }
+            });
+        match resolved {
+            Some(path) if path.is_dir() => path,
+            _ => return Ok(()),
+        }
+    };
     let info_dir = git_dir.join("info");
     fs::create_dir_all(&info_dir)?;
     let exclude = info_dir.join("exclude");
@@ -1181,7 +1495,7 @@ fn update_project_exclude(
         if !text.is_empty() {
             text.push('\n');
         }
-        fs::write(exclude, text)?;
+        crate::state::atomic_write(&exclude, text.as_bytes())?;
     }
     Ok(())
 }

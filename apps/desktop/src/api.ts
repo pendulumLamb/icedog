@@ -201,6 +201,16 @@ export function runDoctor(fix: boolean): Promise<DoctorReport> {
   return invoke<DoctorReport>("doctor", { fix });
 }
 
+export interface RestoreReport {
+  snapshot: GraphSnapshot;
+  changed: string[];
+  errors: string[];
+}
+
+export function restoreAll(): Promise<RestoreReport> {
+  return invoke<RestoreReport>("restore_all");
+}
+
 export function loadLayout(): Promise<LayoutData> {
   return invoke<LayoutData>("load_layout");
 }
@@ -217,7 +227,7 @@ export interface SelfMcpStatus {
   client: string;
   clientLabel: string;
   path: string;
-  state: "ok" | "added" | "missing" | "conflict" | "error";
+  state: "ok" | "missing" | "conflict" | "error";
   message: string | null;
 }
 

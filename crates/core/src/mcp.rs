@@ -12,7 +12,8 @@ pub fn serve(env: &AdapterEnv) -> Result<(), Box<dyn Error>> {
     serve_io(env, stdin.lock(), stdout.lock())
 }
 
-/// Handle newline-delimited JSON-RPC 2.0 messages (MCP stdio transport).
+/// 处理换行分隔的 JSON-RPC 2.0 消息（MCP stdio 传输）。
+/// 无 `id` 的通知不回复；工具调用失败包装成 `isError` 结果而不是协议错误，便于 Agent 读到原因。
 pub fn serve_io<R: BufRead, W: Write>(
     env: &AdapterEnv,
     mut reader: R,
@@ -198,7 +199,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "create_config",
-            "description": "Create an atomic config for a package.",
+            "description": "Create an atomic config for a skill package; an MCP package already has its single config named after the package.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -258,7 +259,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "delete_config",
-            "description": "Delete a config, unbinding it from all agents and cleaning up its managed artifacts.",
+            "description": "Delete a config. Fails while it is still bound to any agent; unbind it first so its managed artifacts are cleaned up.",
             "inputSchema": {
                 "type": "object",
                 "properties": { "name": { "type": "string" } },

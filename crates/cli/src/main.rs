@@ -184,6 +184,18 @@ fn launch_ui() -> Result<(), Box<dyn Error>> {
         candidates.push(cwd.join("target/debug").join(exe_name));
         candidates.push(cwd.join("target/release").join(exe_name));
     }
+    #[cfg(target_os = "macos")]
+    {
+        let mut roots = vec![std::path::PathBuf::from("/Applications")];
+        if let Some(home) = std::env::var_os("HOME") {
+            roots.push(std::path::PathBuf::from(home).join("Applications"));
+        }
+        for root in roots {
+            for name in ["icedog", "icedog-desktop"] {
+                candidates.push(root.join("icedog.app/Contents/MacOS").join(name));
+            }
+        }
+    }
     for candidate in candidates {
         if candidate.is_file() {
             Command::new(candidate).spawn()?;

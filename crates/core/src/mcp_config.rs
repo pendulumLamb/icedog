@@ -1,9 +1,11 @@
-//! Native MCP config files: per-client layouts and entry shapes.
+//! 各客户端原生 MCP 配置格式：文件布局与条目形状。
 //!
-//! icedog stores every MCP server as a canonical JSON manifest (`mcp.toml`).
-//! Each client reads its own layout and entry shape, so entries are projected
-//! with [`render_entry`] on write and normalized with [`parse_entry`] when
-//! reading. File writers only touch managed entries and keep everything else.
+//! icedog 把每个 MCP 服务存成统一 JSON 清单（`mcp.toml`）；写入时用 [`render_entry`]
+//! 投影成客户端原生格式，读取时用 [`parse_entry`] 归一化。写回只修改托管条目：
+//! - JSONC（OpenCode / ZCode）用 CST 局部修改，保留注释与其它字段；
+//! - TOML（Codex / Grok）用 toml_edit 保留注释与其它表；
+//! - Hermes YAML 只替换顶层 `mcp_servers` 段落；
+//! - 解析失败或结构不符时报错，不回退为整文件重写，避免破坏用户配置。
 
 use crate::error::{CoreError, Result};
 use crate::state::atomic_write;
@@ -15,11 +17,9 @@ use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EntryStyle {
-    /// claude-code / kimi-code: manifest written as-is.
+    /// claude-code / kimi-code：清单原样写入。
     Raw,
-    /// workbuddy / codebuddy / qoder: unified spec with an explicit `type`.
-    Typed,
-    /// zcode / oh-my-pi / minimax-code: `Typed` plus `enabled: true`.
+    /// zcode / oh-my-pi / minimax-code：显式 `type` 加 `enabled: true`。
     TypedEnabled,
     Gemini,
     Pi,
@@ -29,13 +29,11 @@ pub enum EntryStyle {
     Hermes,
     Codex,
     Grok,
-    Copilot,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileKind {
     JsonMcpServers,
-    JsoncMcpServers,
     OpenCodeJson,
     ZCodeJson,
     TomlMcpServers,
@@ -82,13 +80,6 @@ pub fn read_entries(target: &NativeMcp) -> Result<Option<Map<String, Value>>> {
             };
             Ok(Some(json_servers_of(&doc, path)?))
         }
-        FileKind::JsoncMcpServers => {
-            let path = &target.path;
-            let Some(doc) = read_jsonc_value(path)? else {
-                return Ok(None);
-            };
-            Ok(Some(json_servers_of(&doc, path)?))
-        }
         FileKind::OpenCodeJson => {
             let path = &target.path;
             let Some(doc) = read_jsonc_value(path)? else {
@@ -120,9 +111,8 @@ pub fn read_entries(target: &NativeMcp) -> Result<Option<Map<String, Value>>> {
     }
 }
 
-/// `old` is the entry map returned by [`read_entries`] before mutation; `new`
-/// is the full map to persist (including unmanaged entries). `old` lets
-/// multi-file clients (DSH profiles) apply only the changed keys.
+/// 写回原生 MCP 配置。`old` 是修改前的条目快照，`new` 是完整条目表（含未托管条目）。
+/// 只有相对 `old` 变化或删除的 key 会被改动；DSH 等跨文件客户端按 key 差异分发。
 pub fn write_entries(
     target: &NativeMcp,
     old: Option<&Map<String, Value>>,
@@ -130,7 +120,6 @@ pub fn write_entries(
 ) -> Result<()> {
     match target.kind {
         FileKind::JsonMcpServers => write_json_servers(&target.path, new),
-        FileKind::JsoncMcpServers => write_jsonc_servers(&target.path, old, new),
         FileKind::OpenCodeJson => write_opencode(&target.path, old, new),
         FileKind::ZCodeJson => write_zcode(&target.path, old, new),
         FileKind::TomlMcpServers => write_toml_entries(&target.path, old, new),
@@ -171,6 +160,26 @@ fn json_servers_of(doc: &Value, path: &Path) -> Result<Map<String, Value>> {
             path.display()
         ))),
     }
+}
+
+/// Remove a JSON MCP file that only contains an empty `mcpServers` object.
+pub fn prune_empty_json_servers(path: &Path) -> Result<()> {
+    let Some(doc) = read_json_doc(path)? else {
+        return Ok(());
+    };
+    let Some(obj) = doc.as_object() else {
+        return Ok(());
+    };
+    if obj.len() == 1
+        && obj
+            .get("mcpServers")
+            .and_then(Value::as_object)
+            .is_some_and(Map::is_empty)
+        && path.exists()
+    {
+        fs::remove_file(path)?;
+    }
+    Ok(())
 }
 
 fn write_json_servers(path: &Path, new: &Map<String, Value>) -> Result<()> {
@@ -272,30 +281,6 @@ fn to_cst(value: &Value) -> CstInputValue {
                 .collect(),
         ),
     }
-}
-
-fn write_jsonc_servers(
-    path: &Path,
-    old: Option<&Map<String, Value>>,
-    new: &Map<String, Value>,
-) -> Result<()> {
-    let raw = if path.exists() { read_text(path)? } else { String::new() };
-    let root = parse_cst(path, &raw)?;
-    let root_obj = root_object(path, &root)?;
-    let servers = match root_obj.get("mcpServers") {
-        Some(prop) => match prop.value().and_then(|node| node.as_object()) {
-            Some(obj) => obj,
-            None => {
-                return Err(msg(format!(
-                    "mcpServers must be an object in {}",
-                    path.display()
-                )));
-            }
-        },
-        None => root_obj.object_value_or_set("mcpServers"),
-    };
-    cst_apply_entries(&servers, old, new);
-    write_file(path, root.to_string().as_bytes())
 }
 
 fn is_mcp_reserved_key(key: &str, value: &Value) -> bool {
@@ -892,6 +877,8 @@ fn dsh_upsert(entries: &mut Vec<serde_yaml::Value>, key: &str, spec: &Value) -> 
     Ok(())
 }
 
+/// DeepSeek Harness 的 MCP 以插件条目形式写在 `cordis.patch.yml` 中；
+/// 写入时只按 `serverName` 增删改 icedog 托管条目，并同步已有 profile 文件。
 fn dsh_write_entries(
     target: &NativeMcp,
     old: Option<&Map<String, Value>>,
@@ -1030,7 +1017,6 @@ pub fn render_entry(style: EntryStyle, key: &str, manifest: &Value) -> Result<Va
     };
     match style {
         EntryStyle::Raw => Ok(manifest.clone()),
-        EntryStyle::Typed => Ok(typed(false, None)),
         EntryStyle::TypedEnabled => Ok(typed(true, None)),
         EntryStyle::Gemini => {
             let mut out = obj.clone();
@@ -1140,40 +1126,6 @@ pub fn render_entry(style: EntryStyle, key: &str, manifest: &Value) -> Result<Va
             }
             Ok(Value::Object(out))
         }
-        EntryStyle::Copilot => {
-            let mut out = Map::new();
-            if typ == "stdio" {
-                out.insert("type".into(), json!("local"));
-                if let Some(command) = obj.get("command") {
-                    out.insert("command".into(), command.clone());
-                }
-                let args = obj
-                    .get("args")
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .unwrap_or_default();
-                out.insert("args".into(), Value::Array(args));
-                if let Some(env) = non_empty_object(obj.get("env")) {
-                    out.insert("env".into(), env);
-                }
-            } else {
-                out.insert("type".into(), Value::String(typ.clone()));
-                if let Some(url) = obj.get("url") {
-                    out.insert("url".into(), url.clone());
-                }
-                if let Some(headers) = non_empty_object(obj.get("headers")) {
-                    out.insert("headers".into(), headers);
-                }
-            }
-            out.insert(
-                "tools".into(),
-                obj.get("tools").cloned().unwrap_or_else(|| json!(["*"])),
-            );
-            if let Some(timeout) = obj.get("timeout") {
-                out.insert("timeout".into(), timeout.clone());
-            }
-            Ok(Value::Object(out))
-        }
     }
 }
 
@@ -1182,8 +1134,7 @@ pub fn render_entry(style: EntryStyle, key: &str, manifest: &Value) -> Result<Va
 pub fn parse_entry(style: EntryStyle, native: &Value) -> Value {
     match style {
         EntryStyle::Raw => native.clone(),
-        EntryStyle::Typed
-        | EntryStyle::TypedEnabled
+        EntryStyle::TypedEnabled
         | EntryStyle::Pi
         | EntryStyle::Antigravity
         | EntryStyle::Dsh => normalize_typed(native),
@@ -1207,32 +1158,6 @@ pub fn parse_entry(style: EntryStyle, native: &Value) -> Value {
                 } else {
                     let typ = transport_type(&Value::Object(obj.clone()));
                     obj.insert("type".into(), Value::String(typ));
-                }
-            }
-            out
-        }
-        EntryStyle::Copilot => {
-            let mut out = native.clone();
-            if let Some(obj) = out.as_object_mut() {
-                obj.remove("tools");
-                obj.remove("timeout");
-                obj.remove("transport");
-                match obj.get("type").and_then(Value::as_str) {
-                    Some("local") => {
-                        obj.insert("type".into(), json!("stdio"));
-                    }
-                    Some("streamable-http") | Some("streamableHttp") => {
-                        obj.insert("type".into(), json!("http"));
-                    }
-                    None => {
-                        let typ = if obj.contains_key("url") {
-                            "http"
-                        } else {
-                            "stdio"
-                        };
-                        obj.insert("type".into(), json!(typ));
-                    }
-                    _ => {}
                 }
             }
             out
@@ -1385,10 +1310,6 @@ mod tests {
 
         assert_eq!(render_entry(EntryStyle::Raw, "k", &stdio).unwrap(), stdio);
 
-        let typed = render_entry(EntryStyle::Typed, "k", &stdio).unwrap();
-        assert_eq!(typed["type"], "stdio");
-        assert_eq!(parse_entry(EntryStyle::Typed, &typed), typed);
-
         let enabled = render_entry(EntryStyle::TypedEnabled, "k", &stdio).unwrap();
         assert_eq!(enabled["enabled"], true);
         assert!(parse_entry(EntryStyle::TypedEnabled, &enabled).get("enabled").is_none());
@@ -1429,14 +1350,6 @@ mod tests {
         let grok = render_entry(EntryStyle::Grok, "k", &http).unwrap();
         assert_eq!(grok, http);
 
-        let copilot = render_entry(EntryStyle::Copilot, "k", &stdio).unwrap();
-        assert_eq!(copilot["type"], "local");
-        assert_eq!(copilot["args"], json!(["-y", "pkg"]));
-        assert_eq!(copilot["tools"], json!(["*"]));
-        let parsed = parse_entry(EntryStyle::Copilot, &copilot);
-        assert_eq!(parsed["type"], "stdio");
-        assert!(parsed.get("tools").is_none());
-
         let pi = render_entry(EntryStyle::Pi, "icedog-a", &http).unwrap();
         assert_eq!(pi["enabled"], true);
         assert_eq!(pi["type"], "http");
@@ -1453,42 +1366,6 @@ mod tests {
         let dsh = render_entry(EntryStyle::Dsh, "k", &http).unwrap();
         assert_eq!(dsh["type"], "http");
         assert_eq!(parse_entry(EntryStyle::Dsh, &dsh), dsh);
-    }
-
-    #[test]
-    fn jsonc_mcp_servers_keep_comments() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("settings.json");
-        fs::write(
-            &path,
-            "{\n  // keep this comment\n  \"theme\": \"dark\",\n  \"mcpServers\": {\n    \"mine\": { \"command\": \"old\" },\n  },\n}\n",
-        )
-        .unwrap();
-        let target = NativeMcp {
-            path: path.clone(),
-            kind: FileKind::JsoncMcpServers,
-            style: EntryStyle::Typed,
-        };
-        let old = read_entries(&target).unwrap().unwrap();
-        assert_eq!(old["mine"]["command"], "old");
-        let mut new = old.clone();
-        new.insert(
-            "icedog-demo".into(),
-            render_entry(EntryStyle::Typed, "icedog-demo", &stdio_manifest()).unwrap(),
-        );
-        write_entries(&target, Some(&old), &new).unwrap();
-        let text = fs::read_to_string(&path).unwrap();
-        assert!(text.contains("// keep this comment"), "{text}");
-        assert!(text.contains("\"theme\": \"dark\""), "{text}");
-        let read = read_entries(&target).unwrap().unwrap();
-        assert_eq!(read, new);
-
-        let mut without = read.clone();
-        without.remove("mine");
-        without.remove("icedog-demo");
-        write_entries(&target, Some(&read), &without).unwrap();
-        let read = read_entries(&target).unwrap().unwrap();
-        assert!(read.is_empty());
     }
 
     #[test]

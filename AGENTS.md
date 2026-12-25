@@ -2,7 +2,7 @@
 
 icedog 是本地 coding agent 的 skill / MCP 集中管理控制台：包统一安装到中央 store，按 **包 → 原子配置 → Agent** 三层关系路由到 Kimi Code / Claude Code 的全局与项目配置。桌面端（Tauri v2 + Vue 3）用节点连线图展示和操作，CLI 与桌面端共享 `crates/core` 的全部逻辑。
 
-模型、磁盘布局、写入规则、CLI 命令表的完整细节见 [docs/development.md](docs/development.md)。改行为时同步更新该文档和 README 的「当前能力」。
+模型、磁盘布局、写入规则、CLI 命令表的完整细节见 [docs/development.md](docs/development.md)。官网为 <https://icedog.wylong.uno>。改行为时同步更新该文档和 `README.md`、`README.zh-CN.md`、`README.zh-TW.md`、`README.ja.md` 的对应能力说明。
 
 ## 仓库结构
 
@@ -37,7 +37,7 @@ ICEDOG_HOME=/tmp/icedog-dev cargo run -p icedog-cli -- status
 - **写操作加锁**：修改 state 一律走 `state::with_state_lock`；影响 Agent 产物的变更通过 `save_and_apply` 在持锁期间保存并 apply（重命名配置等不改变产物的可传 `auto_apply=false`），返回最新 `GraphSnapshot`。读操作走 `load_detected`，会自动探测全局 Agent。
 - **事实来源**：`state.toml` + `store/<package>/` 快照；`ui-layout.json` 只是 UI 布局，可删除重建。边只有 `select`（包 → 配置）和 `apply`（配置 → Agent），全部由状态推导。
 - **开发/生产隔离**：`ICEDOG_HOME` 优先；debug 构建默认 `~/.icedog-dev`，且全局 Agent 目标默认沙箱到 `<state_dir>/targets`，只有 `ICEDOG_ALLOW_REAL_TARGETS=1` 才碰真实配置。适配器解析全局目录必须经过 `AdapterEnv`（内部走 `target_sandbox_dir()`）。
-- **只动托管内容**：skill 只管理指向 store 的链接（Windows junction / Unix symlink）；MCP 只管理 `mcpServers` 中 `icedog-` 前缀的 key。已有同名非托管条目绝不覆盖，记为 `conflict`。apply 必须幂等，并清理多余的托管产物；托管内容没变化时不写用户的 MCP 配置文件。停用的配置或 skill 不进入期望状态，但保留绑定关系。项目 Agent 的 `client = "*"`，写入所有受支持客户端的项目路径。
+- **只动托管内容**：skill 只管理指向 store 的链接（Windows junction / Unix symlink）；MCP 只管理 `mcpServers` 中 `icedog-` 前缀的 key。已有同名非托管条目绝不覆盖，记为 `conflict`。apply 必须幂等，并清理多余的托管产物；托管内容没变化时不写用户的 MCP 配置文件。停用的配置或 skill 不进入期望状态，但保留绑定关系。项目 Agent 的 `client = "*"`，只写入实际打开过该项目的项目级客户端（Kimi Code 看 `~/.kimi-code/projects.json` / `session_index.jsonl`，Claude Code 看 `~/.claude.json` 的 `projects`）；未打开过的客户端不写新内容，只清理遗留的托管产物。
 - **保留未托管内容**：Agent 配置里的其他条目、环境变量原样保留。项目内写入的链接路径同步维护 `.git/info/exclude`。
 - **跨平台**：路径写入 state 前用 `store::path_string` 去掉 `\\?\` 前缀；包名/配置名校验统一用 `store::validate_package_name`（含 Windows 保留设备名）。
 - **state schema**：改 `State` 结构要 bump `SCHEMA_VERSION`，并在 `state.rs` 保留旧格式的加载迁移（参考 legacy `versions` 迁移）。

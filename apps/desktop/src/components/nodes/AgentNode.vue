@@ -68,13 +68,18 @@ const statusLabel = computed(() => {
       </div>
       <div class="min-w-0 flex-1">
         <div class="flex items-center justify-between gap-2">
-          <span class="truncate text-sm font-medium">{{ agentDisplayLabel(item) }}</span>
+          <span class="truncate text-sm font-medium">
+            {{ item.scope === "global" ? item.clientLabel : agentDisplayLabel(item) }}
+          </span>
           <HintTooltip :content="statusLabel">
             <span class="size-2 shrink-0 rounded-full" :class="statusColor" />
           </HintTooltip>
         </div>
-        <div class="mt-0.5 truncate text-[11px] text-muted-foreground">
-          {{ item.scope === "global" ? t("scope.global") : item.target || t("scope.project") }}
+        <div
+          v-if="item.scope !== 'global'"
+          class="mt-0.5 truncate text-[11px] text-muted-foreground"
+        >
+          {{ item.target || t("scope.project") }}
         </div>
         <div class="mt-1 text-[10px] text-muted-foreground">
           {{ t("node.configsCount", { count: item.configs.length }) }} · {{ statusLabel }}

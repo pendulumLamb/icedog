@@ -4,6 +4,7 @@ use crate::store;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 /// Fetches a URL and returns the response body. Injected so tests can run offline.
 pub type Fetch<'a> = &'a dyn Fn(&str) -> Result<String>;
@@ -25,8 +26,8 @@ pub struct SkillGroup {
     pub items: Vec<(String, PathBuf)>,
 }
 
-/// Query GitHub / npm / PyPI with the system `curl`. Missing curl or network
-/// errors just fail the lookup; refresh falls back to prefix grouping.
+/// 用系统 curl 只读查询 GitHub / npm / PyPI；缺少 curl 或网络失败时返回 Err，
+/// 调用方会把失败当作“查不到来源”，不会中断接管。
 pub fn curl_get(url: &str) -> Result<String> {
     let mut cmd = std::process::Command::new("curl");
     cmd.arg("-fsSL")
@@ -37,8 +38,7 @@ pub fn curl_get(url: &str) -> Result<String> {
         .arg("-H")
         .arg("Accept: application/vnd.github+json");
     if url.starts_with("https://api.github.com/")
-        && let Ok(token) = std::env::var("GITHUB_TOKEN")
-        && !token.trim().is_empty()
+        && let Some(token) = github_token()
     {
         cmd.arg("-H")
             .arg(format!("Authorization: Bearer {}", token.trim()));
@@ -56,10 +56,33 @@ pub fn curl_get(url: &str) -> Result<String> {
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-/// Classify unmanaged skill directories into packages using their original
-/// repositories: the `skills` CLI lock file first, then GitHub search, then a
-/// shared-name-prefix fallback. Everything not grouped becomes a single-skill
-/// package.
+/// GitHub token from `GITHUB_TOKEN`, falling back to a logged-in `gh` CLI so
+/// repository search is not cut off by the unauthenticated rate limit.
+fn github_token() -> Option<String> {
+    if let Some(token) = std::env::var("GITHUB_TOKEN")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+    {
+        return Some(token);
+    }
+    static GH_TOKEN: OnceLock<Option<String>> = OnceLock::new();
+    GH_TOKEN
+        .get_or_init(|| {
+            let output = std::process::Command::new("gh")
+                .args(["auth", "token"])
+                .output()
+                .ok()?;
+            if !output.status.success() {
+                return None;
+            }
+            let token = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            (!token.is_empty()).then_some(token)
+        })
+        .clone()
+}
+
+/// 把未托管的 skill 目录按来源仓库归类成包：优先读 skills CLI 的 lock 文件，
+/// 其次 GitHub 搜索，最后按共同名称前缀兜底；未归类的每个 skill 单独成包。
 pub fn classify_skills(
     env: &AdapterEnv,
     candidates: Vec<(String, PathBuf)>,

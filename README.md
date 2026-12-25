@@ -1,40 +1,168 @@
-# icedog
+<div align="center">
+  <img src="docs/assets/logo.webp" alt="icedog logo" width="112" />
+  <h1>icedog</h1>
+  <p><strong>One home for every coding agent's skills and MCP servers.</strong></p>
+  <p>Install once into a central store, route through <code>Package → Config → Agent</code>,<br/>and manage all 13 local coding agents on a visual canvas.</p>
+</div>
 
-本地 coding agent 的 skill / MCP 集中管理控制台：包安装一次，按 **包 → 原子配置 → Agent** 三层关系路由到各全局位置与项目。桌面端用节点连线图展示和操作关系，CLI 与桌面端共享同一套 Rust 核心逻辑。
+<p align="center">
+  <a href="https://icedog.wylong.uno"><img alt="Website" src="https://img.shields.io/badge/website-icedog.wylong.uno-2563eb?style=flat-square" /></a>
+  <img alt="Platforms" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS-111827?style=flat-square" />
+  <img alt="Rust" src="https://img.shields.io/badge/Rust-2024-dea584?style=flat-square&logo=rust&logoColor=white" />
+  <img alt="Tauri" src="https://img.shields.io/badge/Tauri-2-24C8DB?style=flat-square" />
+  <img alt="Vue" src="https://img.shields.io/badge/Vue-3-42b883?style=flat-square&logo=vuedotjs&logoColor=white" />
+  <img alt="Status" src="https://img.shields.io/badge/status-private%20preview-6b7280?style=flat-square" />
+</p>
 
-- 开发文档：[docs/development.md](docs/development.md)
+<p align="center">
+  <strong>English</strong> · <a href="./README.zh-CN.md">简体中文</a> · <a href="./README.zh-TW.md">繁體中文</a> · <a href="./README.ja.md">日本語</a>
+</p>
 
-## 当前能力
+<p align="center">
+  <a href="https://icedog.wylong.uno"><strong>Website</strong></a> ·
+  <a href="#installation"><strong>Download</strong></a> ·
+  <a href="docs/development.md"><strong>Documentation</strong></a>
+</p>
 
-- 导入本地目录或 git/GitHub 仓库中的 skill（`SKILL.md`）与 MCP（`mcp.toml`）包；也可以直接粘贴启动命令（`npx -y tavily-mcp`），仓库缺少 `mcp.toml` 时会从 `package.json` / README 里推断启动命令；目录下有多个 skill 子目录时会合成一个多 skill 包（如 `apifox-*` → `apifox`）；远程来源默认安装最新 tag，重复导入同名包会更新现有快照
-- 原子配置：一个配置只对应一个包，可启用/停用，可绑定多个 Agent；skill 包可在配置内逐个开关具体 skill（新建配置只需填写配置名）；导入 MCP 包会自动创建 `<package>-default` 配置，可直接绑定
-- 支持 13 种主流 Agent（Claude Code、Kimi Code、Codex、Gemini CLI、Grok Build、OpenCode、Hermes Agent、Pi、MiniMax Code、DeepSeek Harness、Antigravity、Oh My Pi、ZCode）：包内每个 skill 分别通过目录链接写入各客户端全局 `skills/`，MCP 按各客户端原生格式（JSON / JSONC / TOML / YAML / DSH profile）合并托管条目并保留其余内容（`icedog-` 前缀的 key 归 icedog 管理，未托管条目、注释原样保留）；项目 Agent 写入支持项目级配置的 Claude Code 与 Kimi Code；写入失败时操作仍保存状态并弹出警告、Agent 标为冲突；已删除的项目目录不会被 apply 重建
-- 接管已有配置：点击刷新会重新检测本机全局 Agent，并把全局 skill 目录里已有的 skill 与全局 MCP 配置里的已有条目导入为包 / 配置并绑定到对应 Agent；导入时按 `~/.agents/.skill-lock.json`、GitHub 仓库内容（搜索并匹配 `SKILL.md` 路径）或名称前缀归类成包，MCP 通过 npm / PyPI 元数据反查原仓库写入来源，不同客户端里同名同内容的 MCP 共用一个包和配置（重复刷新幂等；离线时退回前缀分组）
-- Agent 接入：`icedog mcp` 或桌面端 `icedog-desktop mcp` 提供 stdio MCP 服务（查看状态、刷新接管、导入包、建配置、绑定、应用、体检等工具）；桌面端启动时会自动把自身 MCP 作为保留包 `icedog` 加入 store、生成 `icedog-default` 配置并绑定到已检测到的全局 Agent（按各客户端原生格式写入 `icedog` 条目，随配置启停/解绑自动清理，已有不同命令的手工 `icedog` 条目视为冲突不覆盖），设置面板可查看注册状态并手动重新注册；桌面端监听 `state.toml` 变化，外部改动后画布自动刷新
-- 运行日志：使用 `tracing` 将刷新、导入、绑定、应用、体检等操作记录到 `<state_dir>/logs/icedog.log.<日期>`（按天滚动）；导航栏的日志按钮可随时查看最近记录
-- 桌面端：右键画布添加包；节点尾巴拉线松开弹出操作菜单；点击节点/连线打开右侧抽屉；Agent 抽屉在绑定配置下方展示该 Agent 已安装的插件，可直接停用/启用，效果等同于在 Agent 内手动操作其自身插件配置（支持 Claude Code、Kimi Code、OpenCode、Gemini CLI、Pi、Hermes Agent、Oh My Pi、ZCode 全局，其余显示暂不支持）；抽屉底部带删除确认
-- 开发/生产隔离：release 使用 `~/.icedog`，debug 使用 `~/.icedog-dev` 且默认将全局 Agent 目标映射到沙箱
+![icedog desktop application](docs/assets/app.webp)
 
-## 开发
+## Why icedog
 
-前置：Rust stable（MSVC）、Node.js、pnpm、WebView2。
+Coding agents each keep their own copy of skills and MCP servers under different directories and file formats. Installing the same skill or MCP server five times wastes disk space, drifts out of sync, and leaves stray links and config entries behind.
+
+icedog keeps a single copy of every package in a central store and treats everything else as a projection:
+
+```text
+Package (content snapshot) ──▶ Config (atomic switch) ──▶ Agent (global / project)
+```
+
+Skills are linked from the store with directory links. MCP servers are merged into each client's native config format, and only icedog-managed entries are ever touched.
+
+## Features
+
+- **One package store** — Import skills (`SKILL.md`) and MCP servers (`mcp.toml`) from local folders, git/GitHub repositories, or a launch command such as `npx -y tavily-mcp`. Multi-skill repositories are grouped into a single package, remote imports pick the latest stable tag, and re-importing updates in place.
+- **Atomic configs** — A config belongs to exactly one package, can be enabled or disabled, and can be bound to any number of agents. Skill configs can toggle individual skills; an MCP package always has a single config named after the package.
+- **Visual control plane** — A Tauri v2 + Vue 3 desktop app renders packages, configs, and agents as a node graph. Drag from a node handle to bind, inspect status in the side panel, watch managed artifacts update on apply, and see external `state.toml` edits refresh automatically.
+- **13 supported agents** — Claude Code, Kimi Code, Codex, Gemini CLI, Grok Build, OpenCode, Hermes Agent, Pi, MiniMax Code, DeepSeek Harness, Antigravity, Oh My Pi, and ZCode. Each client gets its native MCP format: JSON, JSONC, TOML, YAML, or DeepSeek Harness profile patches.
+- **Adopt existing setups** — Refresh detects installed agents, adopts existing global skills and MCP entries into packages and configs, classifies skills by `.skill-lock.json`, GitHub repository contents, or shared name prefixes, and detects the original repository of MCP entries via npm / PyPI metadata.
+- **Project-level agents** — Bind configs to a project directory once. icedog only writes to project-capable clients that have actually opened the project (Claude Code and Kimi Code), so unused agents never get stray `.claude` or `.mcp.json` files.
+- **Safe by construction** — Existing unmanaged entries are never overwritten; conflicts are reported as `conflict`. Apply is idempotent, removes stale managed artifacts, leaves config files untouched when nothing changed, and preserves comments and unmanaged content.
+- **Built-in MCP server** — On launch, icedog registers itself as the reserved `icedog` MCP package so agents can query status, import packages, manage bindings, refresh, apply, and run diagnostics through MCP. If a manual `icedog` entry with a different command already exists, icedog leaves it untouched and reports a conflict.
+- **CLI parity** — Every operation is implemented once in `crates/core` and shared by the desktop app, the `icedog` CLI, and the MCP server.
+- **Plugin shortcuts & one-click restore** — View and toggle native plugins for supported clients from the agent drawer. Before uninstalling icedog, “Restore all” converts managed skill links back into real directories, removes managed MCP entries, cleans project `.git/info/exclude`, and clears bindings without deleting your packages or configs.
+
+## Supported agents
+
+| Agent | Global skills & MCP | Project skills & MCP | Native plugin toggles |
+| --- | :---: | :---: | :---: |
+| Claude Code | ✅ | ✅ | ✅ |
+| Kimi Code | ✅ | ✅ | ✅ |
+| Codex | ✅ | — | — |
+| Gemini CLI | ✅ | — | ✅ |
+| Grok Build | ✅ | — | — |
+| OpenCode | ✅ | — | ✅ |
+| Hermes Agent | ✅ | — | ✅ |
+| Pi | ✅ | — | ✅ |
+| MiniMax Code | ✅ | — | — |
+| DeepSeek Harness | ✅ | — | — |
+| Antigravity | ✅ | — | — |
+| Oh My Pi | ✅ | — | ✅ |
+| ZCode | ✅ | — | ✅ |
+
+Project agents write only to Claude Code and Kimi Code projects that have been opened with those clients. Global agents are detected automatically. See [docs/development.md](docs/development.md) for every client path and file format.
+
+## Installation
+
+Prebuilt installers are stored in [`releases/`](releases/):
+
+| Platform | Architecture | Installer |
+| --- | --- | --- |
+| Windows | x64 | [`releases/v0.1.0/icedog_0.1.0_x64-setup.exe`](releases/v0.1.0/icedog_0.1.0_x64-setup.exe) |
+| macOS | Universal (Apple Silicon + Intel) | [`releases/v0.1.0/icedog_0.1.0_universal.dmg`](releases/v0.1.0/icedog_0.1.0_universal.dmg) |
+
+> The installers are currently unsigned. On Windows, choose “More info → Run anyway” if SmartScreen appears. On macOS, right-click the app and choose “Open”, or run `xattr -dr com.apple.quarantine /Applications/icedog.app`.
+
+Windows requires [WebView2](https://developer.microsoft.com/microsoft-edge/webview2/) (preinstalled on Windows 11 and current Windows 10).
+
+### Build from source
+
+Requirements: Rust stable (MSVC on Windows, Xcode Command Line Tools on macOS), Node.js 20+, and pnpm 10+.
 
 ```bash
-# 桌面端开发
+# Desktop development
 cd apps/desktop
 pnpm install
 pnpm tauri dev
 
-# CLI
-cargo run -p icedog-cli -- --help
+# Production installer
+pnpm tauri build
+```
 
-# 测试
+Run tests and type checks before contributing:
+
+```bash
 cargo test --workspace
 cd apps/desktop && pnpm build
 ```
 
-调试 CLI 时建议用 `ICEDOG_HOME` 指向临时目录，避免读写本机真实 Agent 配置：
+## Quick start
 
-```bash
-ICEDOG_HOME=/tmp/icedog-dev cargo run -p icedog-cli -- status
+1. **Launch icedog.** It detects global agents on this machine and registers itself as the `icedog` MCP server.
+2. **Add packages.** Right-click the canvas to import a local folder, a GitHub repository, or a launch command. Skills and MCP servers are stored once under `~/.icedog/store/`.
+3. **Create a config and connect it.** Create an atomic config, then drag from the config node to a global agent or a project to create an `apply` edge.
+4. **Refresh to adopt existing content.** Click refresh to import skills and MCP servers already installed in your global agent directories. Existing managed artifacts are reconciled idempotently.
+5. **Before uninstalling icedog**, run **Restore all** in Settings to turn managed links back into real directories and remove managed MCP entries.
+
+## How it works
+
+```mermaid
+flowchart LR
+  subgraph Store[Central store]
+    P[Package snapshot]
+  end
+  subgraph Routing[Atomic routing]
+    C[Config]
+  end
+  P -->|select| C
+  C -->|apply| A[Global agent]
+  C -->|apply| J[Project agent]
 ```
+
+- **State:** `~/.icedog/state.toml` stores packages, configs, agents, and bindings; `~/.icedog/ui-layout.json` stores canvas positions only.
+- **Content:** `~/.icedog/store/<package>/` holds one snapshot per package. Skills are linked into each target; MCP servers are rendered into each client's native config.
+- **Managed entries:** Skill links must point into the store, and MCP keys starting with `icedog-` (plus the reserved `icedog` self entry) belong to icedog. Everything else is user content and is preserved verbatim.
+- **Isolation:** release builds use `~/.icedog`; debug builds use `~/.icedog-dev` and sandbox global agent targets unless `ICEDOG_ALLOW_REAL_TARGETS=1` is set. Override the state directory with `ICEDOG_HOME`.
+- **Conflicts & errors:** A pre-existing unmanaged skill or MCP entry with the same name is reported as a conflict and never overwritten. Apply errors keep the saved state, surface in the UI and `apply_errors`, and are logged under `~/.icedog/logs/`.
+
+## CLI and MCP
+
+The desktop app and CLI share the same binary core and state directory:
+
+```text
+icedog add <path-or-git-url> [--name <name>] [--path <subpath>]
+icedog package list | delete <package>
+icedog config create <name> <package> | enable <name> | disable <name> | delete <name>
+icedog agent list | add --project <path> | bind <agent-id> <config> | unbind <agent-id> <config>
+icedog apply [--agent <agent-id>]
+icedog status [--json]
+icedog doctor [--fix] [--json]
+icedog refresh
+icedog mcp
+```
+
+`icedog mcp` (and `icedog-desktop mcp`) serves a stdio MCP endpoint with tools for status, refresh, package import, config management, binding, apply, and diagnostics. All operations share the same state lock as the desktop app.
+
+## Documentation
+
+- [Website](https://icedog.wylong.uno)
+- [Development guide](docs/development.md) — architecture, disk layout, write rules, client adapters, and the complete CLI/MCP reference
+- [AGENTS.md](AGENTS.md) — contributor and coding-agent conventions
+- [Releases](releases/) — prebuilt Windows and macOS installers
+
+## Contributing
+
+Issues and pull requests are welcome. Keep business logic in `crates/core` so the CLI, desktop app, and MCP server stay in sync, add integration tests in `crates/core/tests/flow.rs` for behavior changes, and run `cargo test --workspace` plus `pnpm build` before submitting.
+
+<div align="center">
+  <sub>Built with Rust, Tauri, and Vue. <a href="https://icedog.wylong.uno">icedog.wylong.uno</a></sub>
+</div>

@@ -70,6 +70,7 @@ function subtitle(agent: AgentNode) {
   return agent.scope === "project" && agent.target ? agent.target : statusLabel(agent);
 }
 
+// 把内容实际高度同步给 Rust 端托盘窗口，让面板刚好包住列表（超过上限才滚动）。
 function reportHeight() {
   if (!root.value) return;
   void trayResize(root.value.offsetHeight).catch(() => undefined);

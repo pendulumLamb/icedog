@@ -23,6 +23,7 @@ import {
   Plus,
   Power,
   RefreshCw,
+  RotateCcw,
   Scan,
   ScrollText,
   Settings as SettingsIcon,
@@ -44,6 +45,7 @@ import {
   readLogs,
   refreshAgents,
   registerSelfMcp,
+  restoreAll,
   runDoctor,
   selfMcpCommand,
   selfMcpStatus,
@@ -240,6 +242,8 @@ const helpSections = computed<{ id: string; title: string; group?: string; block
   },
 ]);
 const mcpLoading = ref(false);
+const restoreConfirmOpen = ref(false);
+const restoring = ref(false);
 const mcpCommand = ref("icedog-desktop");
 const expandedMcpGuide = ref<string | null>(null);
 const storePath = computed(() => {
@@ -392,6 +396,7 @@ onMounted(async () => {
         // ignore when not running inside Tauri
       }
     });
+    // 外部进程（CLI / icedog mcp）改动 state.toml 后重新拉取快照；结构变化会重排并适配视口。
     unlistenState = await listen("state-changed", async () => {
       if (await store.refresh()) fitCanvasView();
     });
@@ -809,7 +814,7 @@ async function copyMcpSnippet(text: string) {
 const allSelfMcpRegistered = computed(
   () =>
     mcpStatuses.value.length > 0 &&
-    mcpStatuses.value.every((item) => item.state === "ok" || item.state === "added"),
+    mcpStatuses.value.every((item) => item.state === "ok"),
 );
 
 const mcpGuides = computed<
@@ -940,6 +945,8 @@ async function submitRegisterSelfMcp() {
   try {
     const statuses = await registerSelfMcp();
     mcpStatuses.value = statuses;
+    // 注册会新增/更新 icedog 包与绑定，立即刷新画布而不是等 800ms 的 state 轮询。
+    if (await store.refresh()) fitCanvasView();
     const failed = statuses.filter(
       (item) => item.state === "conflict" || item.state === "error",
     ).length;
@@ -957,10 +964,32 @@ async function submitRegisterSelfMcp() {
   }
 }
 
+async function confirmRestoreAll() {
+  if (restoring.value) return;
+  restoring.value = true;
+  try {
+    const report = await restoreAll();
+    store.applySnapshot(report.snapshot);
+    await loadSelfMcpStatus();
+    restoreConfirmOpen.value = false;
+    if (report.errors.length > 0) {
+      toast.error(t("settings.restorePartial", { count: report.errors.length }));
+      for (const err of report.errors.slice(0, 3)) toast.error(localizeError(err));
+    } else if (report.changed.length === 0) {
+      toast.info(t("settings.restoreNothing"));
+    } else {
+      toast.success(t("settings.restoreDone", { count: report.changed.length }));
+    }
+  } catch (err) {
+    toast.error(localizeError(err));
+  } finally {
+    restoring.value = false;
+  }
+}
+
 function mcpStateLabel(item: SelfMcpStatus) {
   switch (item.state) {
     case "ok":
-    case "added":
       return t("settings.mcpStateOk");
     case "missing":
       return t("settings.mcpStateMissing");
@@ -1295,6 +1324,7 @@ async function checkDoctor() {
       <!-- Package -->
       <template v-if="actionNodeData.kind === 'package'">
         <button
+          v-if="actionNodeData.item.kind === 'skill'"
           type="button"
           class="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm hover:bg-accent"
           @click="openCreateConfig(actionNodeData.item.name)"
@@ -1539,6 +1569,38 @@ async function checkDoctor() {
       </DialogContent>
     </Dialog>
 
+    <Dialog
+      :open="restoreConfirmOpen"
+      @update:open="(navOpen: boolean) => { if (!navOpen && !restoring) restoreConfirmOpen = false }"
+    >
+      <DialogContent class="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>{{ t("settings.restoreConfirmTitle") }}</DialogTitle>
+          <DialogDescription>{{ t("settings.restoreConfirmDescription") }}</DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            :disabled="restoring"
+            @click="restoreConfirmOpen = false"
+          >
+            {{ t("inspector.cancel") }}
+          </Button>
+          <Button
+            type="button"
+            variant="destructive"
+            size="sm"
+            :disabled="restoring"
+            @click="confirmRestoreAll"
+          >
+            {{ restoring ? t("settings.restoring") : t("settings.restoreButton") }}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+
     <Sheet v-model:open="settingsOpen">
       <SheetContent side="right" class="w-[420px] gap-0 p-0 sm:max-w-[420px]">
         <SheetHeader class="border-b border-border p-5">
@@ -1621,7 +1683,7 @@ async function checkDoctor() {
                   <span
                     class="flex shrink-0 items-center gap-1.5 text-[11px]"
                     :class="
-                      item.state === 'ok' || item.state === 'added'
+                      item.state === 'ok'
                         ? 'text-foreground'
                         : item.state === 'missing'
                           ? 'text-amber-600 dark:text-amber-400'
@@ -1631,7 +1693,7 @@ async function checkDoctor() {
                     <span
                       class="size-1.5 rounded-full"
                       :class="
-                        item.state === 'ok' || item.state === 'added'
+                        item.state === 'ok'
                           ? 'bg-green-500'
                           : item.state === 'missing'
                             ? 'bg-amber-500'
@@ -1738,6 +1800,31 @@ async function checkDoctor() {
             <p class="text-[11px] leading-relaxed text-muted-foreground">
               {{ t("settings.mcpManualHint") }}
             </p>
+          </section>
+
+          <section class="space-y-2.5 border-t border-border pt-5">
+            <h3 class="text-xs font-semibold tracking-wide text-foreground">
+              {{ t("settings.restore") }}
+            </h3>
+            <p class="text-xs leading-relaxed text-muted-foreground">
+              {{ t("settings.restoreDescription") }}
+            </p>
+            <p
+              class="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs leading-relaxed text-amber-700 dark:text-amber-300"
+            >
+              {{ t("settings.restoreUninstallHint") }}
+            </p>
+            <Button
+              type="button"
+              variant="destructive"
+              size="sm"
+              class="w-full"
+              :disabled="restoring"
+              @click="restoreConfirmOpen = true"
+            >
+              <RotateCcw class="size-3.5" />
+              {{ restoring ? t("settings.restoring") : t("settings.restoreButton") }}
+            </Button>
           </section>
         </div>
       </SheetContent>

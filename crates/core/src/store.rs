@@ -15,10 +15,12 @@ pub struct StagedPackage {
 }
 
 impl StagedPackage {
+    /// 丢弃暂存目录（未提交或导入被拒时清理）。
     pub fn discard(self) {
         let _ = fs::remove_dir_all(&self.dir);
     }
 
+    /// 把暂存目录原样移入 store 快照位置；要求暂存与目标在同一文件系统（同在 state 目录下）。
     pub fn commit_into(self, dest: &Path) -> Result<()> {
         if let Some(parent) = dest.parent() {
             fs::create_dir_all(parent)?;
@@ -94,6 +96,7 @@ fn is_reserved_device_name(name: &str) -> bool {
 
 pub fn parse_source(input: &str, subpath: Option<String>) -> Result<PackageSource> {
     let trimmed = input.trim();
+    // 本地目录优先于命令与 git 识别；git clone 由调用方稍后联网执行，这里只解析来源。
     if trimmed.is_empty() {
         return Err(CoreError::msg("package source is empty"));
     }
@@ -473,7 +476,9 @@ fn unique_temp_dir(cache_dir: &Path, prefix: &str) -> Result<PathBuf> {
     Ok(dir)
 }
 
-fn copy_source_tree(src: &Path, dst: &Path) -> Result<()> {
+/// 拷贝用户目录为包快照：跳过 `.git` 与符号链接（`follow_links(false)` 且只复制普通文件），
+/// 避免把用户仓库的元数据或指向外部的链接带进 store。还原托管链接时也用它复制回实体目录。
+pub(crate) fn copy_source_tree(src: &Path, dst: &Path) -> Result<()> {
     if !src.is_dir() {
         return Err(CoreError::msg(format!(
             "package subpath is not a directory: {}",
@@ -503,6 +508,7 @@ fn copy_source_tree(src: &Path, dst: &Path) -> Result<()> {
     Ok(())
 }
 
+/// 解析并校验仓库子路径，必须落在仓库根目录内（防止 `../` 逃逸读取仓库外文件）。
 fn resolve_subpath(root: &Path, subpath: &str) -> Result<PathBuf> {
     let trimmed = subpath.trim();
     if trimmed.is_empty() || trimmed == "." || trimmed == "./" {
@@ -719,6 +725,7 @@ fn toml_value_to_json(value: &toml::Value) -> Result<serde_json::Value> {
     })
 }
 
+/// 按内容计算快照 digest（忽略 `.git`），用于判断更新与去重。
 pub fn digest_dir(dir: &Path) -> Result<String> {
     let mut files: Vec<PathBuf> = Vec::new();
     for entry in WalkDir::new(dir).follow_links(false) {

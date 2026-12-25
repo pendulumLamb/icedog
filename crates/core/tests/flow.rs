@@ -34,6 +34,39 @@ fn write_mcp(dir: &std::path::Path, name: &str) {
     .unwrap();
 }
 
+/// Mark a project as opened by the given clients so wildcard project agents
+/// write to them.
+fn mark_project_used(env: &AdapterEnv, project: &std::path::Path, clients: &[&str]) {
+    let target =
+        icedog_core::store::path_string(&project.canonicalize().unwrap()).replace('\\', "/");
+    if clients.contains(&"kimi-code") {
+        let dir = env.real_home.join(".kimi-code");
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("projects.json");
+        let mut doc: serde_json::Value = fs::read_to_string(&file)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_else(|| serde_json::json!({ "schema_version": 2, "projects": {} }));
+        if !doc.get("projects").is_some_and(serde_json::Value::is_object) {
+            doc["projects"] = serde_json::json!({});
+        }
+        doc["projects"][target.as_str()] = serde_json::json!({ "root": target });
+        fs::write(&file, serde_json::to_string(&doc).unwrap()).unwrap();
+    }
+    if clients.contains(&"claude-code") {
+        let file = env.real_home.join(".claude.json");
+        let mut doc: serde_json::Value = fs::read_to_string(&file)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_else(|| serde_json::json!({ "projects": {} }));
+        if !doc.get("projects").is_some_and(serde_json::Value::is_object) {
+            doc["projects"] = serde_json::json!({});
+        }
+        doc["projects"][target.as_str()] = serde_json::json!({});
+        fs::write(&file, serde_json::to_string(&doc).unwrap()).unwrap();
+    }
+}
+
 #[test]
 fn local_skill_and_mcp_full_flow() {
     let (tmp, env) = make_env();
@@ -43,6 +76,7 @@ fn local_skill_and_mcp_full_flow() {
     write_mcp(&mcp_src, "demo-mcp");
     let project = tmp.path().join("project");
     fs::create_dir_all(&project).unwrap();
+    mark_project_used(&env, &project, &["claude-code", "kimi-code"]);
     fs::write(
         project.join(".mcp.json"),
         "{\n  \"mcpServers\": {\n    \"other\": { \"url\": \"https://example.com\" }\n  }\n}\n",
@@ -70,7 +104,6 @@ fn local_skill_and_mcp_full_flow() {
         icedog_core::store::path_string(&project.canonicalize().unwrap())
     );
     ops::create_config(&env, "demo-skill", "demo").unwrap();
-    ops::create_config(&env, "demo-mcp", "demo-mcp").unwrap();
     ops::bind_agent_config(&env, &agent_id, "demo-skill").unwrap();
     ops::bind_agent_config(&env, &agent_id, "demo-mcp").unwrap();
 
@@ -94,6 +127,8 @@ fn local_skill_and_mcp_full_flow() {
     // Deleting referenced config/package is rejected.
     assert!(ops::delete_config(&env, "demo-skill").is_err());
     assert!(ops::delete_package(&env, "demo").is_err());
+    // 包名在删除前校验，拒绝路径穿越式的名字。
+    assert!(ops::delete_package(&env, "../escape").is_err());
 
     // Disabling cleans managed artifacts while preserving unmanaged entries.
     ops::set_config_enabled(&env, "demo-skill", false).unwrap();
@@ -117,6 +152,7 @@ fn refuses_to_overwrite_unmanaged_skill_and_reports_conflict() {
     write_skill(&skill_src, "demo");
     let project = tmp.path().join("project");
     fs::create_dir_all(&project).unwrap();
+    mark_project_used(&env, &project, &["claude-code", "kimi-code"]);
     ops::import_package(
         &env,
         &skill_src.to_string_lossy(),
@@ -156,6 +192,7 @@ fn reimport_updates_package_in_place() {
     write_skill(&skill_src, "demo");
     let project = tmp.path().join("project");
     fs::create_dir_all(&project).unwrap();
+    mark_project_used(&env, &project, &["claude-code", "kimi-code"]);
     ops::import_package(
         &env,
         &skill_src.to_string_lossy(),
@@ -205,6 +242,7 @@ fn check_package_update_installs_new_content_or_reports_latest() {
     ops::create_config(&env, "cfg", "demo").unwrap();
     let project = tmp.path().join("project");
     fs::create_dir_all(&project).unwrap();
+    mark_project_used(&env, &project, &["claude-code", "kimi-code"]);
     ops::add_project_agent(&env, &project.to_string_lossy()).unwrap();
     let agent_id = format!(
         "{}:project:{}",
@@ -335,6 +373,194 @@ fn refresh_agents_adopts_existing_skills_and_mcps() {
     let again = ops::refresh_agents_with(&env, &offline).unwrap();
     assert_eq!(again.packages.len(), graph.packages.len());
     assert_eq!(again.configs.len(), graph.configs.len());
+}
+
+#[test]
+fn refresh_survives_broken_client_and_keeps_adopted_skills() {
+    let (_tmp, env) = make_env();
+    fs::create_dir_all(env.real_home.join(".claude")).unwrap();
+    fs::create_dir_all(env.real_home.join(".codex")).unwrap();
+    let skill = env.home.join(".claude").join("skills").join("my-skill");
+    write_skill(&skill, "my-skill");
+    fs::create_dir_all(env.home.join(".codex")).unwrap();
+    fs::write(env.home.join(".codex/config.toml"), "not = [valid").unwrap();
+
+    // Codex 的配置损坏不应让整个刷新失败，更不应丢掉已从 Claude 目录接管进 store 的 skill。
+    let graph = ops::refresh_agents_with(&env, &offline).unwrap();
+    assert!(graph
+        .packages
+        .iter()
+        .any(|p| p.name == "my-skill"));
+    assert!(env
+        .paths
+        .store_dir()
+        .join("my-skill")
+        .join("SKILL.md")
+        .is_file());
+    assert!(skill.join("SKILL.md").is_file());
+    let state = ops::get_state(&env).unwrap();
+    assert!(state.packages.contains_key("my-skill"));
+    assert!(state
+        .agents
+        .get("claude-code:global")
+        .is_some_and(|agent| !agent.configs.is_empty()));
+    // Codex 自身配置解析失败应体现在 apply 错误里，而不是阻断刷新。
+    assert!(graph
+        .apply_errors
+        .iter()
+        .any(|error| error.contains("codex:global")));
+}
+
+#[test]
+fn unsupported_client_agents_are_pruned_from_state() {
+    let (_tmp, env) = make_env();
+    fs::create_dir_all(env.paths.root.join("store")).unwrap();
+    fs::write(
+        env.paths.state_file(),
+        "schema_version = 3\n\n[agents.\"copilot:project:/tmp/demo\"]\nclient = \"copilot\"\nscope = \"project\"\ntarget = \"/tmp/demo\"\nconfigs = []\n",
+    )
+    .unwrap();
+    let state = ops::get_state(&env).unwrap();
+    assert!(!state.agents.contains_key("copilot:project:/tmp/demo"));
+}
+
+#[test]
+fn delete_agent_removes_self_mcp_entry_and_keeps_user_config() {
+    let (_tmp, mut env) = make_env();
+    env.sandbox = Some(env.home.clone());
+    fs::create_dir_all(env.real_home.join(".claude")).unwrap();
+    let claude_json = env.home.join(".claude.json");
+    fs::write(
+        &claude_json,
+        r#"{"otherKey":true,"mcpServers":{"mine":{"command":"echo","args":["hi"]}}}"#,
+    )
+    .unwrap();
+    let command = std::path::Path::new("C:/Program Files/icedog/icedog-desktop.exe");
+    let statuses = ops::register_self_mcp(&env, command);
+    assert!(statuses.iter().all(|item| item.state == "ok"));
+
+    ops::delete_agent(&env, "claude-code:global").unwrap();
+    let doc: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&claude_json).unwrap()).unwrap();
+    assert_eq!(doc["otherKey"], true);
+    let servers = doc["mcpServers"].as_object().unwrap();
+    assert!(servers.contains_key("mine"));
+    assert!(!servers.contains_key("icedog"));
+
+    // 删除全局 Agent 会记入 ignored_agents，之后不会再被自动探测回来。
+    let state = ops::get_state(&env).unwrap();
+    assert!(!state.agents.contains_key("claude-code:global"));
+    assert!(state.ignored_agents.contains("claude-code:global"));
+}
+
+#[test]
+fn restore_all_converts_links_back_to_dirs_and_removes_managed_mcp() {
+    let (tmp, mut env) = make_env();
+    env.sandbox = Some(env.home.clone());
+    fs::create_dir_all(env.real_home.join(".claude")).unwrap();
+    fs::create_dir_all(env.real_home.join(".kimi-code")).unwrap();
+    let claude_json = env.home.join(".claude.json");
+    fs::write(
+        &claude_json,
+        r#"{"otherKey":true,"mcpServers":{"mine":{"command":"echo","args":["hi"]}}}"#,
+    )
+    .unwrap();
+
+    let skill_src = tmp.path().join("src-skill");
+    write_skill(&skill_src, "demo");
+    ops::import_package(
+        &env,
+        &skill_src.to_string_lossy(),
+        Some("demo".to_string()),
+        None,
+    )
+    .unwrap();
+    let mcp_src = tmp.path().join("src-mcp");
+    write_mcp(&mcp_src, "demo-mcp");
+    ops::import_package(
+        &env,
+        &mcp_src.to_string_lossy(),
+        Some("demo-mcp".to_string()),
+        None,
+    )
+    .unwrap();
+
+    let project = tmp.path().join("project");
+    fs::create_dir_all(project.join(".git/info")).unwrap();
+    fs::write(project.join(".git/info/exclude"), "# keep\n").unwrap();
+    mark_project_used(&env, &project, &["claude-code", "kimi-code"]);
+    ops::add_project_agent(&env, &project.to_string_lossy()).unwrap();
+    let project_id = format!(
+        "{}:project:{}",
+        icedog_core::adapters::CLIENT_ALL,
+        icedog_core::store::path_string(&project.canonicalize().unwrap())
+    );
+    ops::create_config(&env, "skill-cfg", "demo").unwrap();
+    ops::bind_agent_config(&env, "claude-code:global", "skill-cfg").unwrap();
+    ops::bind_agent_config(&env, "claude-code:global", "demo-mcp").unwrap();
+    ops::bind_agent_config(&env, &project_id, "skill-cfg").unwrap();
+    let command = std::path::Path::new("C:/Program Files/icedog/icedog-desktop.exe");
+    ops::register_self_mcp(&env, command);
+
+    let claude_link = env.home.join(".claude/skills/demo");
+    let project_link = project.join(".claude/skills/demo");
+    let kimi_project_link = project.join(".kimi-code/skills/demo");
+    for link in [&claude_link, &project_link, &kimi_project_link] {
+        assert!(
+            fs::symlink_metadata(link).unwrap().file_type().is_symlink(),
+            "{} should be a managed link",
+            link.display()
+        );
+    }
+    let exclude = project.join(".git/info/exclude");
+    let exclude_text = fs::read_to_string(&exclude).unwrap();
+    assert!(exclude_text.contains("/.claude/skills/demo"));
+    assert!(exclude_text.contains("/.kimi-code/skills/demo"));
+    let doc: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&claude_json).unwrap()).unwrap();
+    assert!(doc["mcpServers"].get("icedog").is_some());
+    assert!(doc["mcpServers"].get("icedog-demo-mcp").is_some());
+
+    let report = ops::restore_all(&env).unwrap();
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert!(!report.changed.is_empty());
+
+    // 托管链接变回含完整内容的实体目录。
+    for dir in [&claude_link, &project_link, &kimi_project_link] {
+        assert!(
+            !fs::symlink_metadata(dir).unwrap().file_type().is_symlink(),
+            "{} should be a real directory",
+            dir.display()
+        );
+        assert!(dir.join("SKILL.md").is_file());
+    }
+
+    // 只移除 icedog 托管的 MCP 条目，用户条目和其余字段保留。
+    let doc: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&claude_json).unwrap()).unwrap();
+    assert_eq!(doc["otherKey"], true);
+    let servers = doc["mcpServers"].as_object().unwrap();
+    assert!(servers.contains_key("mine"));
+    assert!(!servers.contains_key("icedog"));
+    assert!(!servers.contains_key("icedog-demo-mcp"));
+
+    // 项目 exclude 中的托管路径被移除，其它行保留。
+    let exclude_text = fs::read_to_string(&exclude).unwrap();
+    assert!(exclude_text.contains("# keep"));
+    assert!(!exclude_text.contains("/.claude/skills/demo"));
+    assert!(!exclude_text.contains("/.kimi-code/skills/demo"));
+
+    // 绑定清空，包与配置仍保留在 state 中。
+    let state = ops::get_state(&env).unwrap();
+    assert!(state.agents.values().all(|agent| agent.configs.is_empty()));
+    assert!(state.packages.contains_key("demo"));
+    assert!(state.packages.contains_key("demo-mcp"));
+    assert!(state.configs.contains_key("skill-cfg"));
+
+    // 幂等：再次还原没有可改动的项。
+    let again = ops::restore_all(&env).unwrap();
+    assert!(again.errors.is_empty(), "{:?}", again.errors);
+    assert!(again.changed.is_empty(), "{:?}", again.changed);
 }
 
 #[test]
@@ -484,11 +710,11 @@ fn register_self_mcp_creates_package_config_and_bindings_idempotently() {
         .expect("self package created in store");
     assert_eq!(pkg.kind, icedog_core::model::PackageKind::Mcp);
     assert_eq!(graph.configs.len(), 1);
-    assert_eq!(graph.configs[0].name, "icedog-default");
+    assert_eq!(graph.configs[0].name, "icedog");
     assert_eq!(graph.configs[0].package, "icedog");
     for id in ["agent:claude-code:global", "agent:kimi-code:global"] {
         let agent = graph.agents.iter().find(|a| a.id == id).unwrap();
-        assert_eq!(agent.configs, vec!["icedog-default"]);
+        assert_eq!(agent.configs, vec!["icedog"]);
         assert_eq!(agent.status, "ok");
     }
     let manifest =
@@ -525,7 +751,7 @@ fn register_self_mcp_creates_package_config_and_bindings_idempotently() {
         .iter()
         .find(|a| a.id == "agent:claude-code:global")
         .unwrap();
-    assert_eq!(claude.configs, vec!["icedog-default"]);
+    assert_eq!(claude.configs, vec!["icedog"]);
 
     // A new executable path updates the managed entry in bound agents.
     let other = std::path::Path::new("D:/other/icedog-desktop.exe");
@@ -579,7 +805,7 @@ fn register_self_mcp_leaves_conflicting_entry_unmanaged() {
         .iter()
         .find(|a| a.id == "agent:kimi-code:global")
         .unwrap();
-    assert_eq!(kimi_agent.configs, vec!["icedog-default"]);
+    assert_eq!(kimi_agent.configs, vec!["icedog"]);
 }
 
 #[test]
@@ -594,17 +820,17 @@ fn self_mcp_entry_follows_config_lifecycle() {
     assert_eq!(doc["mcpServers"]["icedog"]["command"], "C:/icedog/icedog-desktop.exe");
 
     // Disabling removes the managed entry; re-enabling restores it.
-    ops::set_config_enabled(&env, "icedog-default", false).unwrap();
+    ops::set_config_enabled(&env, "icedog", false).unwrap();
     let doc: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&claude_json).unwrap()).unwrap();
     assert!(doc["mcpServers"].get("icedog").is_none());
-    ops::set_config_enabled(&env, "icedog-default", true).unwrap();
+    ops::set_config_enabled(&env, "icedog", true).unwrap();
     let doc: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&claude_json).unwrap()).unwrap();
     assert_eq!(doc["mcpServers"]["icedog"]["command"], "C:/icedog/icedog-desktop.exe");
 
     // Unbinding removes the entry from that agent.
-    ops::unbind_agent_config(&env, "claude-code:global", "icedog-default").unwrap();
+    ops::unbind_agent_config(&env, "claude-code:global", "icedog").unwrap();
     let doc: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&claude_json).unwrap()).unwrap();
     assert!(doc["mcpServers"].get("icedog").is_none());
@@ -729,6 +955,7 @@ fn config_can_toggle_individual_skills() {
 
     let project = tmp.path().join("project");
     fs::create_dir_all(&project).unwrap();
+    mark_project_used(&env, &project, &["claude-code", "kimi-code"]);
     ops::add_project_agent(&env, &project.to_string_lossy()).unwrap();
     let agent_id = format!(
         "{}:project:{}",
@@ -784,6 +1011,7 @@ fn rename_config_updates_agent_bindings() {
     .unwrap();
     let project = tmp.path().join("project");
     fs::create_dir_all(&project).unwrap();
+    mark_project_used(&env, &project, &["claude-code", "kimi-code"]);
     ops::add_project_agent(&env, &project.to_string_lossy()).unwrap();
     let agent_id = format!(
         "{}:project:{}",
@@ -921,13 +1149,85 @@ fn imports_launch_command_as_mcp_package() {
     assert_eq!(manifest["args"][1], "tavily-mcp@latest");
     // Importing an MCP package creates a default config ready to bind.
     assert_eq!(graph.configs.len(), 1);
-    assert_eq!(graph.configs[0].name, "tavily-mcp-default");
+    assert_eq!(graph.configs[0].name, "tavily-mcp");
     assert_eq!(graph.configs[0].package, "tavily-mcp");
     assert!(graph.configs[0].enabled);
 
     // Re-importing (updating) does not create a second config.
     ops::import_package(&env, "npx -y tavily-mcp@latest", None, None).unwrap();
     assert_eq!(ops::get_graph(&env).unwrap().configs.len(), 1);
+}
+
+#[test]
+fn mcp_package_has_single_config_named_after_package() {
+    let (tmp, env) = make_env();
+    let mcp_src = tmp.path().join("src-mcp");
+    write_mcp(&mcp_src, "demo-mcp");
+    ops::import_package(
+        &env,
+        &mcp_src.to_string_lossy(),
+        Some("demo-mcp".to_string()),
+        None,
+    )
+    .unwrap();
+    let graph = ops::get_graph(&env).unwrap();
+    assert_eq!(graph.configs.len(), 1);
+    assert_eq!(graph.configs[0].name, "demo-mcp");
+    assert_eq!(graph.configs[0].package, "demo-mcp");
+
+    assert!(ops::create_config(&env, "demo-mcp-2", "demo-mcp").is_err());
+    assert!(ops::create_config(&env, "demo-mcp", "demo-mcp").is_err());
+    assert!(ops::rename_config(&env, "demo-mcp", "renamed").is_err());
+
+    // Deleting and recreating is only allowed with the package name itself.
+    ops::delete_config(&env, "demo-mcp").unwrap();
+    assert!(ops::create_config(&env, "other", "demo-mcp").is_err());
+    let graph = ops::create_config(&env, "demo-mcp", "demo-mcp").unwrap();
+    assert_eq!(graph.configs.len(), 1);
+    assert_eq!(graph.configs[0].name, "demo-mcp");
+}
+
+#[test]
+fn migrates_mcp_configs_to_single_package_named_config() {
+    let (_tmp, env) = make_env();
+    fs::create_dir_all(env.paths.root.as_path()).unwrap();
+    let legacy = r#"
+schema_version = 3
+
+[packages.tavily]
+kind = "mcp"
+digest = "sha256:legacy"
+
+[packages.tavily.source]
+type = "local"
+path = "D:\\src\\tavily"
+
+[configs.tavily-default]
+package = "tavily"
+enabled = false
+
+[configs.tavily-extra]
+package = "tavily"
+enabled = true
+
+[agents.'claude-code:global']
+client = "claude-code"
+scope = "global"
+configs = ["tavily-default"]
+
+[agents.'kimi-code:global']
+client = "kimi-code"
+scope = "global"
+configs = ["tavily-extra"]
+"#;
+    fs::write(env.paths.state_file(), legacy).unwrap();
+    let state = ops::get_state(&env).unwrap();
+    assert_eq!(state.schema_version, icedog_core::model::SCHEMA_VERSION);
+    assert_eq!(state.configs.len(), 1);
+    assert!(state.configs["tavily"].enabled);
+    assert_eq!(state.configs["tavily"].package, "tavily");
+    assert_eq!(state.agents["claude-code:global"].configs, vec!["tavily"]);
+    assert_eq!(state.agents["kimi-code:global"].configs, vec!["tavily"]);
 }
 
 #[test]
@@ -989,6 +1289,7 @@ fn missing_project_dir_is_not_recreated_and_agent_can_be_deleted() {
     .unwrap();
     let project = tmp.path().join("project");
     fs::create_dir_all(&project).unwrap();
+    mark_project_used(&env, &project, &["claude-code", "kimi-code"]);
     ops::add_project_agent(&env, &project.to_string_lossy()).unwrap();
     let agent_id = format!(
         "{}:project:{}",
@@ -1039,6 +1340,7 @@ fn project_exclude_tracks_managed_links() {
     let project = tmp.path().join("project");
     fs::create_dir_all(project.join(".git").join("info")).unwrap();
     fs::write(project.join(".git/info/exclude"), "# local ignores\n").unwrap();
+    mark_project_used(&env, &project, &["claude-code", "kimi-code"]);
     ops::add_project_agent(&env, &project.to_string_lossy()).unwrap();
     let agent_id = format!(
         "{}:project:{}",
@@ -1069,6 +1371,42 @@ fn project_exclude_tracks_managed_links() {
 }
 
 #[test]
+fn project_exclude_supports_gitdir_file() {
+    let (tmp, env) = make_env();
+    let skill_src = tmp.path().join("src-skill");
+    write_skill(&skill_src, "demo");
+    ops::import_package(
+        &env,
+        &skill_src.to_string_lossy(),
+        Some("demo".to_string()),
+        None,
+    )
+    .unwrap();
+    let git_dir = tmp.path().join("worktree-git-dir");
+    fs::create_dir_all(git_dir.join("info")).unwrap();
+    let project = tmp.path().join("project");
+    fs::create_dir_all(&project).unwrap();
+    fs::write(
+        project.join(".git"),
+        format!("gitdir: {}\n", git_dir.display()),
+    )
+    .unwrap();
+    mark_project_used(&env, &project, &["claude-code", "kimi-code"]);
+    ops::add_project_agent(&env, &project.to_string_lossy()).unwrap();
+    let agent_id = format!(
+        "{}:project:{}",
+        icedog_core::adapters::CLIENT_ALL,
+        icedog_core::store::path_string(&project.canonicalize().unwrap())
+    );
+    ops::create_config(&env, "cfg", "demo").unwrap();
+    ops::bind_agent_config(&env, &agent_id, "cfg").unwrap();
+
+    let text = fs::read_to_string(git_dir.join("info/exclude")).unwrap();
+    assert!(text.contains("/.claude/skills/demo"), "{text}");
+    assert!(text.contains("/.kimi-code/skills/demo"), "{text}");
+}
+
+#[test]
 fn apply_leaves_unchanged_mcp_config_untouched() {
     let (tmp, env) = make_env();
     let mcp_src = tmp.path().join("src-mcp");
@@ -1082,14 +1420,14 @@ fn apply_leaves_unchanged_mcp_config_untouched() {
     .unwrap();
     let project = tmp.path().join("project");
     fs::create_dir_all(&project).unwrap();
+    mark_project_used(&env, &project, &["claude-code", "kimi-code"]);
     ops::add_project_agent(&env, &project.to_string_lossy()).unwrap();
     let agent_id = format!(
         "{}:project:{}",
         icedog_core::adapters::CLIENT_ALL,
         icedog_core::store::path_string(&project.canonicalize().unwrap())
     );
-    ops::create_config(&env, "cfg", "demo-mcp").unwrap();
-    ops::bind_agent_config(&env, &agent_id, "cfg").unwrap();
+    ops::bind_agent_config(&env, &agent_id, "demo-mcp").unwrap();
 
     let mcp_file = project.join(".mcp.json");
     let compact = r#"{"mcpServers":{"other":{"url":"https://example.com"},"icedog-demo-mcp":{"command":"echo","args":["hello"]}}}"#;
@@ -1115,14 +1453,14 @@ fn invalid_mcp_servers_type_reports_conflict() {
     .unwrap();
     let project = tmp.path().join("project");
     fs::create_dir_all(&project).unwrap();
+    mark_project_used(&env, &project, &["claude-code", "kimi-code"]);
     ops::add_project_agent(&env, &project.to_string_lossy()).unwrap();
     let agent_id = format!(
         "{}:project:{}",
         icedog_core::adapters::CLIENT_ALL,
         icedog_core::store::path_string(&project.canonicalize().unwrap())
     );
-    ops::create_config(&env, "cfg", "demo-mcp").unwrap();
-    ops::bind_agent_config(&env, &agent_id, "cfg").unwrap();
+    ops::bind_agent_config(&env, &agent_id, "demo-mcp").unwrap();
 
     fs::write(project.join(".mcp.json"), "{ \"mcpServers\": [] }").unwrap();
     let graph = ops::get_graph(&env).unwrap();
@@ -1182,11 +1520,23 @@ fn connect_config_to_project_uses_single_project_agent() {
 
     let project = tmp.path().join("project");
     fs::create_dir_all(&project).unwrap();
+    mark_project_used(&env, &project, &["claude-code", "kimi-code"]);
     let snapshot =
         ops::connect_config_to_project(&env, "demo-default", &project.to_string_lossy()).unwrap();
     let target = icedog_core::store::path_string(&project.canonicalize().unwrap());
-    assert_eq!(snapshot.agents.len(), 1);
-    let agent = &snapshot.agents[0];
+    assert_eq!(
+        snapshot
+            .agents
+            .iter()
+            .filter(|a| a.id.contains(":project:"))
+            .count(),
+        1
+    );
+    let agent = snapshot
+        .agents
+        .iter()
+        .find(|a| a.id.contains(":project:"))
+        .unwrap();
     assert_eq!(agent.id, format!("agent:*:project:{target}"));
     assert_eq!(agent.client, "*");
     assert_eq!(agent.scope, icedog_core::model::AgentScope::Project);
@@ -1199,8 +1549,23 @@ fn connect_config_to_project_uses_single_project_agent() {
     // Connecting the same config to the same project again is a no-op.
     let snapshot =
         ops::connect_config_to_project(&env, "demo-default", &project.to_string_lossy()).unwrap();
-    assert_eq!(snapshot.agents.len(), 1);
-    assert_eq!(snapshot.agents[0].configs, vec!["demo-default".to_string()]);
+    assert_eq!(
+        snapshot
+            .agents
+            .iter()
+            .filter(|a| a.id.contains(":project:"))
+            .count(),
+        1
+    );
+    assert_eq!(
+        snapshot
+            .agents
+            .iter()
+            .find(|a| a.id.contains(":project:"))
+            .unwrap()
+            .configs,
+        vec!["demo-default".to_string()]
+    );
 
     // A second config of the same package cannot be connected to the same project.
     ops::create_config(&env, "demo-second", "demo").unwrap();
@@ -1208,24 +1573,55 @@ fn connect_config_to_project_uses_single_project_agent() {
         ops::connect_config_to_project(&env, "demo-second", &project.to_string_lossy()).is_err()
     );
     let graph = ops::get_graph(&env).unwrap();
-    assert_eq!(graph.agents.len(), 1);
-    assert_eq!(graph.agents[0].configs, vec!["demo-default".to_string()]);
+    assert_eq!(
+        graph
+            .agents
+            .iter()
+            .filter(|a| a.id.contains(":project:"))
+            .count(),
+        1
+    );
+    assert_eq!(
+        graph
+            .agents
+            .iter()
+            .find(|a| a.id.contains(":project:"))
+            .unwrap()
+            .configs,
+        vec!["demo-default".to_string()]
+    );
 
     // Missing project directory fails without creating an agent.
     let missing = tmp.path().join("missing");
     assert!(
         ops::connect_config_to_project(&env, "demo-second", &missing.to_string_lossy()).is_err()
     );
-    assert_eq!(ops::get_graph(&env).unwrap().agents.len(), 1);
+    assert_eq!(
+        ops::get_graph(&env)
+            .unwrap()
+            .agents
+            .iter()
+            .filter(|a| a.id.contains(":project:"))
+            .count(),
+        1
+    );
 
     // An existing project agent is reused rather than duplicated.
     let project2 = tmp.path().join("project2");
     fs::create_dir_all(&project2).unwrap();
+    mark_project_used(&env, &project2, &["claude-code", "kimi-code"]);
     ops::add_project_agent(&env, &project2.to_string_lossy()).unwrap();
     let snapshot =
         ops::connect_config_to_project(&env, "demo-default", &project2.to_string_lossy()).unwrap();
     let target2 = icedog_core::store::path_string(&project2.canonicalize().unwrap());
-    assert_eq!(snapshot.agents.len(), 2);
+    assert_eq!(
+        snapshot
+            .agents
+            .iter()
+            .filter(|a| a.id.contains(":project:"))
+            .count(),
+        2
+    );
     let reused = snapshot
         .agents
         .iter()
@@ -1251,6 +1647,7 @@ fn migrates_per_client_project_agents_to_single_project_agent() {
     ops::create_config(&env, "demo-default", "demo").unwrap();
     let project = tmp.path().join("project");
     fs::create_dir_all(&project).unwrap();
+    mark_project_used(&env, &project, &["claude-code", "kimi-code"]);
     let target = icedog_core::store::path_string(&project.canonicalize().unwrap());
     fs::create_dir_all(env.paths.root.as_path()).unwrap();
     let legacy = format!(
@@ -1286,9 +1683,19 @@ configs = ["demo-default"]
     fs::write(env.paths.state_file(), legacy).unwrap();
 
     let graph = ops::get_graph(&env).unwrap();
-    assert_eq!(graph.agents.len(), 1);
-    let agent = &graph.agents[0];
-    assert_eq!(agent.id, format!("agent:*:project:{target}"));
+    assert_eq!(
+        graph
+            .agents
+            .iter()
+            .filter(|a| a.id.contains(":project:"))
+            .count(),
+        1
+    );
+    let agent = graph
+        .agents
+        .iter()
+        .find(|a| a.id == format!("agent:*:project:{target}"))
+        .unwrap();
     assert_eq!(agent.configs, vec!["demo-default".to_string()]);
 
     let report = ops::apply_all(&env).unwrap();
@@ -1296,10 +1703,15 @@ configs = ["demo-default"]
     assert!(project.join(".claude").join("skills").join("demo").exists());
     assert!(project.join(".kimi-code").join("skills").join("demo").exists());
     let graph = ops::get_graph(&env).unwrap();
-    assert_eq!(graph.agents[0].status, "ok");
+    let agent = graph
+        .agents
+        .iter()
+        .find(|a| a.id == format!("agent:*:project:{target}"))
+        .unwrap();
+    assert_eq!(agent.status, "ok");
 
     let saved = fs::read_to_string(env.paths.state_file()).unwrap();
-    assert!(saved.contains("schema_version = 3"));
+    assert!(saved.contains("schema_version = 4"));
     assert!(!saved.contains("claude-code:project"));
     assert!(!saved.contains("kimi-code:project"));
 }
@@ -1319,6 +1731,7 @@ fn project_agent_cleanup_removes_links() {
     ops::create_config(&env, "cfg", "demo").unwrap();
     let project = tmp.path().join("project");
     fs::create_dir_all(&project).unwrap();
+    mark_project_used(&env, &project, &["claude-code", "kimi-code"]);
     let snapshot =
         ops::connect_config_to_project(&env, "cfg", &project.to_string_lossy()).unwrap();
     let agent_id = snapshot.agents[0]
@@ -1351,6 +1764,91 @@ fn project_agent_cleanup_removes_links() {
 }
 
 #[test]
+fn project_agent_only_writes_clients_that_opened_the_project() {
+    let (tmp, env) = make_env();
+    let skill_src = tmp.path().join("src-skill");
+    write_skill(&skill_src, "demo");
+    let mcp_src = tmp.path().join("src-mcp");
+    write_mcp(&mcp_src, "demo-mcp");
+    ops::import_package(
+        &env,
+        &skill_src.to_string_lossy(),
+        Some("demo".to_string()),
+        None,
+    )
+    .unwrap();
+    ops::import_package(
+        &env,
+        &mcp_src.to_string_lossy(),
+        Some("demo-mcp".to_string()),
+        None,
+    )
+    .unwrap();
+    ops::create_config(&env, "demo-skill", "demo").unwrap();
+
+    let project = tmp.path().join("project");
+    fs::create_dir_all(&project).unwrap();
+    mark_project_used(&env, &project, &["kimi-code"]);
+    let snapshot =
+        ops::connect_config_to_project(&env, "demo-skill", &project.to_string_lossy()).unwrap();
+    let agent_id = snapshot
+        .agents
+        .iter()
+        .find(|a| a.id.contains(":project:"))
+        .unwrap()
+        .id
+        .strip_prefix("agent:")
+        .unwrap()
+        .to_string();
+    ops::bind_agent_config(&env, &agent_id, "demo-mcp").unwrap();
+
+    assert!(project.join(".kimi-code").join("skills").join("demo").join("SKILL.md").is_file());
+    assert!(project.join(".kimi-code").join("mcp.json").is_file());
+    assert!(!project.join(".claude").exists());
+    assert!(!project.join(".mcp.json").exists());
+    let graph = ops::get_graph(&env).unwrap();
+    let agent = graph
+        .agents
+        .iter()
+        .find(|a| a.id == format!("agent:{agent_id}"))
+        .unwrap();
+    assert_eq!(agent.status, "ok", "{:?}", agent.message);
+
+    // Leftover artifacts for an inactive client are reported and cleaned.
+    fs::create_dir_all(project.join(".claude").join("skills")).unwrap();
+    fs::write(
+        project.join(".mcp.json"),
+        r#"{"mcpServers":{"icedog-demo-mcp":{"command":"echo","args":["hello"]}}}"#,
+    )
+    .unwrap();
+    let graph = ops::get_graph(&env).unwrap();
+    let agent = graph
+        .agents
+        .iter()
+        .find(|a| a.id == format!("agent:{agent_id}"))
+        .unwrap();
+    assert_eq!(agent.status, "drifted");
+    let report = ops::apply_all(&env).unwrap();
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert!(!project.join(".mcp.json").exists());
+    assert!(!project.join(".claude").exists());
+    assert!(project.join(".kimi-code").join("mcp.json").is_file());
+
+    // A Claude-only project writes only Claude's files.
+    let project2 = tmp.path().join("project-claude");
+    fs::create_dir_all(&project2).unwrap();
+    mark_project_used(&env, &project2, &["claude-code"]);
+    ops::connect_config_to_project(&env, "demo-skill", &project2.to_string_lossy()).unwrap();
+    assert!(project2
+        .join(".claude")
+        .join("skills")
+        .join("demo")
+        .join("SKILL.md")
+        .is_file());
+    assert!(!project2.join(".kimi-code").exists());
+}
+
+#[test]
 fn refresh_adopts_same_mcp_for_both_clients() {
     let (_tmp, env) = make_env();
     fs::create_dir_all(env.real_home.join(".claude")).unwrap();
@@ -1365,10 +1863,10 @@ fn refresh_adopts_same_mcp_for_both_clients() {
     let graph = ops::refresh_agents_with(&env, &offline).unwrap();
     assert_eq!(graph.packages.len(), 1);
     assert_eq!(graph.configs.len(), 1);
-    assert_eq!(graph.configs[0].name, "tavily-default");
+    assert_eq!(graph.configs[0].name, "tavily");
     for id in ["agent:claude-code:global", "agent:kimi-code:global"] {
         let agent = graph.agents.iter().find(|a| a.id == id).unwrap();
-        assert_eq!(agent.configs, vec!["tavily-default"]);
+        assert_eq!(agent.configs, vec!["tavily"]);
         assert_eq!(agent.status, "ok");
     }
     for path in [&claude_json, &kimi_json] {
@@ -1432,7 +1930,7 @@ fn reports_apply_errors_when_agent_config_is_unwritable() {
     assert!(imported.snapshot.apply_errors.is_empty());
 
     fs::write(env.home.join(".claude.json"), "not json").unwrap();
-    let graph = ops::bind_agent_config(&env, "claude-code:global", "demo-mcp-default").unwrap();
+    let graph = ops::bind_agent_config(&env, "claude-code:global", "demo-mcp").unwrap();
     assert_eq!(graph.apply_errors.len(), 1);
     assert!(graph.apply_errors[0].contains("claude-code:global"));
     let agent = graph
@@ -1444,7 +1942,7 @@ fn reports_apply_errors_when_agent_config_is_unwritable() {
 
     // A later successful write clears the stale apply errors.
     fs::write(env.home.join(".claude.json"), "{}").unwrap();
-    let graph = ops::set_config_enabled(&env, "demo-mcp-default", true).unwrap();
+    let graph = ops::set_config_enabled(&env, "demo-mcp", true).unwrap();
     assert!(graph.apply_errors.is_empty());
 }
 
@@ -1462,11 +1960,12 @@ fn apply_skips_missing_project_directory() {
     .unwrap();
     let project = tmp.path().join("project");
     fs::create_dir_all(&project).unwrap();
-    ops::connect_config_to_project(&env, "demo-mcp-default", &project.to_string_lossy()).unwrap();
+    mark_project_used(&env, &project, &["claude-code", "kimi-code"]);
+    ops::connect_config_to_project(&env, "demo-mcp", &project.to_string_lossy()).unwrap();
     assert!(project.join(".mcp.json").is_file());
 
     fs::remove_dir_all(&project).unwrap();
-    let graph = ops::set_config_enabled(&env, "demo-mcp-default", true).unwrap();
+    let graph = ops::set_config_enabled(&env, "demo-mcp", true).unwrap();
     assert!(graph.apply_errors.is_empty(), "{:?}", graph.apply_errors);
     assert!(!project.exists());
     let agent = graph
@@ -1588,7 +2087,7 @@ fn supports_all_cc_switch_clients_for_skills_and_mcp() {
     }
     for client in clients {
         let agent_id = format!("{client}:global");
-        for cfg in ["demo-skill", "demo-mcp-default", "web-mcp-default"] {
+        for cfg in ["demo-skill", "demo-mcp", "web-mcp"] {
             graph = ops::bind_agent_config(&env, &agent_id, cfg).unwrap();
             assert!(graph.apply_errors.is_empty(), "{client}: {:?}", graph.apply_errors);
         }
@@ -1727,7 +2226,7 @@ fn supports_all_cc_switch_clients_for_skills_and_mcp() {
     }
 
     // Disabling a config removes managed entries from every native format.
-    let graph = ops::set_config_enabled(&env, "demo-mcp-default", false).unwrap();
+    let graph = ops::set_config_enabled(&env, "demo-mcp", false).unwrap();
     assert!(graph.apply_errors.is_empty(), "{:?}", graph.apply_errors);
     let codex: toml::Value = toml::from_str(&fs::read_to_string(&codex_config).unwrap()).unwrap();
     assert!(codex["mcp_servers"].get("icedog-demo-mcp").is_none());
@@ -1930,7 +2429,7 @@ fn ignores_skills_only_client_dirs_and_prunes_stale_global_agents() {
     assert!(graph.agents.iter().any(|a| a.id == "agent:claude-code:global"));
     assert!(!graph.agents.iter().any(|a| a.id == "agent:codex:global"));
     // A later write persists the pruned state.
-    ops::set_config_enabled(&env, "icedog-default", true).unwrap();
+    ops::set_config_enabled(&env, "icedog", true).unwrap();
     let saved = fs::read_to_string(env.paths.state_file()).unwrap();
     assert!(!saved.contains("codex:global"), "{saved}");
 }
@@ -1945,6 +2444,7 @@ fn inspect_skill_links_while_another_reader_holds_them() {
     write_skill(&skill_src, "demo");
     let project = tmp.path().join("project");
     fs::create_dir_all(&project).unwrap();
+    mark_project_used(&env, &project, &["claude-code", "kimi-code"]);
     ops::import_package(
         &env,
         &skill_src.to_string_lossy(),
@@ -2138,6 +2638,51 @@ fn opencode_plugins_list_and_toggle_native_config() {
 
     let err = ops::set_agent_plugin_enabled(&env, "opencode:global", "missing", true).unwrap_err();
     assert!(err.to_string().contains("plugin not found: missing"), "{err}");
+}
+
+#[test]
+fn opencode_plugins_respect_order_wildcards_and_object_options() {
+    let (_tmp, mut env) = make_env();
+    env.sandbox = Some(env.home.clone());
+    fs::create_dir_all(env.real_home.join(".config/opencode")).unwrap();
+    let path = env.home.join(".config/opencode/opencode.json");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(
+        &path,
+        r#"{"plugins":["-old-plugin","*","-example.*",{"package":"@acme/plugin","options":{"strict":true}}]}"#,
+    )
+    .unwrap();
+
+    let listed = ops::agent_plugins(&env, "opencode:global").unwrap();
+    let ids: Vec<&str> = listed.plugins.iter().map(|p| p.id.as_str()).collect();
+    // 通配指令不出现在插件列表里；`-old-plugin` 被后面的 `*` 重新启用。
+    assert_eq!(ids, vec!["old-plugin", "@acme/plugin"]);
+    assert!(listed.plugins.iter().all(|p| p.enabled));
+
+    let toggled =
+        ops::set_agent_plugin_enabled(&env, "opencode:global", "old-plugin", false).unwrap();
+    assert!(!toggled.plugins.iter().find(|p| p.id == "old-plugin").unwrap().enabled);
+    let toggled =
+        ops::set_agent_plugin_enabled(&env, "opencode:global", "@acme/plugin", false).unwrap();
+    assert!(!toggled.plugins.iter().find(|p| p.id == "@acme/plugin").unwrap().enabled);
+    let toggled =
+        ops::set_agent_plugin_enabled(&env, "opencode:global", "@acme/plugin", true).unwrap();
+    assert!(toggled.plugins.iter().find(|p| p.id == "@acme/plugin").unwrap().enabled);
+
+    let doc: serde_json::Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    let items = doc["plugins"].as_array().unwrap();
+    assert_eq!(items[0], serde_json::json!("*"));
+    assert_eq!(items[1], serde_json::json!("-example.*"));
+    assert_eq!(
+        items[2],
+        serde_json::json!({"package": "@acme/plugin", "options": {"strict": true}})
+    );
+
+    for wildcard in ["*", "example.*"] {
+        let err =
+            ops::set_agent_plugin_enabled(&env, "opencode:global", wildcard, false).unwrap_err();
+        assert!(err.to_string().contains("plugin not found"), "{err}");
+    }
 }
 
 #[test]

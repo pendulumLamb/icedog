@@ -34,9 +34,9 @@ pub fn state_dir() -> PathBuf {
     resolve_state_dir(&home, cfg!(debug_assertions), override_dir.as_deref())
 }
 
-/// Debug builds must not touch real agent config directories unless the user
-/// explicitly opts in with `ICEDOG_ALLOW_REAL_TARGETS=1`. Adapters prepend this
-/// sandbox root to global client paths while a sandbox is active.
+/// debug 构建默认把全局 Agent 目标沙箱到 `<state_dir>/targets`，只有显式设置
+/// `ICEDOG_ALLOW_REAL_TARGETS=1` 才碰真实配置；release 构建直接使用真实目录。
+/// 所有适配器路径解析都必须经过 `AdapterEnv`，不能自行拼接 home。
 pub fn resolve_target_sandbox(
     state_dir: &Path,
     is_debug: bool,

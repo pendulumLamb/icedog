@@ -1,7 +1,7 @@
 use icedog_core::adapters::AdapterEnv;
 use icedog_core::error::CoreError;
 use icedog_core::model::GraphSnapshot;
-use icedog_core::ops::{self, ApplyReport, DoctorReport, ImportOutcome, UpdateOutcome};
+use icedog_core::ops::{self, ApplyReport, DoctorReport, ImportOutcome, RestoreReport, UpdateOutcome};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
@@ -195,6 +195,11 @@ async fn doctor(fix: bool) -> Result<DoctorReport, String> {
 }
 
 #[tauri::command]
+async fn restore_all() -> Result<RestoreReport, String> {
+    run_blocking(|| ops::restore_all(&AdapterEnv::current())).await
+}
+
+#[tauri::command]
 async fn load_layout() -> Result<serde_json::Value, String> {
     run_blocking(|| ops::load_layout(&AdapterEnv::current())).await
 }
@@ -241,8 +246,8 @@ async fn register_self_mcp() -> Result<Vec<icedog_core::adapters::SelfMcpStatus>
     .await
 }
 
-/// Poll `state.toml` and tell the frontend to reload when another process
-/// (CLI or `icedog mcp`) changes it.
+/// 轮询 `state.toml` 的修改时间与大小；CLI 或 `icedog mcp` 等其他进程改动状态后
+/// 通知前端重新拉取快照。
 fn spawn_state_watcher(app: tauri::AppHandle) {
     use tauri::Emitter;
     let state_file = AdapterEnv::current().paths.state_file();
@@ -453,6 +458,34 @@ fn set_round_window_region(window: &tauri::WebviewWindow, width: f64, height: f6
 #[cfg(not(target_os = "windows"))]
 fn set_round_window_region(_window: &tauri::WebviewWindow, _width: f64, _height: f64, _radius: f64) {}
 
+/// macOS only: a minimal app menu so Cmd+C/V/X/A/Z and Cmd+Q work in the
+/// webview (without an Edit menu WKWebView ignores the standard shortcuts).
+#[cfg(target_os = "macos")]
+fn setup_macos_menu(app: &mut tauri::App) -> tauri::Result<()> {
+    use tauri::menu::{MenuBuilder, SubmenuBuilder};
+    let app_menu = SubmenuBuilder::new(app, "icedog")
+        .about(None)
+        .separator()
+        .hide()
+        .hide_others()
+        .show_all()
+        .separator()
+        .quit()
+        .build()?;
+    let edit_menu = SubmenuBuilder::new(app, "Edit")
+        .undo()
+        .redo()
+        .separator()
+        .cut()
+        .copy()
+        .paste()
+        .select_all()
+        .build()?;
+    let menu = MenuBuilder::new(app).items(&[&app_menu, &edit_menu]).build()?;
+    app.set_menu(menu)?;
+    Ok(())
+}
+
 fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
     let window = app.get_webview_window("main").expect("main window");
     let hide_on_close = window.clone();
@@ -464,6 +497,7 @@ fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
     });
 
     let tray_window = WebviewWindowBuilder::new(
+        // 托盘面板复用同一个前端入口，通过 query 参数挂载 TrayPanel。
         app,
         "tray",
         WebviewUrl::App("index.html?view=tray".into()),
@@ -507,7 +541,13 @@ fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
             } = event
             {
                 match button {
-                    MouseButton::Left => show_main_window(tray.app_handle()),
+                    MouseButton::Left => {
+                        // macOS menu bar convention: click the icon for the panel.
+                        #[cfg(target_os = "macos")]
+                        show_tray_panel(tray.app_handle(), rect, position);
+                        #[cfg(not(target_os = "macos"))]
+                        show_main_window(tray.app_handle());
+                    }
                     MouseButton::Right => show_tray_panel(tray.app_handle(), rect, position),
                     _ => {}
                 }
@@ -527,12 +567,16 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
+            // 启动时同步完成自身 MCP 注册：保证前端首次拉取画布时已包含 icedog 包；
+            // 只读写托管键，遇到用户手工写入的不同 icedog 条目会按冲突跳过。
             match std::env::current_exe() {
                 Ok(exe) => {
                     ops::register_self_mcp(&AdapterEnv::current(), &exe);
                 }
                 Err(err) => tracing::warn!("self mcp registration skipped: {err}"),
             }
+            #[cfg(target_os = "macos")]
+            setup_macos_menu(app)?;
             setup_tray(app)?;
             spawn_state_watcher(app.handle().clone());
             Ok(())
@@ -566,6 +610,7 @@ pub fn run() {
             connect_config_to_project,
             apply_all,
             doctor,
+            restore_all,
             load_layout,
             save_layout,
             read_logs,
@@ -573,6 +618,14 @@ pub fn run() {
             self_mcp_status,
             register_self_mcp,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|_app, _event| {
+            // Clicking the dock icon while the main window is hidden should
+            // bring it back (closing the window only hides it).
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = _event {
+                show_main_window(_app);
+            }
+        });
 }

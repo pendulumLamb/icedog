@@ -339,6 +339,7 @@ const selectedAgentId = computed(() => {
 const agentPlugins = ref<AgentPlugins | null>(null);
 const togglingPlugin = ref<string | null>(null);
 
+// 切换选中 Agent 时重新读取其客户端原生插件注册表；加 token 防止慢请求覆盖后选中的 Agent。
 watch(
   selectedAgentId,
   async (agentId) => {
@@ -359,7 +360,9 @@ async function toggleAgentPlugin(plugin: AgentPlugin, enabled: boolean) {
   if (!agentId || togglingPlugin.value !== null) return;
   togglingPlugin.value = plugin.id;
   try {
-    agentPlugins.value = await setAgentPluginEnabled(agentId, plugin.id, enabled);
+    const result = await setAgentPluginEnabled(agentId, plugin.id, enabled);
+    // 等待期间可能已切换到别的节点，避免旧请求的结果覆盖当前抽屉状态。
+    if (selectedAgentId.value === agentId) agentPlugins.value = result;
     toast.success(
       t(enabled ? "inspector.pluginEnabledToast" : "inspector.pluginDisabledToast", {
         name: plugin.name,
@@ -427,10 +430,16 @@ async function removeApplyEdge() {
             <SheetTitle class="text-base">
               <template v-if="nodeData.kind === 'package'">{{ nodeData.item.name }}</template>
               <template v-else-if="nodeData.kind === 'config'">{{ nodeData.item.name }}</template>
-              <template v-else>{{ agentDisplayLabel(nodeData.item) }}</template>
+              <template v-else>
+                {{
+                  nodeData.item.scope === "global"
+                    ? nodeData.item.clientLabel
+                    : agentDisplayLabel(nodeData.item)
+                }}
+              </template>
             </SheetTitle>
             <Button
-              v-if="nodeData.kind === 'config'"
+              v-if="nodeData.kind === 'config' && nodeData.item.packageKind !== 'mcp'"
               type="button"
               variant="ghost"
               size="icon-xs"
@@ -450,8 +459,13 @@ async function removeApplyEdge() {
               {{ t("inspector.packageFor", { name: nodeData.item.package }) }}
             </template>
             <template v-else>
-              {{ nodeData.item.client === "*" ? t("scope.project") : nodeData.item.clientLabel }} ·
-              {{ nodeData.item.scope === "global" ? t("scope.global") : nodeData.item.target }}
+              {{
+                nodeData.item.scope === "global"
+                  ? t("scope.globalAgent", { client: nodeData.item.clientLabel })
+                  : t("scope.projectAgent", {
+                      folder: nodeData.item.target || t("scope.project"),
+                    })
+              }}
             </template>
           </SheetDescription>
         </SheetHeader>

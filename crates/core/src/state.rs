@@ -1,6 +1,6 @@
 use crate::adapters::{self, CLIENT_ALL};
 use crate::error::{CoreError, Result};
-use crate::model::{Agent, AgentScope, State, SCHEMA_VERSION};
+use crate::model::{Agent, AgentScope, Config, PackageKind, State, SCHEMA_VERSION};
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -42,6 +42,8 @@ impl IcedogPaths {
     }
 }
 
+/// 读取 state.toml；旧格式（legacy `versions`、低版本 schema）会就地迁移并写回。
+/// 写操作必须经 `with_state_lock` 调用，避免迁移与写回并发；读操作也走这里以触发器迁移。
 pub fn load_state_from(paths: &IcedogPaths) -> Result<State> {
     let file = paths.state_file();
     if !file.exists() {
@@ -72,10 +74,74 @@ pub fn load_state_from(paths: &IcedogPaths) -> Result<State> {
     }
     if state.schema_version < SCHEMA_VERSION {
         migrate_project_agents(&mut state);
+        migrate_mcp_config_names(&mut state);
         state.schema_version = SCHEMA_VERSION;
         save_state_to(paths, &state)?;
     }
     Ok(state)
+}
+
+/// v3 → v4: an MCP package has exactly one config, named after the package.
+/// Older states used `<package>-default` and could hold several configs for
+/// one MCP package; bindings are merged into the canonical config.
+fn migrate_mcp_config_names(state: &mut State) {
+    let packages: Vec<String> = state
+        .packages
+        .iter()
+        .filter(|(_, package)| package.kind == PackageKind::Mcp)
+        .map(|(name, _)| name.clone())
+        .collect();
+    for package in packages {
+        if state
+            .configs
+            .get(&package)
+            .is_some_and(|config| config.package != package)
+        {
+            continue;
+        }
+        let names: Vec<String> = state
+            .configs
+            .iter()
+            .filter(|(_, config)| config.package == package)
+            .map(|(name, _)| name.clone())
+            .collect();
+        let Some(first) = names.first() else {
+            continue;
+        };
+        if names.len() == 1 && first == &package {
+            continue;
+        }
+        let enabled = names
+            .iter()
+            .filter_map(|name| state.configs.get(name))
+            .any(|config| config.enabled);
+        for agent in state.agents.values_mut() {
+            let mut bound = false;
+            let mut next = Vec::with_capacity(agent.configs.len());
+            for bound_name in std::mem::take(&mut agent.configs) {
+                if names.contains(&bound_name) {
+                    if !bound {
+                        bound = true;
+                        next.push(package.clone());
+                    }
+                } else {
+                    next.push(bound_name);
+                }
+            }
+            agent.configs = next;
+        }
+        for name in &names {
+            state.configs.remove(name);
+        }
+        state.configs.insert(
+            package.clone(),
+            Config {
+                package,
+                enabled,
+                disabled_skills: Vec::new(),
+            },
+        );
+    }
 }
 
 /// v2 → v3: per-client project agents of the same project directory are merged
@@ -180,6 +246,7 @@ fn migrate_legacy_state(paths: &IcedogPaths, mut value: toml::Value) -> Result<S
         .try_into()
         .map_err(|err: toml::de::Error| CoreError::TomlDe(err))?;
     migrate_project_agents(&mut state);
+    migrate_mcp_config_names(&mut state);
     state.schema_version = SCHEMA_VERSION;
     save_state_to(paths, &state)?;
     Ok(state)
@@ -191,25 +258,55 @@ pub fn save_state_to(paths: &IcedogPaths, state: &State) -> Result<()> {
     atomic_write(&paths.state_file(), text.as_bytes())
 }
 
+/// 原子写入用户配置与状态文件：先写同目录临时文件并落盘，再 rename 覆盖，
+/// 避免写到一半崩溃留下半截配置。
+/// - 目标是符号链接（例如 dotfiles 管理的配置）时写入链接指向的真实文件，保留链接本身；
+/// - Unix 下沿用目标文件原有权限，新建文件默认 0600（这些配置可能含 API key / token）。
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
-    if let Some(parent) = path.parent() {
+    use std::io::Write;
+    let target = match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+        }
+        _ => path.to_path_buf(),
+    };
+    if let Some(parent) = target.parent() {
         fs::create_dir_all(parent)?;
     }
-    let tmp = path.with_extension(format!(
+    let tmp = target.with_extension(format!(
         "{}.{}.{}.tmp",
-        path.extension().and_then(|v| v.to_str()).unwrap_or("tmp"),
+        target.extension().and_then(|v| v.to_str()).unwrap_or("tmp"),
         std::process::id(),
         TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
     ));
-    fs::write(&tmp, bytes)?;
-    if let Err(err) = fs::rename(&tmp, path) {
+    let write_result = (|| -> std::io::Result<()> {
+        let mut file = fs::File::create(&tmp)?;
+        file.write_all(bytes)?;
+        // 尽力刷盘；个别虚拟文件系统不支持 fsync，失败不阻断写入。
+        let _ = file.sync_all();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&target)
+                .map(|meta| meta.permissions().mode() & 0o777)
+                .unwrap_or(0o600);
+            let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(mode));
+        }
+        Ok(())
+    })();
+    if let Err(err) = write_result {
+        let _ = fs::remove_file(&tmp);
+        return Err(err.into());
+    }
+    if let Err(err) = fs::rename(&tmp, &target) {
         let _ = fs::remove_file(&tmp);
         return Err(err.into());
     }
     Ok(())
 }
 
-/// Run an operation under the exclusive state lock and load the current state.
+/// 在独占文件锁内加载最新 state 并执行写操作；锁跨进程生效（CLI / MCP / 桌面端共用）。
+/// 锁在闭包返回后释放，闭包内的保存与 apply 不会被其他写进程打断。
 pub fn with_state_lock<T>(paths: &IcedogPaths, f: impl FnOnce(&mut State) -> Result<T>) -> Result<T> {
     fs::create_dir_all(&paths.root)?;
     let lock = OpenOptions::new()
