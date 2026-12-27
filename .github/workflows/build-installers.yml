@@ -40,6 +40,11 @@ jobs:
 
   verify:
     needs: version
+    # A reusable workflow cannot request permissions omitted by its caller.
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
     uses: ./.github/workflows/ci.yml
 
   package:
