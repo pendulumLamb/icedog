@@ -14,6 +14,8 @@ Use a merge commit to promote `dev` to `main`. Before the next promotion, merge 
 
 ## Build and release
 
+macOS jobs use the Intel runner pool on the first attempt. If GitHub cannot allocate a runner, select **Re-run failed jobs** to retry on Apple Silicon. Both builds target a universal DMG. A retry runs the same commit and keeps the same PR requirements.
+
 1. Align the version in `Cargo.toml`, `apps/desktop/package.json` and `apps/desktop/src-tauri/tauri.conf.json`. Refresh the lockfile as needed and submit the change through `dev`.
 2. For a rehearsal, run **Build installers and release** manually on `dev`. Download the `release-bundle` Actions artifact. This path never publishes a GitHub Release.
 3. After a reviewed promotion to `main`, tag the current main commit with `vX.Y.Z` and push that single tag. The tag, main commit and package versions must match.
