@@ -11,7 +11,7 @@
   <img alt="Rust" src="https://img.shields.io/badge/Rust-2024-dea584?style=flat-square&logo=rust&logoColor=white" />
   <img alt="Tauri" src="https://img.shields.io/badge/Tauri-2-24C8DB?style=flat-square" />
   <img alt="Vue" src="https://img.shields.io/badge/Vue-3-42b883?style=flat-square&logo=vuedotjs&logoColor=white" />
-  <img alt="状态" src="https://img.shields.io/badge/status-private%20preview-6b7280?style=flat-square" />
+  <a href="LICENSE"><img alt="Apache License 2.0" src="https://img.shields.io/badge/license-Apache--2.0-2563eb?style=flat-square" /></a>
 </p>
 
 <p align="center">
@@ -163,7 +163,13 @@ icedog mcp
 
 ## 参与贡献
 
+请从工作分支向 `dev` 提交 PR。仅本仓库的 `dev` 可以向 `main` 提交发版 PR。提交前请阅读[贡献与 CI 指南](CONTRIBUTING.md)。
+
 欢迎提交 Issue 和 Pull Request。业务逻辑请统一放在 `crates/core`，保证 CLI、桌面端和 MCP 服务行为一致；行为改动请在 `crates/core/tests/flow.rs` 补集成测试，并在提交前运行 `cargo test --workspace` 与 `pnpm build`。
+
+## 许可证
+
+icedog 采用 [Apache License 2.0](LICENSE) 开源许可证。
 
 <div align="center">
   <sub>Built with Rust, Tauri, and Vue. <a href="https://icedog.wylong.uno">icedog.wylong.uno</a></sub>

@@ -11,7 +11,7 @@
   <img alt="Rust" src="https://img.shields.io/badge/Rust-2024-dea584?style=flat-square&logo=rust&logoColor=white" />
   <img alt="Tauri" src="https://img.shields.io/badge/Tauri-2-24C8DB?style=flat-square" />
   <img alt="Vue" src="https://img.shields.io/badge/Vue-3-42b883?style=flat-square&logo=vuedotjs&logoColor=white" />
-  <img alt="Status" src="https://img.shields.io/badge/status-private%20preview-6b7280?style=flat-square" />
+  <a href="LICENSE"><img alt="Apache License 2.0" src="https://img.shields.io/badge/license-Apache--2.0-2563eb?style=flat-square" /></a>
 </p>
 
 <p align="center">
@@ -163,7 +163,13 @@ icedog mcp
 
 ## Contributing
 
+Please open pull requests from a topic branch into `dev`. Only release PRs from the local `dev` branch may target `main`. Read the [contribution and CI guide](CONTRIBUTING.md) before submitting.
+
 Issues and pull requests are welcome. Keep business logic in `crates/core` so the CLI, desktop app, and MCP server stay in sync, add integration tests in `crates/core/tests/flow.rs` for behavior changes, and run `cargo test --workspace` plus `pnpm build` before submitting.
+
+## License
+
+icedog is licensed under the [Apache License, Version 2.0](LICENSE).
 
 <div align="center">
   <sub>Built with Rust, Tauri, and Vue. <a href="https://icedog.wylong.uno">icedog.wylong.uno</a></sub>
