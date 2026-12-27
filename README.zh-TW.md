@@ -11,7 +11,7 @@
   <img alt="Rust" src="https://img.shields.io/badge/Rust-2024-dea584?style=flat-square&logo=rust&logoColor=white" />
   <img alt="Tauri" src="https://img.shields.io/badge/Tauri-2-24C8DB?style=flat-square" />
   <img alt="Vue" src="https://img.shields.io/badge/Vue-3-42b883?style=flat-square&logo=vuedotjs&logoColor=white" />
-  <img alt="狀態" src="https://img.shields.io/badge/status-private%20preview-6b7280?style=flat-square" />
+  <a href="LICENSE"><img alt="Apache License 2.0" src="https://img.shields.io/badge/license-Apache--2.0-2563eb?style=flat-square" /></a>
 </p>
 
 <p align="center">
@@ -163,7 +163,13 @@ icedog mcp
 
 ## 參與貢獻
 
+請從工作分支向 `dev` 提交 PR。僅限本倉庫的 `dev` 向 `main` 提交發版 PR。提交前請閱讀[貢獻與 CI 指南](CONTRIBUTING.md)。
+
 歡迎提交 Issue 與 Pull Request。業務邏輯請統一放在 `crates/core`，確保 CLI、桌面端與 MCP 服務行為一致；行為變更請在 `crates/core/tests/flow.rs` 補整合測試，並在提交前執行 `cargo test --workspace` 與 `pnpm build`。
+
+## 授權條款
+
+icedog 採用 [Apache License 2.0](LICENSE) 授權。
 
 <div align="center">
   <sub>Built with Rust, Tauri, and Vue. <a href="https://icedog.wylong.uno">icedog.wylong.uno</a></sub>

@@ -11,7 +11,7 @@
   <img alt="Rust" src="https://img.shields.io/badge/Rust-2024-dea584?style=flat-square&logo=rust&logoColor=white" />
   <img alt="Tauri" src="https://img.shields.io/badge/Tauri-2-24C8DB?style=flat-square" />
   <img alt="Vue" src="https://img.shields.io/badge/Vue-3-42b883?style=flat-square&logo=vuedotjs&logoColor=white" />
-  <img alt="Status" src="https://img.shields.io/badge/status-private%20preview-6b7280?style=flat-square" />
+  <a href="LICENSE"><img alt="Apache License 2.0" src="https://img.shields.io/badge/license-Apache--2.0-2563eb?style=flat-square" /></a>
 </p>
 
 <p align="center">
@@ -163,7 +163,13 @@ icedog mcp
 
 ## コントリビュート
 
+作業ブランチから `dev` へプルリクエストを送ってください。`main` へのリリース PR はこのリポジトリの `dev` からのみ受け付けます。提出前に[コントリビューションと CI のガイド](CONTRIBUTING.md)をご確認ください。
+
 Issue と Pull Request を歓迎します。CLI、デスクトップアプリ、MCP サーバーの挙動を揃えるため、ビジネスロジックは `crates/core` に集約してください。挙動を変更する場合は `crates/core/tests/flow.rs` に統合テストを追加し、提出前に `cargo test --workspace` と `pnpm build` を実行してください。
+
+## ライセンス
+
+icedog は [Apache License 2.0](LICENSE) の下で提供されています。
 
 <div align="center">
   <sub>Built with Rust, Tauri, and Vue. <a href="https://icedog.wylong.uno">icedog.wylong.uno</a></sub>
