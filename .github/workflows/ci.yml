@@ -95,7 +95,7 @@ jobs:
           PY
 
   test:
-    name: Test (${{ matrix.os }})
+    name: Test (${{ matrix.platform }})
     needs: [policy, anti-slop]
     if: >-
       !cancelled() && needs.policy.result == 'success' &&
@@ -103,8 +103,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+        platform: [Windows, macOS]
+    # A rerun can use the other macOS runner pool after a capacity timeout.
+    runs-on: ${{ matrix.platform == 'Windows' && 'windows-latest' || (github.run_attempt == 1 && 'macos-26-intel' || 'macos-26') }}
     timeout-minutes: 40
     env:
       ICEDOG_HOME: ${{ github.workspace }}/.icedog-dev/state
@@ -115,7 +116,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
           version: 10.34.10
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
