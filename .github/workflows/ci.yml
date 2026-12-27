@@ -1,0 +1,158 @@
+name: CI
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, edited, ready_for_review]
+  push:
+    branches: [dev, main]
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  policy:
+    name: PR policy
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Require topic to dev or this repository's dev to main
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.base_ref }}
+          HEAD: ${{ github.head_ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          if [[ "$BASE" == main && "$HEAD_REPO" == "$GITHUB_REPOSITORY" && "$HEAD" == dev ]]; then
+            exit 0
+          fi
+          if [[ "$BASE" != dev || "$HEAD" == main || "$HEAD" == dev ]]; then
+            echo "::error::Open a PR from a topic branch into dev. Direct PRs to main are blocked."
+            exit 1
+          fi
+      - name: Check event
+        run: echo "Validating $GITHUB_EVENT_NAME"
+
+  anti-slop:
+    name: Anti Slop
+    needs: policy
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+    steps:
+      # No checkout or write token. Fork PRs can fix their PR description and retry.
+      - uses: peakoss/anti-slop@5de8894f2b5a196bd261fd7a4cdd275218c0284e # v0.4.0
+        id: quality
+        with:
+          max-failures: '1'
+          close-pr: 'false'
+          exempt-author-association: ''
+          exempt-label: ''
+          exempt-bots: ''
+          require-pr-template: 'true'
+          strict-pr-template-sections: 'Verification'
+          require-description: 'true'
+          require-maintainer-can-modify: 'false'
+          require-commit-author-match: 'false'
+          blocked-paths: 'releases/'
+          max-changed-files: '80'
+          max-changed-lines: '10000'
+          max-code-references: '0'
+          max-commit-message-length: '0'
+          max-added-comments: '0'
+          min-account-age: '0'
+          min-profile-completeness: '0'
+          max-daily-forks: '0'
+          min-global-merge-ratio: '0'
+          detect-spam-usernames: 'false'
+      # Anti Slop reports its decision as an output, even when the action succeeds.
+      - name: Require an explicit pass
+        if: steps.quality.outputs.result != 'passed'
+        run: |
+          echo "::error::Check the Anti Slop summary. Update the PR or push a fix to run the checks again."
+          exit 1
+      - name: Require a concrete explanation and test results
+        run: |
+          python3 - <<'PY'
+          import json, os, re
+          with open(os.environ['GITHUB_EVENT_PATH']) as fp:
+              body = json.load(fp)['pull_request']['body'] or ''
+          body = re.sub(r'<!--.*?-->', '', body, flags=re.S)
+          body = re.sub(r'(?mi)^\s*[-*] \[[ x]\].*$', '', body)
+          for section in ('Problem', 'Changes', 'Verification'):
+              match = re.search(rf'(?ms)^## {section}\s*$\n(.*?)(?=^## |\Z)', body)
+              if not match or len(re.findall(r'\w', match[1])) < 6:
+                  raise SystemExit(f'Fill in the {section} section using the PR template.')
+          PY
+
+  test:
+    name: Test (${{ matrix.os }})
+    needs: [policy, anti-slop]
+    if: >-
+      !cancelled() && needs.policy.result == 'success' &&
+      (github.event_name != 'pull_request' || needs.anti-slop.result == 'success')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    env:
+      ICEDOG_HOME: ${{ github.workspace }}/.icedog-dev/state
+      ICEDOG_ALLOW_REAL_TARGETS: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 10.34.10
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile
+        working-directory: apps/desktop
+      - run: pnpm build
+        working-directory: apps/desktop
+      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt --no-self-update
+      - name: Report existing format drift
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        run: cargo +stable fmt --all -- --check
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
+      - run: cargo +stable clippy --workspace --all-targets --locked
+      - run: cargo +stable test --workspace --locked
+
+  gate:
+    name: CI gate
+    if: always()
+    needs: [policy, anti-slop, test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Fail closed on missing, skipped, cancelled or failing checks
+        env:
+          POLICY: ${{ needs.policy.result }}
+          QUALITY: ${{ needs.anti-slop.result }}
+          TESTS: ${{ needs.test.result }}
+        run: |
+          set -eu
+          test "$POLICY" = success
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            test "$QUALITY" = success
+          fi
+          test "$TESTS" = success

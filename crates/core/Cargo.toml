@@ -2,6 +2,7 @@
 name = "icedog-core"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 description = "Core business logic for icedog"
 
 [dependencies]

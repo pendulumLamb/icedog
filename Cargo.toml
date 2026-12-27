@@ -5,6 +5,7 @@ members = ["crates/core", "crates/cli", "apps/desktop/src-tauri"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
+license = "Apache-2.0"
 
 [workspace.dependencies]
 icedog-core = { path = "crates/core" }
