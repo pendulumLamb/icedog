@@ -40,6 +40,13 @@ fn dead_self(entry: &Value) -> Option<Value> {
 }
 
 fn remove_exact(target: &NativeMcp, adopted: Option<&Value>) -> Result<()> {
+    for native in mcp_config::cleanup_targets(target) {
+        remove_from_profile(&native, adopted)?;
+    }
+    Ok(())
+}
+
+fn remove_from_profile(target: &NativeMcp, adopted: Option<&Value>) -> Result<()> {
     let Some(old) = mcp_config::read_entries(target)? else {
         return Ok(());
     };

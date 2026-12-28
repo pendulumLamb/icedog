@@ -37,6 +37,17 @@ pub fn mcp_key_for(package: &str) -> String {
     }
 }
 
+/// DSH has independent native profiles. An original belongs only to the
+/// profiles that actually contained it when refresh ran.
+pub(crate) fn mcp_origin_key(client: &str, native: &NativeMcp) -> String {
+    if native.kind == FileKind::DshProfile
+        && let Some(profile) = native.path.parent().and_then(Path::file_name)
+    {
+        return format!("{client}:{}", profile.to_string_lossy());
+    }
+    client.to_owned()
+}
+
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SelfMcpStatus {

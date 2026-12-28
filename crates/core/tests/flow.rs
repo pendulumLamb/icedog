@@ -3529,3 +3529,35 @@ fn interrupted_archive_resumes_without_touching_clients_again() {
             .is_none()
     );
 }
+
+#[test]
+fn uninstall_verifies_each_dsh_profile_independently() {
+    let (_tmp, env) = make_env();
+    fs::create_dir_all(env.real_home.join(".dsh")).unwrap();
+    let profile = |name: &str| {
+        env.home
+            .join(".dsh/profiles")
+            .join(name)
+            .join("cordis.patch.yml")
+    };
+    let exe = env.home.join("icydog-desktop.exe");
+    ops::ensure_self_mcp_package(&env, &exe).unwrap();
+    let web = profile("web");
+    let desktop = profile("desktop");
+    let template = fs::read_to_string(&desktop).unwrap();
+    assert!(template.contains("icydog-desktop.exe"));
+    let edited = template.replace("icydog-desktop.exe", "user-command.exe");
+    fs::write(&desktop, &edited).unwrap();
+    let acp = profile("acp");
+    fs::create_dir_all(acp.parent().unwrap()).unwrap();
+    fs::write(&acp, &template).unwrap();
+    fs::write(&web, "[]\n").unwrap();
+    ops::prepare_uninstall(&env).unwrap();
+    assert_eq!(fs::read_to_string(&desktop).unwrap(), edited);
+    assert!(
+        !fs::read_to_string(&acp)
+            .unwrap()
+            .contains("icydog-desktop.exe")
+    );
+    assert!(!web.exists());
+}

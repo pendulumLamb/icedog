@@ -130,6 +130,7 @@ configs = ["ponytail-default"]
 - `agents.<id>` 保存 `client`、`scope`、项目作用域的 `target` 和 `configs` 列表（同一包不可重复）。项目 Agent 的 id 为 `*:project:<target>`、`client = "*"`。同一目录共用一个节点，Claude Code、Kimi Code 和 Codex 各自判断是否可用。图快照的 `projectClients` 从客户端记录推导，不写入 `state.toml`。全局 Agent 仍按客户端区分（`claude-code:global`、`kimi-code:global`、`codex:global` 等）。
 - `ignored_agents`（可选）：不再自动探测显示的全局 Agent id 列表。
 - `adopted_skills` 按客户端与 Skill 名记录接管的包名。`adopted_mcps` 按客户端与原始键名保存接管前的条目值，以 JSON 字符串记录原生选项。条目可能含密钥或环境变量，勿将状态文件及备份提交到仓库或打印到日志。
+- DeepSeek Harness 的接管记录按 `deepseek-harness:<profile>` 分开保存。只有所有写入目标中的原始条目一致且能无损重建，才接管该服务。分发先检查全部目标的冲突。清理旧版注册与卸载均独立检查每个 profile 的原生值。
 - `original_plugins` 按全局客户端与插件 ID 保存首次通过 icydog 切换前的启停状态。写入原生注册表前先保存初值。用户通过 icydog 切换回原状态后删除对应记录。
 - `created_paths` 记录新建的目标文件和目录。`created_sections` 记录由 icydog 在已有配置文件中添加的 MCP 区段。若 ZCode 已有 `mcp` 对象，则只记录新增的 `mcp.servers`。
 - `uninstall_prepared` 为真时跳过启动时的 MCP 自动注册，手动注册可解除。

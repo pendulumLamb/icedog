@@ -136,6 +136,8 @@ Cleanup restores skills and MCP entries adopted by Refresh to their original glo
 
 For each native plugin you toggled through icydog v0.1.3 or later, cleanup restores its enabled or disabled state from before the first toggle. It skips plugins that are gone or already in their original state. It never removes plugins.
 
+For DeepSeek Harness, cleanup checks each profile separately. Refresh leaves the original server alone if profiles disagree or a profile is missing the entry.
+
 **To keep using skills or MCP servers added through icydog, configure them yourself in each client after uninstalling.**
 
 After cleanup, icydog keeps a local backup in `uninstalled-<timestamp>/` inside its configuration directory. Reinstalling leaves previous packages, configs, projects, and bindings off the canvas and keeps automatic MCP registration paused. To use icydog again, register its MCP server manually in Settings and set up your configs again.

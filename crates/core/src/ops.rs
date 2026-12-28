@@ -478,15 +478,22 @@ fn take_over_mcp(
     let expected = mcp_config::render_entry(target.style, &key, entry)?;
     if mcp_config::parse_entry(target.style, raw) != *entry
         || old.contains_key(&key)
+        || !mcp_config::can_adopt_entry(&target, name, raw)?
     {
         return Err(CoreError::msg("MCP changed or target already exists"));
     }
     let saved = serde_json::to_string(raw)?;
-    let originals = state.adopted_mcps.entry(client.to_owned()).or_default();
-    if originals.get(name).is_some_and(|v| v != &saved) {
+    let origins: Vec<_> = mcp_config::cleanup_targets(&target).iter()
+        .map(|native| adapters::mcp_origin_key(client, native))
+        .collect();
+    if origins.iter().any(|origin| state.adopted_mcps.get(origin)
+        .and_then(|map| map.get(name)).is_some_and(|v| v != &saved))
+    {
         return Err(CoreError::msg("MCP original has been edited"));
     }
-    originals.insert(name.to_owned(), saved);
+    for origin in origins {
+        state.adopted_mcps.entry(origin).or_default().insert(name.to_owned(), saved.clone());
+    }
     state::save_state_to(&env.paths, state)?;
     if mcp_config::read_entries(&target)?.as_ref() != Some(&old) {
         return Err(CoreError::msg("MCP changed during refresh"));

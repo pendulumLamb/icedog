@@ -240,7 +240,7 @@ fn empty_config(kind: FileKind, bytes: &[u8]) -> bool {
         ],
         FileKind::TomlMcpServers => &[b"[mcp_servers]"],
         FileKind::HermesYaml => &[b"mcp_servers:", b"{}"],
-        FileKind::DshProfiles => &[b"[]"],
+        FileKind::DshProfiles | FileKind::DshProfile => &[b"[]"],
     };
     tokens
         .iter()

@@ -38,9 +38,12 @@ pub(crate) fn restore(env: &AdapterEnv, state: &mut State) -> Result<()> {
             }
         }
         let registered = state.agents.get(&format!("{client}:global"));
-        for target in adapters::target_paths(env, &agent)? {
-            let originals = originals_for(env, state, &target)?;
-            restore_target(env, state, &target, originals, registered)?;
+        for mut target in adapters::target_paths(env, &agent)? {
+            for native in mcp_config::cleanup_targets(&target.mcp) {
+                target.mcp = native;
+                let originals = originals_for(env, state, &target)?;
+                restore_target(env, state, &target, originals, registered)?;
+            }
         }
     }
     for agent in state
@@ -170,7 +173,8 @@ fn originals_for(env: &AdapterEnv, state: &State, target: &TargetPaths) -> Resul
             originals.skills.insert(name.clone(), source);
         }
     }
-    if let Some(mcps) = state.adopted_mcps.get(target.client) {
+    let origin = adapters::mcp_origin_key(target.client, &target.mcp);
+    if let Some(mcps) = state.adopted_mcps.get(&origin) {
         for (key, raw) in mcps {
             store::validate_package_name(key)?;
             originals
@@ -641,11 +645,13 @@ mod tests {
             // The first client only received an additional binding after adoption.
             if *client != CLIENT_KIMI {
                 let original = mcp_config::render_entry(native.style, "demo", &manifest).unwrap();
-                state
-                    .adopted_mcps
-                    .entry((*client).into())
-                    .or_default()
-                    .insert("demo".into(), original.to_string());
+                for profile in mcp_config::cleanup_targets(&native) {
+                    state
+                        .adopted_mcps
+                        .entry(adapters::mcp_origin_key(client, &profile))
+                        .or_default()
+                        .insert("demo".into(), original.to_string());
+                }
                 expected.push((native, Some(original)));
             } else {
                 expected.push((native, None));
