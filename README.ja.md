@@ -1,17 +1,17 @@
 <div align="center">
-  <img src="docs/assets/logo.webp" alt="icedog logo" width="112" />
-  <h1>icedog</h1>
+  <img src="docs/assets/logo.webp" alt="icydog logo" width="112" />
+  <h1>icydog</h1>
   <p><strong>ローカル Coding Agent の Skill と MCP をまとめて管理するコントロールセンター。</strong></p>
   <p>コンテンツは中央ストアに一度だけインストールし、「パッケージ → 設定 → Agent」の三層で配布。<br/>13 種類の Coding Agent をビジュアルキャンバスから一元管理できます。</p>
 </div>
 
 <p align="center">
-  <a href="https://icedog.wylong.uno"><img alt="Website" src="https://img.shields.io/badge/website-icedog.wylong.uno-2563eb?style=flat-square" /></a>
+  <a href="https://icydog.wylong.uno"><img alt="Website" src="https://img.shields.io/badge/website-icydog.wylong.uno-2563eb?style=flat-square" /></a>
   <img alt="Platforms" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS-111827?style=flat-square" />
   <img alt="Rust" src="https://img.shields.io/badge/Rust-2024-dea584?style=flat-square&logo=rust&logoColor=white" />
   <img alt="Tauri" src="https://img.shields.io/badge/Tauri-2-24C8DB?style=flat-square" />
   <img alt="Vue" src="https://img.shields.io/badge/Vue-3-42b883?style=flat-square&logo=vuedotjs&logoColor=white" />
-  <img alt="Status" src="https://img.shields.io/badge/status-private%20preview-6b7280?style=flat-square" />
+  <a href="LICENSE"><img alt="Apache License 2.0" src="https://img.shields.io/badge/license-Apache--2.0-2563eb?style=flat-square" /></a>
 </p>
 
 <p align="center">
@@ -19,24 +19,24 @@
 </p>
 
 <p align="center">
-  <a href="https://icedog.wylong.uno"><strong>Website</strong></a> ·
+  <a href="https://icydog.wylong.uno"><strong>Website</strong></a> ·
   <a href="#インストール"><strong>ダウンロード</strong></a> ·
   <a href="docs/development.md"><strong>ドキュメント</strong></a>
 </p>
 
-![icedog デスクトップアプリ](docs/assets/app.webp)
+![icydog デスクトップアプリ](docs/assets/app.webp)
 
-## なぜ icedog なのか
+## なぜ icydog なのか
 
 Coding Agent はそれぞれ独自のディレクトリとファイル形式で skill や MCP サーバーを管理しています。同じ skill や MCP を 5 つのクライアントに重複インストールすると、ディスクを無駄に消費し、内容がずれ、アンインストール時には壊れたリンクや設定の残骸が残ります。
 
-icedog は各パッケージの内容を中央ストアに 1 つだけ保存し、それ以外をすべて投影として扱います。
+icydog は各パッケージの内容を中央ストアに 1 つだけ保存し、それ以外をすべて投影として扱います。
 
 ```text
 パッケージ（内容スナップショット） ──▶ 設定（原子的スイッチ） ──▶ Agent（グローバル / プロジェクト）
 ```
 
-skill はディレクトリリンクで配布し、MCP は各クライアントのネイティブ設定形式にマージします。icedog が変更するのは自身が管理するエントリだけです。
+skill はディレクトリリンクで配布し、MCP は各クライアントのネイティブ設定形式にマージします。icydog が変更するのは自身が管理するエントリだけです。
 
 ## 機能
 
@@ -44,12 +44,12 @@ skill はディレクトリリンクで配布し、MCP は各クライアント�
 - **原子的な設定** — 1 つの設定は 1 つのパッケージにのみ対応し、有効 / 無効を切り替えられ、複数の Agent にバインドできます。skill 設定では個別 skill を ON/OFF でき、MCP パッケージにはパッケージ名と同じ単一の設定があります。
 - **ビジュアルコントロールプレーン** — Tauri v2 + Vue 3 のデスクトップアプリがパッケージ、設定、Agent をノードグラフで表示。ノードのハンドルからドラッグしてバインドし、サイドパネルで状態を確認でき、apply 後の成果物の変化をその場で確認できます。外部で `state.toml` が変更されるとキャンバスが自動更新されます。
 - **13 の Agent に対応** — Claude Code、Kimi Code、Codex、Gemini CLI、Grok Build、OpenCode、Hermes Agent、Pi、MiniMax Code、DeepSeek Harness、Antigravity、Oh My Pi、ZCode。JSON、JSONC、TOML、YAML、DeepSeek Harness profile の各ネイティブ形式で書き込みます。
-- **既存設定の引き継ぎ** — 更新を押すとインストール済みのグローバル Agent を再検出し、既存のグローバル skill と MCP エントリをパッケージ / 設定として取り込みます。skill は `.skill-lock.json`、GitHub リポジトリの内容、または共通の名前プレフィックスで分類し、MCP は npm / PyPI のメタデータから元リポジトリを特定します。
-- **プロジェクト単位の Agent** — プロジェクトに一度バインドするだけ。icedog は実際にそのプロジェクトを開いたことのあるクライアント（Claude Code、Kimi Code）にだけ書き込むため、未使用のクライアントに余計な `.claude` や `.mcp.json` が作られません。
+- **既存設定の引き継ぎ** — 更新を押すとインストール済みのグローバル Agent を再検出し、既存のグローバル skill と MCP エントリをパッケージ / 設定として取り込みます。skill は `.skill-lock.json`、GitHub リポジトリの内容、または共通の名前プレフィックスで分類し、MCP は npm / PyPI のメタデータから元リポジトリを特定します。Git のメタデータ、リンク、読み取れない項目を含む skill は元の場所に残ります。
+- **プロジェクト単位の Agent** — プロジェクトに一度バインドするだけ。icydog は実際にそのプロジェクトを開いたことのあるクライアント（Claude Code、Kimi Code）にだけ書き込むため、未使用のクライアントに余計な `.claude` や `.mcp.json` が作られません。
 - **管理対象だけを変更** — 同名の未管理エントリは決して上書きせず、`conflict` として報告します。apply は冪等で、古い管理対象成果物を削除し、変更がない場合は設定ファイルを書き換えません。未管理のエントリやコメント、その他のフィールドはそのまま保持されます。
-- **組み込み MCP サーバー** — 起動時に icedog 自身を予約済みの `icedog` MCP パッケージとして登録するため、Agent から MCP 経由で状態確認、パッケージのインポート、バインド管理、更新、apply、診断を実行できます。コマンドが異なる手動の `icedog` エントリがある場合は上書きせず、競合として通知します。
-- **CLI と同等の機能** — すべての操作は `crates/core` に一度だけ実装され、デスクトップアプリ、`icedog` CLI、MCP サーバーが同じロジックとファイルロックを共有します。
-- **プラグインのクイック切替と一括復元** — Agent ドロワーから対応クライアントのネイティブプラグインを一覧表示して切り替えられます。icedog をアンインストールする前に設定の「すべての設定を復元」を実行すると、管理対象の skill リンクを実ディレクトリへ戻し、管理対象 MCP エントリを削除し、プロジェクトの `.git/info/exclude` を整理してバインドを解除します（パッケージ、設定、ストアのスナップショットは保持）。
+- **組み込み MCP サーバー** — 起動時に icydog 自身を予約済みの `icydog` MCP パッケージとして登録するため、Agent から MCP 経由で状態確認、パッケージのインポート、バインド管理、更新、apply、診断を実行できます。環境変数の追加など、`icydog` エントリへの手動の変更は保持し、競合として通知します。
+- **CLI と同等の機能** — すべての操作は `crates/core` に一度だけ実装され、デスクトップアプリ、`icydog` CLI、MCP サーバーが同じロジックとファイルロックを共有します。
+- **プラグインのクイック切替と一括復元** — Agent ドロワーから対応クライアントのネイティブプラグインを一覧表示して切り替えられます。icydog をアンインストールする前に設定の「すべての設定を復元」を実行すると、管理対象の skill リンクを実ディレクトリへ戻し、管理対象 MCP エントリを削除し、プロジェクトの `.git/info/exclude` からマーカー付きのルールのみを削除します。復元に成功した Agent のバインドを解除し、失敗した場合は再試行のために保持します。パッケージ、設定、ストアのスナップショットは残ります。
 
 ## 対応 Agent
 
@@ -73,16 +73,16 @@ skill はディレクトリリンクで配布し、MCP は各クライアント�
 
 ## インストール
 
-ビルド済みインストーラーは [`releases/`](releases/) にあります。
+[Windows 版または macOS 版の icydog をダウンロード](https://icydog.wylong.uno/en#download)。v0.1.1 は名称変更後に初めてビルドしたバージョンです。データは `~/.icydog` に保存され、旧版の設定は自動移行されません。
 
 | プラットフォーム | アーキテクチャ | インストーラー |
 | --- | --- | --- |
-| Windows | x64 | [`releases/v0.1.0/icedog_0.1.0_x64-setup.exe`](releases/v0.1.0/icedog_0.1.0_x64-setup.exe) |
-| macOS | Universal（Apple Silicon + Intel） | [`releases/v0.1.0/icedog_0.1.0_universal.dmg`](releases/v0.1.0/icedog_0.1.0_universal.dmg) |
+| Windows | x64 | [`icydog_0.1.1_x64-setup.exe`](https://icydog.wylong.uno/download/v0.1.1/icydog_0.1.1_x64-setup.exe) |
+| macOS | Universal（Apple Silicon + Intel） | [`icydog_0.1.1_universal.dmg`](https://icydog.wylong.uno/download/v0.1.1/icydog_0.1.1_universal.dmg) |
 
-SHA-256 チェックサム：[`releases/v0.1.0/SHA256SUMS.txt`](releases/v0.1.0/SHA256SUMS.txt)。
+SHA-256 チェックサム：[`SHA256SUMS.txt`](https://icydog.wylong.uno/download/v0.1.1/SHA256SUMS.txt)。
 
-> 現在のインストーラーは未署名です。Windows で SmartScreen が表示された場合は「詳細情報 → 実行」を選択してください。macOS ではアプリを右クリックして「開く」を選ぶか、`xattr -dr com.apple.quarantine /Applications/icedog.app` を実行してください。
+> 現在のインストーラーは未署名です。Windows で SmartScreen が表示された場合は「詳細情報 → 実行」を選択してください。macOS ではアプリを右クリックして「開く」を選ぶか、`xattr -dr com.apple.quarantine /Applications/icydog.app` を実行してください。
 
 Windows では [WebView2](https://developer.microsoft.com/microsoft-edge/webview2/) が必要です（Windows 11 と最新の Windows 10 には同梱）。
 
@@ -109,8 +109,8 @@ cd apps/desktop && pnpm build
 
 ## クイックスタート
 
-1. **icedog を起動** — ローカルのグローバル Agent を検出し、自身を `icedog` MCP サーバーとして登録します。
-2. **パッケージを追加** — キャンバスを右クリックしてローカルフォルダ、GitHub リポジトリ、または起動コマンドをインポート。内容は `~/.icedog/store/` に一括保存されます。
+1. **icydog を起動** — ローカルのグローバル Agent を検出し、自身を `icydog` MCP サーバーとして登録します。
+2. **パッケージを追加** — キャンバスを右クリックしてローカルフォルダ、GitHub リポジトリ、または起動コマンドをインポート。内容は `~/.icydog/store/` に一括保存されます。
 3. **設定を作成して接続** — 原子的な設定を作成し、設定ノードからグローバル Agent またはプロジェクトへドラッグして `apply` リレーションを作成します。
 4. **更新して既存内容を引き継ぐ** — 更新を押すと、グローバル Agent の既存 skill / MCP をパッケージと設定として取り込みます。既存の管理対象成果物は冪等的に調整されます。
 5. **アンインストール前に復元** — 設定で「すべての設定を復元」を実行し、管理対象リンクを実ディレクトリへ戻して管理対象 MCP エントリを削除します。
@@ -130,41 +130,47 @@ flowchart LR
   C -->|apply| J[プロジェクト Agent]
 ```
 
-- **状態**：`~/.icedog/state.toml` がパッケージ、設定、Agent、バインドを保存。`~/.icedog/ui-layout.json` はキャンバス上の位置のみを保存します。
-- **内容**：`~/.icedog/store/<package>/` にパッケージごとに 1 つのスナップショット。skill はターゲットへリンクされ、MCP は各クライアントのネイティブ形式に変換されます。
-- **管理範囲**：skill のリンクはストアを指すものだけが管理対象。MCP では `icedog-` 接頭辞のキー（および予約済みの `icedog` 自身のエントリ）が icedog の管理対象で、それ以外のユーザーコンテンツはそのまま保持されます。
-- **分離**：release ビルドは `~/.icedog`、debug ビルドは `~/.icedog-dev` を使用し、`ICEDOG_ALLOW_REAL_TARGETS=1` を設定しない限りグローバル Agent のターゲットを state ディレクトリ内にサンドボックス化します。状態ディレクトリは `ICEDOG_HOME` で上書きできます。
-- **競合とエラー**：同名の未管理 skill または MCP エントリは `conflict` として報告され、決して上書きされません。apply でエラーが発生しても state は保存されたままで、エラーは UI と `apply_errors` に表示され、`~/.icedog/logs/` に記録されます。
+- **状態**：`~/.icydog/state.toml` がパッケージ、設定、Agent、バインドを保存。`~/.icydog/ui-layout.json` はキャンバス上の位置のみを保存します。
+- **内容**：`~/.icydog/store/<package>/` にパッケージごとに 1 つのスナップショット。skill はターゲットへリンクされ、MCP は各クライアントのネイティブ形式に変換されます。
+- **管理範囲**：skill のリンクはストアを指すものだけが管理対象。MCP では `icydog-` 接頭辞のキー（および予約済みの `icydog` 自身のエントリ）が icydog の管理対象で、それ以外のユーザーコンテンツはそのまま保持されます。
+- **分離**：release ビルドは `~/.icydog`、debug ビルドは `~/.icydog-dev` を使用し、`ICYDOG_ALLOW_REAL_TARGETS=1` を設定しない限りグローバル Agent のターゲットを state ディレクトリ内にサンドボックス化します。状態ディレクトリは `ICYDOG_HOME` で上書きできます。
+- **競合とエラー**：同名の未管理 skill または MCP エントリは `conflict` として報告され、決して上書きされません。apply でエラーが発生しても state は保存されたままで、エラーは UI と `apply_errors` に表示され、`~/.icydog/logs/` に記録されます。
 
 ## CLI と MCP
 
 デスクトップアプリと CLI は同じコアロジックと状態ディレクトリを共有します。
 
 ```text
-icedog add <path-or-git-url> [--name <name>] [--path <subpath>]
-icedog package list | delete <package>
-icedog config create <name> <package> | enable <name> | disable <name> | delete <name>
-icedog agent list | add --project <path> | bind <agent-id> <config> | unbind <agent-id> <config>
-icedog apply [--agent <agent-id>]
-icedog status [--json]
-icedog doctor [--fix] [--json]
-icedog refresh
-icedog mcp
+icydog add <path-or-git-url> [--name <name>] [--path <subpath>]
+icydog package list | delete <package>
+icydog config create <name> <package> | enable <name> | disable <name> | delete <name>
+icydog agent list | add --project <path> | bind <agent-id> <config> | unbind <agent-id> <config>
+icydog apply [--agent <agent-id>]
+icydog status [--json]
+icydog doctor [--fix] [--json]
+icydog refresh
+icydog mcp
 ```
 
-`icedog mcp`（および `icedog-desktop mcp`）は stdio MCP エンドポイントを提供し、状態確認、更新、パッケージのインポート、設定管理、バインド、apply、診断のツールを備えています。すべての操作はデスクトップアプリと同じ状態ロックを共有します。
+`icydog mcp`（および `icydog-desktop mcp`）は stdio MCP エンドポイントを提供し、状態確認、更新、パッケージのインポート、設定管理、バインド、apply、診断のツールを備えています。すべての操作はデスクトップアプリと同じ状態ロックを共有します。
 
 ## ドキュメント
 
-- [Website](https://icedog.wylong.uno)
+- [Website](https://icydog.wylong.uno)
 - [開発ガイド](docs/development.md) — アーキテクチャ、ディスクレイアウト、書き込みルール、クライアントアダプター、CLI / MCP リファレンス
 - [AGENTS.md](AGENTS.md) — コントリビューターと Coding Agent 向けの規約
-- [リリース](releases/) — Windows と macOS のビルド済みインストーラー
+- [リリース](https://icydog.wylong.uno/en#download) — Windows と macOS のビルド済みインストーラー
 
 ## コントリビュート
 
+作業ブランチから `dev` へプルリクエストを送ってください。`main` へのリリース PR はこのリポジトリの `dev` からのみ受け付けます。提出前に[コントリビューションと CI のガイド](CONTRIBUTING.md)をご確認ください。
+
 Issue と Pull Request を歓迎します。CLI、デスクトップアプリ、MCP サーバーの挙動を揃えるため、ビジネスロジックは `crates/core` に集約してください。挙動を変更する場合は `crates/core/tests/flow.rs` に統合テストを追加し、提出前に `cargo test --workspace` と `pnpm build` を実行してください。
 
+## ライセンス
+
+icydog は [Apache License 2.0](LICENSE) の下で提供されています。
+
 <div align="center">
-  <sub>Built with Rust, Tauri, and Vue. <a href="https://icedog.wylong.uno">icedog.wylong.uno</a></sub>
+  <sub>Built with Rust, Tauri, and Vue. <a href="https://icydog.wylong.uno">icydog.wylong.uno</a></sub>
 </div>

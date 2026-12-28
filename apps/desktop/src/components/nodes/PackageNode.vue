@@ -20,7 +20,7 @@ const item = computed(() => props.data.item as PackageNode);
 
 <template>
   <div
-    class="icedog-node w-[224px] rounded-xl border border-border bg-card text-card-foreground shadow-sm"
+    class="icydog-node w-[224px] rounded-xl border border-border bg-card text-card-foreground shadow-sm"
     :class="
       cn(
         active && 'is-action-active',
@@ -53,6 +53,6 @@ const item = computed(() => props.data.item as PackageNode);
         <span class="font-mono font-medium tabular-nums text-foreground">{{ item.referenceCount }}</span>
       </div>
     </div>
-    <Handle id="out" type="source" :position="Position.Right" class="icedog-tail-handle" />
+    <Handle id="out" type="source" :position="Position.Right" class="icydog-tail-handle" />
   </div>
 </template>

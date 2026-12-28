@@ -1,6 +1,6 @@
-use icedog_core::adapters::AdapterEnv;
-use icedog_core::error::{CoreError, Result};
-use icedog_core::ops;
+use icydog_core::adapters::AdapterEnv;
+use icydog_core::error::{CoreError, Result};
+use icydog_core::ops;
 use std::fs;
 use tempfile::TempDir;
 
@@ -38,7 +38,7 @@ fn write_mcp(dir: &std::path::Path, name: &str) {
 /// write to them.
 fn mark_project_used(env: &AdapterEnv, project: &std::path::Path, clients: &[&str]) {
     let target =
-        icedog_core::store::path_string(&project.canonicalize().unwrap()).replace('\\', "/");
+        icydog_core::store::path_string(&project.canonicalize().unwrap()).replace('\\', "/");
     if clients.contains(&"kimi-code") {
         let dir = env.real_home.join(".kimi-code");
         fs::create_dir_all(&dir).unwrap();
@@ -100,8 +100,8 @@ fn local_skill_and_mcp_full_flow() {
     ops::add_project_agent(&env, &project.to_string_lossy()).unwrap();
     let agent_id = format!(
         "{}:project:{}",
-        icedog_core::adapters::CLIENT_ALL,
-        icedog_core::store::path_string(&project.canonicalize().unwrap())
+        icydog_core::adapters::CLIENT_ALL,
+        icydog_core::store::path_string(&project.canonicalize().unwrap())
     );
     ops::create_config(&env, "demo-skill", "demo").unwrap();
     ops::bind_agent_config(&env, &agent_id, "demo-skill").unwrap();
@@ -117,8 +117,8 @@ fn local_skill_and_mcp_full_flow() {
         serde_json::from_str(&fs::read_to_string(project.join(".mcp.json")).unwrap()).unwrap();
     let servers = mcp_doc["mcpServers"].as_object().unwrap();
     assert!(servers.contains_key("other"));
-    assert_eq!(servers["icedog-demo-mcp"]["command"], "echo");
-    assert_eq!(servers["icedog-demo-mcp"]["args"][0], "hello");
+    assert_eq!(servers["icydog-demo-mcp"]["command"], "echo");
+    assert_eq!(servers["icydog-demo-mcp"]["args"][0], "hello");
 
     // Binding a second config for the same package is rejected.
     ops::create_config(&env, "demo-skill-2", "demo").unwrap();
@@ -138,7 +138,7 @@ fn local_skill_and_mcp_full_flow() {
         serde_json::from_str(&fs::read_to_string(project.join(".mcp.json")).unwrap()).unwrap();
     let servers = mcp_doc["mcpServers"].as_object().unwrap();
     assert!(servers.contains_key("other"));
-    assert!(!servers.contains_key("icedog-demo-mcp"));
+    assert!(!servers.contains_key("icydog-demo-mcp"));
 
     // Re-enabling restores managed artifacts.
     ops::set_config_enabled(&env, "demo-skill", true).unwrap();
@@ -163,8 +163,8 @@ fn refuses_to_overwrite_unmanaged_skill_and_reports_conflict() {
     ops::add_project_agent(&env, &project.to_string_lossy()).unwrap();
     let agent_id = format!(
         "{}:project:{}",
-        icedog_core::adapters::CLIENT_ALL,
-        icedog_core::store::path_string(&project.canonicalize().unwrap())
+        icydog_core::adapters::CLIENT_ALL,
+        icydog_core::store::path_string(&project.canonicalize().unwrap())
     );
     ops::create_config(&env, "cfg", "demo").unwrap();
 
@@ -206,8 +206,8 @@ fn reimport_updates_package_in_place() {
     ops::add_project_agent(&env, &project.to_string_lossy()).unwrap();
     let agent_id = format!(
         "{}:project:{}",
-        icedog_core::adapters::CLIENT_ALL,
-        icedog_core::store::path_string(&project.canonicalize().unwrap())
+        icydog_core::adapters::CLIENT_ALL,
+        icydog_core::store::path_string(&project.canonicalize().unwrap())
     );
     ops::bind_agent_config(&env, &agent_id, "cfg").unwrap();
 
@@ -246,8 +246,8 @@ fn check_package_update_installs_new_content_or_reports_latest() {
     ops::add_project_agent(&env, &project.to_string_lossy()).unwrap();
     let agent_id = format!(
         "{}:project:{}",
-        icedog_core::adapters::CLIENT_ALL,
-        icedog_core::store::path_string(&project.canonicalize().unwrap())
+        icydog_core::adapters::CLIENT_ALL,
+        icydog_core::store::path_string(&project.canonicalize().unwrap())
     );
     ops::bind_agent_config(&env, &agent_id, "cfg").unwrap();
 
@@ -340,11 +340,11 @@ fn refresh_agents_adopts_existing_skills_and_mcps() {
     assert!(graph
         .packages
         .iter()
-        .any(|p| p.name == "my-skill" && p.kind == icedog_core::model::PackageKind::Skill));
+        .any(|p| p.name == "my-skill" && p.kind == icydog_core::model::PackageKind::Skill));
     assert!(graph
         .packages
         .iter()
-        .any(|p| p.name == "tavily" && p.kind == icedog_core::model::PackageKind::Mcp));
+        .any(|p| p.name == "tavily" && p.kind == icydog_core::model::PackageKind::Mcp));
     let agent = graph
         .agents
         .iter()
@@ -361,12 +361,12 @@ fn refresh_agents_adopts_existing_skills_and_mcps() {
         .join("notes.txt")
         .is_file());
     assert!(skill.join("notes.txt").is_file());
-    // The MCP entry now lives under its icedog- key; user data stays.
+    // The MCP entry now lives under its icydog- key; user data stays.
     let doc: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&claude_json).unwrap()).unwrap();
     assert!(doc["mcpServers"].get("tavily").is_none());
-    assert_eq!(doc["mcpServers"]["icedog-tavily"]["command"], "npx");
-    assert_eq!(doc["mcpServers"]["icedog-tavily"]["env"]["TAVILY_API_KEY"], "x");
+    assert_eq!(doc["mcpServers"]["icydog-tavily"]["command"], "npx");
+    assert_eq!(doc["mcpServers"]["icydog-tavily"]["env"]["TAVILY_API_KEY"], "x");
     assert_eq!(doc["otherKey"], true);
 
     // A second refresh adopts nothing new.
@@ -435,7 +435,7 @@ fn delete_agent_removes_self_mcp_entry_and_keeps_user_config() {
         r#"{"otherKey":true,"mcpServers":{"mine":{"command":"echo","args":["hi"]}}}"#,
     )
     .unwrap();
-    let command = std::path::Path::new("C:/Program Files/icedog/icedog-desktop.exe");
+    let command = std::path::Path::new("C:/Program Files/icydog/icydog-desktop.exe");
     let statuses = ops::register_self_mcp(&env, command);
     assert!(statuses.iter().all(|item| item.state == "ok"));
 
@@ -445,7 +445,7 @@ fn delete_agent_removes_self_mcp_entry_and_keeps_user_config() {
     assert_eq!(doc["otherKey"], true);
     let servers = doc["mcpServers"].as_object().unwrap();
     assert!(servers.contains_key("mine"));
-    assert!(!servers.contains_key("icedog"));
+    assert!(!servers.contains_key("icydog"));
 
     // 删除全局 Agent 会记入 ignored_agents，之后不会再被自动探测回来。
     let state = ops::get_state(&env).unwrap();
@@ -492,14 +492,14 @@ fn restore_all_converts_links_back_to_dirs_and_removes_managed_mcp() {
     ops::add_project_agent(&env, &project.to_string_lossy()).unwrap();
     let project_id = format!(
         "{}:project:{}",
-        icedog_core::adapters::CLIENT_ALL,
-        icedog_core::store::path_string(&project.canonicalize().unwrap())
+        icydog_core::adapters::CLIENT_ALL,
+        icydog_core::store::path_string(&project.canonicalize().unwrap())
     );
     ops::create_config(&env, "skill-cfg", "demo").unwrap();
     ops::bind_agent_config(&env, "claude-code:global", "skill-cfg").unwrap();
     ops::bind_agent_config(&env, "claude-code:global", "demo-mcp").unwrap();
     ops::bind_agent_config(&env, &project_id, "skill-cfg").unwrap();
-    let command = std::path::Path::new("C:/Program Files/icedog/icedog-desktop.exe");
+    let command = std::path::Path::new("C:/Program Files/icydog/icydog-desktop.exe");
     ops::register_self_mcp(&env, command);
 
     let claude_link = env.home.join(".claude/skills/demo");
@@ -518,8 +518,8 @@ fn restore_all_converts_links_back_to_dirs_and_removes_managed_mcp() {
     assert!(exclude_text.contains("/.kimi-code/skills/demo"));
     let doc: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&claude_json).unwrap()).unwrap();
-    assert!(doc["mcpServers"].get("icedog").is_some());
-    assert!(doc["mcpServers"].get("icedog-demo-mcp").is_some());
+    assert!(doc["mcpServers"].get("icydog").is_some());
+    assert!(doc["mcpServers"].get("icydog-demo-mcp").is_some());
 
     let report = ops::restore_all(&env).unwrap();
     assert!(report.errors.is_empty(), "{:?}", report.errors);
@@ -535,14 +535,14 @@ fn restore_all_converts_links_back_to_dirs_and_removes_managed_mcp() {
         assert!(dir.join("SKILL.md").is_file());
     }
 
-    // 只移除 icedog 托管的 MCP 条目，用户条目和其余字段保留。
+    // 只移除 icydog 托管的 MCP 条目，用户条目和其余字段保留。
     let doc: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&claude_json).unwrap()).unwrap();
     assert_eq!(doc["otherKey"], true);
     let servers = doc["mcpServers"].as_object().unwrap();
     assert!(servers.contains_key("mine"));
-    assert!(!servers.contains_key("icedog"));
-    assert!(!servers.contains_key("icedog-demo-mcp"));
+    assert!(!servers.contains_key("icydog"));
+    assert!(!servers.contains_key("icydog-demo-mcp"));
 
     // 项目 exclude 中的托管路径被移除，其它行保留。
     let exclude_text = fs::read_to_string(&exclude).unwrap();
@@ -663,7 +663,7 @@ fn refresh_agents_classifies_skills_and_mcps_via_repo_lookup() {
     let mcp = graph
         .packages
         .iter()
-        .find(|p| p.name == "demo" && p.kind == icedog_core::model::PackageKind::Mcp)
+        .find(|p| p.name == "demo" && p.kind == icydog_core::model::PackageKind::Mcp)
         .unwrap();
     assert_eq!(mcp.source_label, "github: acme/demo-mcp");
 
@@ -696,7 +696,7 @@ fn register_self_mcp_creates_package_config_and_bindings_idempotently() {
         r#"{"otherKey":true,"mcpServers":{"tavily":{"command":"npx","args":["tavily-mcp"]}}}"#,
     )
     .unwrap();
-    let command = std::path::Path::new("C:/Program Files/icedog/icedog-desktop.exe");
+    let command = std::path::Path::new("C:/Program Files/icydog/icydog-desktop.exe");
 
     let statuses = ops::register_self_mcp(&env, command);
     assert_eq!(statuses.len(), 2);
@@ -706,38 +706,38 @@ fn register_self_mcp_creates_package_config_and_bindings_idempotently() {
     let pkg = graph
         .packages
         .iter()
-        .find(|p| p.name == "icedog")
+        .find(|p| p.name == "icydog")
         .expect("self package created in store");
-    assert_eq!(pkg.kind, icedog_core::model::PackageKind::Mcp);
+    assert_eq!(pkg.kind, icydog_core::model::PackageKind::Mcp);
     assert_eq!(graph.configs.len(), 1);
-    assert_eq!(graph.configs[0].name, "icedog");
-    assert_eq!(graph.configs[0].package, "icedog");
+    assert_eq!(graph.configs[0].name, "icydog");
+    assert_eq!(graph.configs[0].package, "icydog");
     for id in ["agent:claude-code:global", "agent:kimi-code:global"] {
         let agent = graph.agents.iter().find(|a| a.id == id).unwrap();
-        assert_eq!(agent.configs, vec!["icedog"]);
+        assert_eq!(agent.configs, vec!["icydog"]);
         assert_eq!(agent.status, "ok");
     }
     let manifest =
-        icedog_core::store::mcp_manifest(&env.paths.store_dir().join("icedog")).unwrap();
+        icydog_core::store::mcp_manifest(&env.paths.store_dir().join("icydog")).unwrap();
     assert_eq!(
         manifest["command"],
-        "C:/Program Files/icedog/icedog-desktop.exe"
+        "C:/Program Files/icydog/icydog-desktop.exe"
     );
     assert_eq!(manifest["args"][0], "mcp");
 
     let doc: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&claude_json).unwrap()).unwrap();
     assert_eq!(
-        doc["mcpServers"]["icedog"]["command"],
-        "C:/Program Files/icedog/icedog-desktop.exe"
+        doc["mcpServers"]["icydog"]["command"],
+        "C:/Program Files/icydog/icydog-desktop.exe"
     );
-    assert_eq!(doc["mcpServers"]["icedog"]["args"][0], "mcp");
+    assert_eq!(doc["mcpServers"]["icydog"]["args"][0], "mcp");
     assert_eq!(doc["mcpServers"]["tavily"]["command"], "npx");
     assert_eq!(doc["otherKey"], true);
     let kimi_json = env.home.join(".kimi-code").join("mcp.json");
     let kimi_doc: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&kimi_json).unwrap()).unwrap();
-    assert_eq!(kimi_doc["mcpServers"]["icedog"]["args"][0], "mcp");
+    assert_eq!(kimi_doc["mcpServers"]["icydog"]["args"][0], "mcp");
 
     let before = fs::read_to_string(&claude_json).unwrap();
     let again = ops::register_self_mcp(&env, command);
@@ -745,23 +745,23 @@ fn register_self_mcp_creates_package_config_and_bindings_idempotently() {
     assert_eq!(fs::read_to_string(&claude_json).unwrap(), before);
     let graph = ops::get_graph(&env).unwrap();
     assert_eq!(graph.configs.len(), 1);
-    assert_eq!(graph.packages.iter().filter(|p| p.name == "icedog").count(), 1);
+    assert_eq!(graph.packages.iter().filter(|p| p.name == "icydog").count(), 1);
     let claude = graph
         .agents
         .iter()
         .find(|a| a.id == "agent:claude-code:global")
         .unwrap();
-    assert_eq!(claude.configs, vec!["icedog"]);
+    assert_eq!(claude.configs, vec!["icydog"]);
 
     // A new executable path updates the managed entry in bound agents.
-    let other = std::path::Path::new("D:/other/icedog-desktop.exe");
+    let other = std::path::Path::new("D:/other/icydog-desktop.exe");
     let statuses = ops::register_self_mcp(&env, other);
     assert!(statuses.iter().all(|item| item.state == "ok"));
     let doc: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&claude_json).unwrap()).unwrap();
     assert_eq!(
-        doc["mcpServers"]["icedog"]["command"],
-        "D:/other/icedog-desktop.exe"
+        doc["mcpServers"]["icydog"]["command"],
+        "D:/other/icydog-desktop.exe"
     );
 }
 
@@ -772,9 +772,9 @@ fn register_self_mcp_leaves_conflicting_entry_unmanaged() {
     fs::create_dir_all(env.real_home.join(".kimi-code")).unwrap();
     fs::create_dir_all(env.home.join(".kimi-code")).unwrap();
     let claude_json = env.home.join(".claude.json");
-    let raw = r#"{"mcpServers":{"icedog":{"command":"C:/custom/icedog.exe","args":["mcp"]}}}"#;
+    let raw = r#"{"mcpServers":{"icydog":{"command":"C:/custom/icydog.exe","args":["mcp"]}}}"#;
     fs::write(&claude_json, raw).unwrap();
-    let command = std::path::Path::new("C:/Program Files/icedog/icedog-desktop.exe");
+    let command = std::path::Path::new("C:/Program Files/icydog/icydog-desktop.exe");
 
     let statuses = ops::register_self_mcp(&env, command);
     let claude = statuses
@@ -784,7 +784,7 @@ fn register_self_mcp_leaves_conflicting_entry_unmanaged() {
     assert_eq!(claude.state, "conflict");
     assert_eq!(
         claude.message.as_deref(),
-        Some("command: C:/custom/icedog.exe")
+        Some("command: C:/custom/icydog.exe")
     );
     assert_eq!(fs::read_to_string(&claude_json).unwrap(), raw);
     let kimi = statuses
@@ -805,7 +805,7 @@ fn register_self_mcp_leaves_conflicting_entry_unmanaged() {
         .iter()
         .find(|a| a.id == "agent:kimi-code:global")
         .unwrap();
-    assert_eq!(kimi_agent.configs, vec!["icedog"]);
+    assert_eq!(kimi_agent.configs, vec!["icydog"]);
 }
 
 #[test]
@@ -813,27 +813,27 @@ fn self_mcp_entry_follows_config_lifecycle() {
     let (_tmp, env) = make_env();
     fs::create_dir_all(env.real_home.join(".claude")).unwrap();
     let claude_json = env.home.join(".claude.json");
-    let command = std::path::Path::new("C:/icedog/icedog-desktop.exe");
+    let command = std::path::Path::new("C:/icydog/icydog-desktop.exe");
     ops::register_self_mcp(&env, command);
     let doc: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&claude_json).unwrap()).unwrap();
-    assert_eq!(doc["mcpServers"]["icedog"]["command"], "C:/icedog/icedog-desktop.exe");
+    assert_eq!(doc["mcpServers"]["icydog"]["command"], "C:/icydog/icydog-desktop.exe");
 
     // Disabling removes the managed entry; re-enabling restores it.
-    ops::set_config_enabled(&env, "icedog", false).unwrap();
+    ops::set_config_enabled(&env, "icydog", false).unwrap();
     let doc: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&claude_json).unwrap()).unwrap();
-    assert!(doc["mcpServers"].get("icedog").is_none());
-    ops::set_config_enabled(&env, "icedog", true).unwrap();
+    assert!(doc["mcpServers"].get("icydog").is_none());
+    ops::set_config_enabled(&env, "icydog", true).unwrap();
     let doc: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&claude_json).unwrap()).unwrap();
-    assert_eq!(doc["mcpServers"]["icedog"]["command"], "C:/icedog/icedog-desktop.exe");
+    assert_eq!(doc["mcpServers"]["icydog"]["command"], "C:/icydog/icydog-desktop.exe");
 
     // Unbinding removes the entry from that agent.
-    ops::unbind_agent_config(&env, "claude-code:global", "icedog").unwrap();
+    ops::unbind_agent_config(&env, "claude-code:global", "icydog").unwrap();
     let doc: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&claude_json).unwrap()).unwrap();
-    assert!(doc["mcpServers"].get("icedog").is_none());
+    assert!(doc["mcpServers"].get("icydog").is_none());
     let graph = ops::get_graph(&env).unwrap();
     let agent = graph
         .agents
@@ -844,14 +844,14 @@ fn self_mcp_entry_follows_config_lifecycle() {
 }
 
 #[test]
-fn importing_package_named_icedog_is_rejected() {
+fn importing_package_named_icydog_is_rejected() {
     let (tmp, env) = make_env();
     let mcp_src = tmp.path().join("src-mcp");
-    write_mcp(&mcp_src, "icedog");
+    write_mcp(&mcp_src, "icydog");
     let err = ops::import_package(
         &env,
         &mcp_src.to_string_lossy(),
-        Some("icedog".to_string()),
+        Some("icydog".to_string()),
         None,
     )
     .unwrap_err();
@@ -865,18 +865,18 @@ fn refresh_does_not_adopt_self_mcp_entry() {
     let claude_json = env.home.join(".claude.json");
     fs::write(
         &claude_json,
-        r#"{"mcpServers":{"icedog":{"command":"C:/icedog/icedog-desktop.exe","args":["mcp"]},"other":{"command":"npx","args":["other-mcp"]}}}"#,
+        r#"{"mcpServers":{"icydog":{"command":"C:/icydog/icydog-desktop.exe","args":["mcp"]},"other":{"command":"npx","args":["other-mcp"]}}}"#,
     )
     .unwrap();
 
     let graph = ops::refresh_agents_with(&env, &offline).unwrap();
-    assert!(!graph.packages.iter().any(|p| p.name == "icedog"));
+    assert!(!graph.packages.iter().any(|p| p.name == "icydog"));
     assert!(graph.packages.iter().any(|p| p.name == "other"));
     let doc: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&claude_json).unwrap()).unwrap();
     assert_eq!(
-        doc["mcpServers"]["icedog"]["command"],
-        "C:/icedog/icedog-desktop.exe"
+        doc["mcpServers"]["icydog"]["command"],
+        "C:/icydog/icydog-desktop.exe"
     );
 }
 
@@ -959,8 +959,8 @@ fn config_can_toggle_individual_skills() {
     ops::add_project_agent(&env, &project.to_string_lossy()).unwrap();
     let agent_id = format!(
         "{}:project:{}",
-        icedog_core::adapters::CLIENT_ALL,
-        icedog_core::store::path_string(&project.canonicalize().unwrap())
+        icydog_core::adapters::CLIENT_ALL,
+        icydog_core::store::path_string(&project.canonicalize().unwrap())
     );
     ops::create_config(&env, "bundle-cfg", "bundle").unwrap();
     ops::bind_agent_config(&env, &agent_id, "bundle-cfg").unwrap();
@@ -1015,8 +1015,8 @@ fn rename_config_updates_agent_bindings() {
     ops::add_project_agent(&env, &project.to_string_lossy()).unwrap();
     let agent_id = format!(
         "{}:project:{}",
-        icedog_core::adapters::CLIENT_ALL,
-        icedog_core::store::path_string(&project.canonicalize().unwrap())
+        icydog_core::adapters::CLIENT_ALL,
+        icydog_core::store::path_string(&project.canonicalize().unwrap())
     );
     ops::create_config(&env, "old-cfg", "demo").unwrap();
     ops::bind_agent_config(&env, &agent_id, "old-cfg").unwrap();
@@ -1064,7 +1064,7 @@ fn imports_plugin_root_with_nested_skill_collection() {
     assert_eq!(graph.packages.len(), 1);
     let pkg = &graph.packages[0];
     assert_eq!(pkg.name, "ui-ux-pro-max");
-    assert_eq!(pkg.kind, icedog_core::model::PackageKind::Skill);
+    assert_eq!(pkg.kind, icydog_core::model::PackageKind::Skill);
     assert_eq!(pkg.skill_names, vec!["brand", "ui-ux-pro-max"]);
     let store_root = env.paths.store_dir().join("ui-ux-pro-max");
     assert!(store_root.join("ui-ux-pro-max").join("SKILL.md").is_file());
@@ -1106,7 +1106,7 @@ fn accepts_unicode_package_and_config_names() {
 
 #[test]
 fn parses_launch_command_inputs() {
-    use icedog_core::store::{command_package_name, command_repo, command_tokens};
+    use icydog_core::store::{command_package_name, command_repo, command_tokens};
 
     assert!(command_tokens("https://github.com/tavily-ai/tavily-mcp").is_none());
     assert!(command_tokens("owner/repo").is_none());
@@ -1141,9 +1141,9 @@ fn imports_launch_command_as_mcp_package() {
     assert_eq!(graph.packages.len(), 1);
     let pkg = &graph.packages[0];
     assert_eq!(pkg.name, "tavily-mcp");
-    assert_eq!(pkg.kind, icedog_core::model::PackageKind::Mcp);
+    assert_eq!(pkg.kind, icydog_core::model::PackageKind::Mcp);
     let manifest =
-        icedog_core::store::mcp_manifest(&env.paths.store_dir().join("tavily-mcp")).unwrap();
+        icydog_core::store::mcp_manifest(&env.paths.store_dir().join("tavily-mcp")).unwrap();
     assert_eq!(manifest["command"], "npx");
     assert_eq!(manifest["args"][0], "-y");
     assert_eq!(manifest["args"][1], "tavily-mcp@latest");
@@ -1222,7 +1222,7 @@ configs = ["tavily-extra"]
 "#;
     fs::write(env.paths.state_file(), legacy).unwrap();
     let state = ops::get_state(&env).unwrap();
-    assert_eq!(state.schema_version, icedog_core::model::SCHEMA_VERSION);
+    assert_eq!(state.schema_version, icydog_core::model::SCHEMA_VERSION);
     assert_eq!(state.configs.len(), 1);
     assert!(state.configs["tavily"].enabled);
     assert_eq!(state.configs["tavily"].package, "tavily");
@@ -1244,10 +1244,10 @@ fn infers_mcp_command_from_readme_config() {
     ops::import_package(&env, &repo.to_string_lossy(), None, None).unwrap();
     let graph = ops::get_graph(&env).unwrap();
     let pkg = &graph.packages[0];
-    assert_eq!(pkg.kind, icedog_core::model::PackageKind::Mcp);
+    assert_eq!(pkg.kind, icydog_core::model::PackageKind::Mcp);
     assert_eq!(pkg.name, "tavily-mcp");
     let manifest =
-        icedog_core::store::mcp_manifest(&env.paths.store_dir().join("tavily-mcp")).unwrap();
+        icydog_core::store::mcp_manifest(&env.paths.store_dir().join("tavily-mcp")).unwrap();
     assert_eq!(manifest["command"], "npx");
     assert_eq!(manifest["args"][1], "tavily-mcp@latest");
     assert_eq!(manifest["env"]["TAVILY_API_KEY"], "your-api-key-here");
@@ -1267,10 +1267,10 @@ fn infers_mcp_command_from_package_json() {
     ops::import_package(&env, &repo.to_string_lossy(), None, None).unwrap();
     let graph = ops::get_graph(&env).unwrap();
     let pkg = &graph.packages[0];
-    assert_eq!(pkg.kind, icedog_core::model::PackageKind::Mcp);
+    assert_eq!(pkg.kind, icydog_core::model::PackageKind::Mcp);
     assert_eq!(pkg.name, "demo-mcp-server");
     let manifest =
-        icedog_core::store::mcp_manifest(&env.paths.store_dir().join("demo-mcp-server")).unwrap();
+        icydog_core::store::mcp_manifest(&env.paths.store_dir().join("demo-mcp-server")).unwrap();
     assert_eq!(manifest["command"], "npx");
     assert_eq!(manifest["args"][1], "demo-mcp-server");
 }
@@ -1293,8 +1293,8 @@ fn missing_project_dir_is_not_recreated_and_agent_can_be_deleted() {
     ops::add_project_agent(&env, &project.to_string_lossy()).unwrap();
     let agent_id = format!(
         "{}:project:{}",
-        icedog_core::adapters::CLIENT_ALL,
-        icedog_core::store::path_string(&project.canonicalize().unwrap())
+        icydog_core::adapters::CLIENT_ALL,
+        icydog_core::store::path_string(&project.canonicalize().unwrap())
     );
     ops::create_config(&env, "cfg", "demo").unwrap();
     ops::bind_agent_config(&env, &agent_id, "cfg").unwrap();
@@ -1344,8 +1344,8 @@ fn project_exclude_tracks_managed_links() {
     ops::add_project_agent(&env, &project.to_string_lossy()).unwrap();
     let agent_id = format!(
         "{}:project:{}",
-        icedog_core::adapters::CLIENT_ALL,
-        icedog_core::store::path_string(&project.canonicalize().unwrap())
+        icydog_core::adapters::CLIENT_ALL,
+        icydog_core::store::path_string(&project.canonicalize().unwrap())
     );
     ops::create_config(&env, "cfg", "demo").unwrap();
     ops::bind_agent_config(&env, &agent_id, "cfg").unwrap();
@@ -1368,6 +1368,47 @@ fn project_exclude_tracks_managed_links() {
     let text = fs::read_to_string(&exclude).unwrap();
     assert_eq!(text.lines().filter(|line| line.trim() == entry).count(), 1);
     assert_eq!(text.lines().filter(|line| line.trim() == kimi_entry).count(), 1);
+}
+
+fn check_exclude_round_trip(original: &[u8]) {
+    let (tmp, env) = make_env();
+    let skill_src = tmp.path().join("src-skill");
+    write_skill(&skill_src, "demo");
+    ops::import_package(&env, &skill_src.to_string_lossy(), Some("demo".to_string()), None)
+        .unwrap();
+    let project = tmp.path().join("project");
+    let exclude = project.join(".git/info/exclude");
+    fs::create_dir_all(exclude.parent().unwrap()).unwrap();
+    fs::write(&exclude, original).unwrap();
+    mark_project_used(&env, &project, &["claude-code", "kimi-code"]);
+    ops::add_project_agent(&env, &project.to_string_lossy()).unwrap();
+    let agent_id = format!(
+        "{}:project:{}",
+        icydog_core::adapters::CLIENT_ALL,
+        icydog_core::store::path_string(&project.canonicalize().unwrap())
+    );
+    ops::create_config(&env, "cfg", "demo").unwrap();
+    ops::bind_agent_config(&env, &agent_id, "cfg").unwrap();
+    let bound = fs::read(&exclude).unwrap();
+    assert!(bound.windows(original.len()).any(|w| w == original));
+    let text = String::from_utf8_lossy(&bound);
+    for path in ["/.claude/skills/demo", "/.kimi-code/skills/demo"] {
+        assert_eq!(text.lines().filter(|line| *line == path).count(), 1);
+    }
+    assert!(ops::apply_all(&env).unwrap().errors.is_empty());
+    assert_eq!(fs::read(&exclude).unwrap(), bound);
+    ops::unbind_agent_config(&env, &agent_id, "cfg").unwrap();
+    assert_eq!(fs::read(&exclude).unwrap(), original);
+}
+
+#[test]
+fn project_exclude_preserves_existing_user_rule() {
+    check_exclude_round_trip(b"# existing rule\n/.claude/skills/demo\n");
+}
+
+#[test]
+fn project_exclude_preserves_bytes_and_missing_final_newline() {
+    check_exclude_round_trip(b"# local \xff\r\n*.log");
 }
 
 #[test]
@@ -1395,8 +1436,8 @@ fn project_exclude_supports_gitdir_file() {
     ops::add_project_agent(&env, &project.to_string_lossy()).unwrap();
     let agent_id = format!(
         "{}:project:{}",
-        icedog_core::adapters::CLIENT_ALL,
-        icedog_core::store::path_string(&project.canonicalize().unwrap())
+        icydog_core::adapters::CLIENT_ALL,
+        icydog_core::store::path_string(&project.canonicalize().unwrap())
     );
     ops::create_config(&env, "cfg", "demo").unwrap();
     ops::bind_agent_config(&env, &agent_id, "cfg").unwrap();
@@ -1424,13 +1465,13 @@ fn apply_leaves_unchanged_mcp_config_untouched() {
     ops::add_project_agent(&env, &project.to_string_lossy()).unwrap();
     let agent_id = format!(
         "{}:project:{}",
-        icedog_core::adapters::CLIENT_ALL,
-        icedog_core::store::path_string(&project.canonicalize().unwrap())
+        icydog_core::adapters::CLIENT_ALL,
+        icydog_core::store::path_string(&project.canonicalize().unwrap())
     );
     ops::bind_agent_config(&env, &agent_id, "demo-mcp").unwrap();
 
     let mcp_file = project.join(".mcp.json");
-    let compact = r#"{"mcpServers":{"other":{"url":"https://example.com"},"icedog-demo-mcp":{"command":"echo","args":["hello"]}}}"#;
+    let compact = r#"{"mcpServers":{"other":{"url":"https://example.com"},"icydog-demo-mcp":{"command":"echo","args":["hello"]}}}"#;
     fs::write(&mcp_file, compact).unwrap();
 
     let report = ops::apply_all(&env).unwrap();
@@ -1457,8 +1498,8 @@ fn invalid_mcp_servers_type_reports_conflict() {
     ops::add_project_agent(&env, &project.to_string_lossy()).unwrap();
     let agent_id = format!(
         "{}:project:{}",
-        icedog_core::adapters::CLIENT_ALL,
-        icedog_core::store::path_string(&project.canonicalize().unwrap())
+        icydog_core::adapters::CLIENT_ALL,
+        icydog_core::store::path_string(&project.canonicalize().unwrap())
     );
     ops::bind_agent_config(&env, &agent_id, "demo-mcp").unwrap();
 
@@ -1495,9 +1536,9 @@ fn rejects_future_schema_version() {
 
 #[test]
 fn rejects_drive_paths_and_reserved_names() {
-    use icedog_core::store::{parse_source, validate_package_name};
+    use icydog_core::store::{parse_source, validate_package_name};
 
-    assert!(parse_source("D:/definitely-missing-icedog-dir", None).is_err());
+    assert!(parse_source("D:/definitely-missing-icydog-dir", None).is_err());
     assert!(parse_source("owner/repo", None).is_ok());
     assert!(validate_package_name("CON").is_err());
     assert!(validate_package_name("com1.txt").is_err());
@@ -1523,7 +1564,7 @@ fn connect_config_to_project_uses_single_project_agent() {
     mark_project_used(&env, &project, &["claude-code", "kimi-code"]);
     let snapshot =
         ops::connect_config_to_project(&env, "demo-default", &project.to_string_lossy()).unwrap();
-    let target = icedog_core::store::path_string(&project.canonicalize().unwrap());
+    let target = icydog_core::store::path_string(&project.canonicalize().unwrap());
     assert_eq!(
         snapshot
             .agents
@@ -1539,12 +1580,12 @@ fn connect_config_to_project_uses_single_project_agent() {
         .unwrap();
     assert_eq!(agent.id, format!("agent:*:project:{target}"));
     assert_eq!(agent.client, "*");
-    assert_eq!(agent.scope, icedog_core::model::AgentScope::Project);
+    assert_eq!(agent.scope, icydog_core::model::AgentScope::Project);
     assert_eq!(agent.configs, vec!["demo-default".to_string()]);
     assert_eq!(agent.status, "ok");
     assert!(project.join(".claude").join("skills").join("demo").exists());
     assert!(project.join(".kimi-code").join("skills").join("demo").exists());
-    assert!(!project.join(".icedog").exists());
+    assert!(!project.join(".icydog").exists());
 
     // Connecting the same config to the same project again is a no-op.
     let snapshot =
@@ -1613,7 +1654,7 @@ fn connect_config_to_project_uses_single_project_agent() {
     ops::add_project_agent(&env, &project2.to_string_lossy()).unwrap();
     let snapshot =
         ops::connect_config_to_project(&env, "demo-default", &project2.to_string_lossy()).unwrap();
-    let target2 = icedog_core::store::path_string(&project2.canonicalize().unwrap());
+    let target2 = icydog_core::store::path_string(&project2.canonicalize().unwrap());
     assert_eq!(
         snapshot
             .agents
@@ -1648,7 +1689,7 @@ fn migrates_per_client_project_agents_to_single_project_agent() {
     let project = tmp.path().join("project");
     fs::create_dir_all(&project).unwrap();
     mark_project_used(&env, &project, &["claude-code", "kimi-code"]);
-    let target = icedog_core::store::path_string(&project.canonicalize().unwrap());
+    let target = icydog_core::store::path_string(&project.canonicalize().unwrap());
     fs::create_dir_all(env.paths.root.as_path()).unwrap();
     let legacy = format!(
         r#"
@@ -1818,7 +1859,7 @@ fn project_agent_only_writes_clients_that_opened_the_project() {
     fs::create_dir_all(project.join(".claude").join("skills")).unwrap();
     fs::write(
         project.join(".mcp.json"),
-        r#"{"mcpServers":{"icedog-demo-mcp":{"command":"echo","args":["hello"]}}}"#,
+        r#"{"mcpServers":{"icydog-demo-mcp":{"command":"echo","args":["hello"]}}}"#,
     )
     .unwrap();
     let graph = ops::get_graph(&env).unwrap();
@@ -1873,7 +1914,7 @@ fn refresh_adopts_same_mcp_for_both_clients() {
         let doc: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
         assert!(doc["mcpServers"].get("tavily").is_none());
-        assert_eq!(doc["mcpServers"]["icedog-tavily"]["command"], "npx");
+        assert_eq!(doc["mcpServers"]["icydog-tavily"]["command"], "npx");
     }
 }
 
@@ -1911,7 +1952,7 @@ fn refresh_leaves_differing_mcp_entry_unmanaged() {
     assert_eq!(doc["mcpServers"]["tavily"]["command"], "npx");
     let kimi_doc: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&kimi_json).unwrap()).unwrap();
-    assert_eq!(kimi_doc["mcpServers"]["icedog-tavily"]["command"], "uvx");
+    assert_eq!(kimi_doc["mcpServers"]["icydog-tavily"]["command"], "uvx");
 }
 
 #[test]
@@ -1996,15 +2037,15 @@ fn resolves_agent_write_dirs() {
         .to_string();
     assert_eq!(
         ops::agent_write_dir(&env, &project_agent_id).unwrap(),
-        icedog_core::store::path_string(&project.canonicalize().unwrap())
+        icydog_core::store::path_string(&project.canonicalize().unwrap())
     );
     assert_eq!(
         ops::agent_write_dir(&env, "claude-code:global").unwrap(),
-        icedog_core::store::path_string(&env.home.join(".claude"))
+        icydog_core::store::path_string(&env.home.join(".claude"))
     );
     assert_eq!(
         ops::agent_write_dir(&env, "kimi-code:global").unwrap(),
-        icedog_core::store::path_string(&env.home.join(".kimi-code"))
+        icydog_core::store::path_string(&env.home.join(".kimi-code"))
     );
     let claude_node = graph
         .agents
@@ -2013,7 +2054,7 @@ fn resolves_agent_write_dirs() {
         .unwrap();
     assert_eq!(
         claude_node.write_target.as_deref(),
-        Some(icedog_core::store::path_string(&env.home.join(".claude")).as_str())
+        Some(icydog_core::store::path_string(&env.home.join(".claude")).as_str())
     );
     let project_node = graph
         .agents
@@ -2022,7 +2063,7 @@ fn resolves_agent_write_dirs() {
         .unwrap();
     assert_eq!(
         project_node.write_target.as_deref(),
-        Some(icedog_core::store::path_string(&project.canonicalize().unwrap()).as_str())
+        Some(icydog_core::store::path_string(&project.canonicalize().unwrap()).as_str())
     );
     assert!(ops::agent_write_dir(&env, "missing:global").is_err());
 
@@ -2076,7 +2117,7 @@ fn supports_all_cc_switch_clients_for_skills_and_mcp() {
     ops::import_package(&env, &web_src.to_string_lossy(), Some("web-mcp".to_string()), None).unwrap();
     ops::create_config(&env, "demo-skill", "demo").unwrap();
 
-    let clients = icedog_core::adapters::supported_clients();
+    let clients = icydog_core::adapters::supported_clients();
     assert_eq!(clients.len(), 13);
     let mut graph = ops::get_graph(&env).unwrap();
     for client in clients {
@@ -2126,10 +2167,10 @@ fn supports_all_cc_switch_clients_for_skills_and_mcp() {
     assert!(codex_text.contains("# keep"), "{codex_text}");
     let codex: toml::Value = toml::from_str(&codex_text).unwrap();
     assert_eq!(codex["model"].as_str(), Some("gpt-5"));
-    let entry = &codex["mcp_servers"]["icedog-demo-mcp"];
+    let entry = &codex["mcp_servers"]["icydog-demo-mcp"];
     assert_eq!(entry["command"].as_str(), Some("echo"));
     assert!(entry.get("type").is_none());
-    let web = &codex["mcp_servers"]["icedog-web-mcp"];
+    let web = &codex["mcp_servers"]["icydog-web-mcp"];
     assert_eq!(web["url"].as_str(), Some("https://example.com/mcp"));
     assert_eq!(web["http_headers"]["X-Token"].as_str(), Some("abc"));
     assert!(web.get("headers").is_none());
@@ -2137,21 +2178,21 @@ fn supports_all_cc_switch_clients_for_skills_and_mcp() {
         &fs::read_to_string(env.home.join(".grok").join("config.toml")).unwrap(),
     )
     .unwrap();
-    assert_eq!(grok["mcp_servers"]["icedog-web-mcp"]["headers"]["X-Token"].as_str(), Some("abc"));
-    assert_eq!(grok["mcp_servers"]["icedog-demo-mcp"]["command"].as_str(), Some("echo"));
+    assert_eq!(grok["mcp_servers"]["icydog-web-mcp"]["headers"]["X-Token"].as_str(), Some("abc"));
+    assert_eq!(grok["mcp_servers"]["icydog-demo-mcp"]["command"].as_str(), Some("echo"));
 
     // Gemini CLI: httpUrl for HTTP servers, no type field.
     let gemini: serde_json::Value = serde_json::from_str(
         &fs::read_to_string(env.home.join(".gemini").join("settings.json")).unwrap(),
     )
     .unwrap();
-    assert_eq!(gemini["mcpServers"]["icedog-demo-mcp"]["command"], "echo");
-    assert!(gemini["mcpServers"]["icedog-demo-mcp"].get("type").is_none());
+    assert_eq!(gemini["mcpServers"]["icydog-demo-mcp"]["command"], "echo");
+    assert!(gemini["mcpServers"]["icydog-demo-mcp"].get("type").is_none());
     assert_eq!(
-        gemini["mcpServers"]["icedog-web-mcp"]["httpUrl"],
+        gemini["mcpServers"]["icydog-web-mcp"]["httpUrl"],
         "https://example.com/mcp"
     );
-    assert!(gemini["mcpServers"]["icedog-web-mcp"].get("url").is_none());
+    assert!(gemini["mcpServers"]["icydog-web-mcp"].get("url").is_none());
 
     // OpenCode: local/remote entries in the `mcp` map.
     let opencode: serde_json::Value = serde_json::from_str(
@@ -2159,12 +2200,12 @@ fn supports_all_cc_switch_clients_for_skills_and_mcp() {
             .unwrap(),
     )
     .unwrap();
-    let local = &opencode["mcp"]["icedog-demo-mcp"];
+    let local = &opencode["mcp"]["icydog-demo-mcp"];
     assert_eq!(local["type"], "local");
     assert_eq!(local["command"], serde_json::json!(["echo", "hello"]));
     assert_eq!(local["enabled"], true);
-    assert_eq!(opencode["mcp"]["icedog-web-mcp"]["type"], "remote");
-    assert_eq!(opencode["mcp"]["icedog-web-mcp"]["url"], "https://example.com/mcp");
+    assert_eq!(opencode["mcp"]["icydog-web-mcp"]["type"], "remote");
+    assert_eq!(opencode["mcp"]["icydog-web-mcp"]["url"], "https://example.com/mcp");
 
     // Hermes: YAML section replaced in place, comments kept.
     let hermes_text = fs::read_to_string(&hermes_config).unwrap();
@@ -2172,12 +2213,12 @@ fn supports_all_cc_switch_clients_for_skills_and_mcp() {
     let hermes: serde_yaml::Value = serde_yaml::from_str(&hermes_text).unwrap();
     let servers = hermes["mcp_servers"].as_mapping().unwrap();
     let demo = servers
-        .get(serde_yaml::Value::String("icedog-demo-mcp".into()))
+        .get(serde_yaml::Value::String("icydog-demo-mcp".into()))
         .unwrap();
     assert_eq!(demo["command"].as_str(), Some("echo"));
     assert_eq!(demo["enabled"].as_bool(), Some(true));
     let web = servers
-        .get(serde_yaml::Value::String("icedog-web-mcp".into()))
+        .get(serde_yaml::Value::String("icydog-web-mcp".into()))
         .unwrap();
     assert_eq!(web["url"].as_str(), Some("https://example.com/mcp"));
     assert_eq!(web["headers"]["X-Token"].as_str(), Some("abc"));
@@ -2187,13 +2228,13 @@ fn supports_all_cc_switch_clients_for_skills_and_mcp() {
         &fs::read_to_string(env.home.join(".pi").join("agent").join("mcp.json")).unwrap(),
     )
     .unwrap();
-    assert_eq!(pi["mcpServers"]["icedog-demo-mcp"]["type"], "stdio");
-    assert_eq!(pi["mcpServers"]["icedog-demo-mcp"]["enabled"], true);
+    assert_eq!(pi["mcpServers"]["icydog-demo-mcp"]["type"], "stdio");
+    assert_eq!(pi["mcpServers"]["icydog-demo-mcp"]["enabled"], true);
     for path in [".minimax/mcp.json", ".omp/agent/mcp.json"] {
         let doc: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(env.home.join(path)).unwrap()).unwrap();
-        assert_eq!(doc["mcpServers"]["icedog-demo-mcp"]["enabled"], true);
-        assert_eq!(doc["mcpServers"]["icedog-web-mcp"]["type"], "http");
+        assert_eq!(doc["mcpServers"]["icydog-demo-mcp"]["enabled"], true);
+        assert_eq!(doc["mcpServers"]["icydog-web-mcp"]["type"], "http");
     }
 
     // Antigravity.
@@ -2202,16 +2243,16 @@ fn supports_all_cc_switch_clients_for_skills_and_mcp() {
             .unwrap(),
     )
     .unwrap();
-    assert_eq!(agy["mcpServers"]["icedog-demo-mcp"]["disabled"], false);
-    assert_eq!(agy["mcpServers"]["icedog-demo-mcp"]["type"], "stdio");
+    assert_eq!(agy["mcpServers"]["icydog-demo-mcp"]["disabled"], false);
+    assert_eq!(agy["mcpServers"]["icydog-demo-mcp"]["type"], "stdio");
 
     // ZCode: nested `mcp.servers`.
     let zcode: serde_json::Value = serde_json::from_str(
         &fs::read_to_string(env.home.join(".zcode").join("cli").join("config.json")).unwrap(),
     )
     .unwrap();
-    assert_eq!(zcode["mcp"]["servers"]["icedog-demo-mcp"]["enabled"], true);
-    assert_eq!(zcode["mcp"]["servers"]["icedog-demo-mcp"]["type"], "stdio");
+    assert_eq!(zcode["mcp"]["servers"]["icydog-demo-mcp"]["enabled"], true);
+    assert_eq!(zcode["mcp"]["servers"]["icydog-demo-mcp"]["type"], "stdio");
 
     // DeepSeek Harness: web + desktop profiles.
     for profile in ["web", "desktop"] {
@@ -2220,8 +2261,8 @@ fn supports_all_cc_switch_clients_for_skills_and_mcp() {
         )
         .unwrap();
         assert!(text.contains("@deepseek-ai/dsh-mcp-client"), "{profile}: {text}");
-        assert!(text.contains("icedog-demo-mcp"), "{profile}: {text}");
-        assert!(text.contains("icedog-web-mcp"), "{profile}: {text}");
+        assert!(text.contains("icydog-demo-mcp"), "{profile}: {text}");
+        assert!(text.contains("icydog-web-mcp"), "{profile}: {text}");
         assert!(text.contains("transport: streamable-http"), "{profile}: {text}");
     }
 
@@ -2229,22 +2270,22 @@ fn supports_all_cc_switch_clients_for_skills_and_mcp() {
     let graph = ops::set_config_enabled(&env, "demo-mcp", false).unwrap();
     assert!(graph.apply_errors.is_empty(), "{:?}", graph.apply_errors);
     let codex: toml::Value = toml::from_str(&fs::read_to_string(&codex_config).unwrap()).unwrap();
-    assert!(codex["mcp_servers"].get("icedog-demo-mcp").is_none());
-    assert!(codex["mcp_servers"].get("icedog-web-mcp").is_some());
+    assert!(codex["mcp_servers"].get("icydog-demo-mcp").is_none());
+    assert!(codex["mcp_servers"].get("icydog-web-mcp").is_some());
     let hermes_text = fs::read_to_string(&hermes_config).unwrap();
-    assert!(!hermes_text.contains("icedog-demo-mcp"));
-    assert!(hermes_text.contains("icedog-web-mcp"));
+    assert!(!hermes_text.contains("icydog-demo-mcp"));
+    assert!(hermes_text.contains("icydog-web-mcp"));
     let opencode: serde_json::Value = serde_json::from_str(
         &fs::read_to_string(env.home.join(".config").join("opencode").join("opencode.json"))
             .unwrap(),
     )
     .unwrap();
-    assert!(opencode["mcp"].get("icedog-demo-mcp").is_none());
-    assert!(opencode["mcp"].get("icedog-web-mcp").is_some());
+    assert!(opencode["mcp"].get("icydog-demo-mcp").is_none());
+    assert!(opencode["mcp"].get("icydog-web-mcp").is_some());
     let dsh = fs::read_to_string(env.home.join(".dsh").join("profiles").join("web").join("cordis.patch.yml"))
         .unwrap();
-    assert!(!dsh.contains("icedog-demo-mcp"));
-    assert!(dsh.contains("icedog-web-mcp"));
+    assert!(!dsh.contains("icydog-demo-mcp"));
+    assert!(dsh.contains("icydog-web-mcp"));
     for client in clients {
         let agent = graph
             .agents
@@ -2261,7 +2302,7 @@ fn register_self_mcp_writes_native_formats_for_new_clients() {
     for dir in [".codex", ".gemini", ".config/opencode", ".hermes", ".dsh"] {
         fs::create_dir_all(env.real_home.join(dir)).unwrap();
     }
-    let command = std::path::Path::new("C:/Program Files/icedog/icedog-desktop.exe");
+    let command = std::path::Path::new("C:/Program Files/icydog/icydog-desktop.exe");
     let statuses = ops::register_self_mcp(&env, command);
     assert_eq!(statuses.len(), 5);
     for status in &statuses {
@@ -2273,18 +2314,18 @@ fn register_self_mcp_writes_native_formats_for_new_clients() {
     )
     .unwrap();
     assert_eq!(
-        codex["mcp_servers"]["icedog"]["command"].as_str(),
-        Some("C:/Program Files/icedog/icedog-desktop.exe")
+        codex["mcp_servers"]["icydog"]["command"].as_str(),
+        Some("C:/Program Files/icydog/icydog-desktop.exe")
     );
-    assert_eq!(codex["mcp_servers"]["icedog"]["args"][0].as_str(), Some("mcp"));
+    assert_eq!(codex["mcp_servers"]["icydog"]["args"][0].as_str(), Some("mcp"));
 
     let opencode_path = env.home.join(".config").join("opencode").join("opencode.json");
     let opencode: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&opencode_path).unwrap()).unwrap();
-    assert_eq!(opencode["mcp"]["icedog"]["type"], "local");
+    assert_eq!(opencode["mcp"]["icydog"]["type"], "local");
     assert_eq!(
-        opencode["mcp"]["icedog"]["command"],
-        serde_json::json!(["C:/Program Files/icedog/icedog-desktop.exe", "mcp"])
+        opencode["mcp"]["icydog"]["command"],
+        serde_json::json!(["C:/Program Files/icydog/icydog-desktop.exe", "mcp"])
     );
 
     let hermes: serde_yaml::Value = serde_yaml::from_str(
@@ -2292,16 +2333,16 @@ fn register_self_mcp_writes_native_formats_for_new_clients() {
     )
     .unwrap();
     assert_eq!(
-        hermes["mcp_servers"]["icedog"]["command"].as_str(),
-        Some("C:/Program Files/icedog/icedog-desktop.exe")
+        hermes["mcp_servers"]["icydog"]["command"].as_str(),
+        Some("C:/Program Files/icydog/icydog-desktop.exe")
     );
-    assert_eq!(hermes["mcp_servers"]["icedog"]["enabled"].as_bool(), Some(true));
+    assert_eq!(hermes["mcp_servers"]["icydog"]["enabled"].as_bool(), Some(true));
 
     let dsh = fs::read_to_string(
         env.home.join(".dsh").join("profiles").join("web").join("cordis.patch.yml"),
     )
     .unwrap();
-    assert!(dsh.contains("serverName: icedog"), "{dsh}");
+    assert!(dsh.contains("serverName: icydog"), "{dsh}");
     assert!(dsh.contains("mcp"), "{dsh}");
 
     let gemini: serde_json::Value = serde_json::from_str(
@@ -2309,8 +2350,8 @@ fn register_self_mcp_writes_native_formats_for_new_clients() {
     )
     .unwrap();
     assert_eq!(
-        gemini["mcpServers"]["icedog"]["command"],
-        "C:/Program Files/icedog/icedog-desktop.exe"
+        gemini["mcpServers"]["icydog"]["command"],
+        "C:/Program Files/icydog/icydog-desktop.exe"
     );
 
     // Idempotent: a second registration leaves the native files untouched.
@@ -2351,7 +2392,7 @@ fn refresh_adopts_unmanaged_mcp_from_new_clients() {
     assert_eq!(graph.packages.iter().filter(|p| p.name == "tavily").count(), 1);
     assert_eq!(
         graph.packages.iter().find(|p| p.name == "tavily").unwrap().kind,
-        icedog_core::model::PackageKind::Mcp
+        icydog_core::model::PackageKind::Mcp
     );
     for id in [
         "agent:codex:global",
@@ -2368,21 +2409,21 @@ fn refresh_adopts_unmanaged_mcp_from_new_clients() {
     )
     .unwrap();
     assert!(codex["mcp_servers"].get("tavily").is_none());
-    assert_eq!(codex["mcp_servers"]["icedog-tavily"]["command"].as_str(), Some("npx"));
+    assert_eq!(codex["mcp_servers"]["icydog-tavily"]["command"].as_str(), Some("npx"));
 
     let gemini_doc: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&gemini).unwrap()).unwrap();
     assert!(gemini_doc["mcpServers"].get("tavily").is_none());
-    assert_eq!(gemini_doc["mcpServers"]["icedog-tavily"]["command"], "npx");
+    assert_eq!(gemini_doc["mcpServers"]["icydog-tavily"]["command"], "npx");
 
     let opencode_doc: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&opencode).unwrap()).unwrap();
     assert!(opencode_doc["mcp"].get("tavily").is_none());
     assert_eq!(
-        opencode_doc["mcp"]["icedog-tavily"]["command"],
+        opencode_doc["mcp"]["icydog-tavily"]["command"],
         serde_json::json!(["npx", "-y", "tavily-mcp"])
     );
-    assert_eq!(opencode_doc["mcp"]["icedog-tavily"]["enabled"], true);
+    assert_eq!(opencode_doc["mcp"]["icydog-tavily"]["enabled"], true);
 }
 
 #[test]
@@ -2422,14 +2463,14 @@ fn ignores_skills_only_client_dirs_and_prunes_stale_global_agents() {
 
     // The self MCP is bound to detected agents only; once a client is no
     // longer detected its agent (holding only that auto binding) is pruned.
-    let command = std::path::Path::new("C:/icedog/icedog-desktop.exe");
+    let command = std::path::Path::new("C:/icydog/icydog-desktop.exe");
     ops::register_self_mcp(&env, command);
     fs::remove_dir_all(env.real_home.join(".codex")).unwrap();
     let graph = ops::get_graph(&env).unwrap();
     assert!(graph.agents.iter().any(|a| a.id == "agent:claude-code:global"));
     assert!(!graph.agents.iter().any(|a| a.id == "agent:codex:global"));
     // A later write persists the pruned state.
-    ops::set_config_enabled(&env, "icedog", true).unwrap();
+    ops::set_config_enabled(&env, "icydog", true).unwrap();
     let saved = fs::read_to_string(env.paths.state_file()).unwrap();
     assert!(!saved.contains("codex:global"), "{saved}");
 }
@@ -2455,14 +2496,14 @@ fn inspect_skill_links_while_another_reader_holds_them() {
     ops::add_project_agent(&env, &project.to_string_lossy()).unwrap();
     let agent_id = format!(
         "{}:project:{}",
-        icedog_core::adapters::CLIENT_ALL,
-        icedog_core::store::path_string(&project.canonicalize().unwrap())
+        icydog_core::adapters::CLIENT_ALL,
+        icydog_core::store::path_string(&project.canonicalize().unwrap())
     );
     ops::create_config(&env, "cfg", "demo").unwrap();
     ops::bind_agent_config(&env, &agent_id, "cfg").unwrap();
 
     let link = project.join(".claude").join("skills").join("demo");
-    // A concurrent icedog inspection holds the reparse point open with shared
+    // A concurrent icydog inspection holds the reparse point open with shared
     // access; exclusive opens would fail with a sharing violation.
     let _held = fs::OpenOptions::new()
         .read(true)
@@ -2541,8 +2582,8 @@ fn claude_plugins_list_and_toggle_native_config() {
     ops::add_project_agent(&env, &project.to_string_lossy()).unwrap();
     let project_id = format!(
         "{}:project:{}",
-        icedog_core::adapters::CLIENT_ALL,
-        icedog_core::store::path_string(&project.canonicalize().unwrap())
+        icydog_core::adapters::CLIENT_ALL,
+        icydog_core::store::path_string(&project.canonicalize().unwrap())
     );
     assert!(!ops::agent_plugins(&env, &project_id).unwrap().supported);
 }
@@ -2622,7 +2663,7 @@ fn opencode_plugins_list_and_toggle_native_config() {
 
     let listed = ops::agent_plugins(&env, "opencode:global").unwrap();
     assert!(listed.supported);
-    let by_id = |list: &icedog_core::plugins::AgentPlugins, id: &str| {
+    let by_id = |list: &icydog_core::plugins::AgentPlugins, id: &str| {
         list.plugins.iter().find(|p| p.id == id).cloned()
     };
     assert!(by_id(&listed, "a-plugin").unwrap().enabled);
@@ -2864,4 +2905,141 @@ fn zcode_plugins_list_and_toggle_native_config() {
     assert!(toggled.plugins[0].enabled);
     let err = ops::set_agent_plugin_enabled(&env, "zcode:global", "nope@m", true).unwrap_err();
     assert!(err.to_string().contains("plugin not found: nope@m"), "{err}");
+}
+
+#[test]
+fn self_registration_preserves_user_edits_after_binding() {
+    let (_tmp, env) = make_env();
+    fs::create_dir_all(env.real_home.join(".claude")).unwrap();
+    let file = env.home.join(".claude.json");
+    let command = env.home.join("icydog-desktop.exe");
+    ops::ensure_self_mcp_package(&env, &command).unwrap();
+    let user = r#"{"mcpServers":{"icydog":{"command":"custom","args":["mcp"],"env":{"KEEP":"1"}}}}"#;
+    fs::write(&file, user).unwrap();
+    let statuses = ops::register_self_mcp(&env, &command);
+    assert_eq!(fs::read_to_string(&file).unwrap(), user);
+    assert_eq!(statuses[0].state, "conflict");
+    assert_eq!(ops::get_graph(&env).unwrap().agents[0].status, "conflict");
+    assert!(!ops::apply_all(&env).unwrap().errors.is_empty());
+    assert!(!ops::doctor(&env, true).unwrap().errors.is_empty());
+    assert_eq!(fs::read_to_string(&file).unwrap(), user);
+}
+
+#[test]
+fn self_registration_recovers_from_lost_state() {
+    let (_tmp, env) = make_env();
+    fs::create_dir_all(env.real_home.join(".claude")).unwrap();
+    let command = env.home.join("icydog-desktop.exe");
+    ops::ensure_self_mcp_package(&env, &command).unwrap();
+    fs::remove_file(env.paths.state_file()).unwrap();
+    ops::ensure_self_mcp_package(&env, &command).unwrap();
+    let state = ops::get_state(&env).unwrap();
+    assert!(state.packages.contains_key("icydog"));
+    assert_eq!(ops::get_graph(&env).unwrap().agents[0].status, "ok");
+}
+
+#[test]
+fn self_registration_checks_config_before_creating_snapshot() {
+    let (tmp, env) = make_env();
+    let src = tmp.path().join("src");
+    write_skill(&src, "other");
+    ops::import_package(&env, &src.to_string_lossy(), Some("other".into()), None).unwrap();
+    ops::create_config(&env, "icydog", "other").unwrap();
+    assert!(ops::ensure_self_mcp_package(&env, &env.home.join("icydog-desktop.exe")).is_err());
+    assert!(!env.paths.store_dir().join("icydog").exists());
+}
+
+#[test]
+fn restore_preserves_custom_icydog_path_and_env() {
+    let (_tmp, env) = make_env();
+    fs::create_dir_all(env.real_home.join(".claude")).unwrap();
+    let file = env.home.join(".claude.json");
+    let user = r#"{"mcpServers":{"icydog":{"command":"custom/icydog.exe","args":["mcp"],"env":{"KEEP":"1"}}}}"#;
+    fs::write(&file, user).unwrap();
+    ops::ensure_self_mcp_package(&env, &env.home.join("icydog-desktop.exe")).unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), user);
+    let report = ops::restore_all(&env).unwrap();
+    assert!(report.errors.is_empty());
+    assert_eq!(fs::read_to_string(&file).unwrap(), user);
+}
+
+#[test]
+fn restore_preserves_failed_agent_bindings_for_retry() {
+    let (_tmp, env) = make_env();
+    fs::create_dir_all(env.real_home.join(".claude")).unwrap();
+    fs::create_dir_all(env.real_home.join(".kimi-code")).unwrap();
+    ops::ensure_self_mcp_package(&env, &env.home.join("icydog-desktop.exe")).unwrap();
+    let file = env.home.join(".claude.json");
+    let original = fs::read_to_string(&file).unwrap();
+    fs::write(&file, "broken").unwrap();
+    let report = ops::restore_all(&env).unwrap();
+    assert!(!report.errors.is_empty());
+    let state = ops::get_state(&env).unwrap();
+    assert!(state.agents["kimi-code:global"].configs.is_empty());
+    assert_eq!(state.agents["claude-code:global"].configs, ["icydog"]);
+    fs::write(&file, original).unwrap();
+    let report = ops::restore_all(&env).unwrap();
+    assert!(report.errors.is_empty());
+    assert!(ops::get_state(&env).unwrap().agents["claude-code:global"].configs.is_empty());
+}
+
+#[test]
+fn project_apply_preserves_unmanaged_empty_client_directories() {
+    let (tmp, env) = make_env();
+    let project = tmp.path().join("project");
+    let skills = project.join(".claude/skills");
+    fs::create_dir_all(&skills).unwrap();
+    fs::create_dir_all(project.join(".kimi-code")).unwrap();
+    ops::add_project_agent(&env, &project.to_string_lossy()).unwrap();
+    ops::apply_all(&env).unwrap();
+    assert!(skills.is_dir());
+    assert!(project.join(".kimi-code").is_dir());
+}
+
+#[test]
+fn refresh_skips_skills_with_repository_data() {
+    let (_tmp, env) = make_env();
+    fs::create_dir_all(env.real_home.join(".claude")).unwrap();
+    let skill = env.home.join(".claude/skills/checkout");
+    write_skill(&skill, "checkout");
+    fs::create_dir_all(skill.join(".git")).unwrap();
+    fs::write(skill.join(".git/HEAD"), "ref: refs/heads/main").unwrap();
+    ops::refresh_agents_with(&env, &offline).unwrap();
+    assert_eq!(fs::read_to_string(skill.join(".git/HEAD")).unwrap(), "ref: refs/heads/main");
+    assert!(!env.paths.store_dir().join("checkout").exists());
+}
+
+#[test]
+fn refresh_skips_skills_with_nested_links() {
+    let (tmp, env) = make_env();
+    fs::create_dir_all(env.real_home.join(".claude")).unwrap();
+    let skill = env.home.join(".claude/skills/nested");
+    write_skill(&skill, "nested");
+    let other = tmp.path().join("other");
+    fs::create_dir_all(&other).unwrap();
+    fs::write(other.join("fixture"), "ok").unwrap();
+    let link = skill.join("external");
+    #[cfg(windows)]
+    junction::create(&other, &link).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&other, &link).unwrap();
+    ops::refresh_agents_with(&env, &offline).unwrap();
+    assert_eq!(fs::canonicalize(link).unwrap(), fs::canonicalize(other).unwrap());
+    assert!(!env.paths.store_dir().join("nested").exists());
+}
+
+#[test]
+fn self_registration_preserves_extra_fields_for_same_command() {
+    let (_tmp, env) = make_env();
+    fs::create_dir_all(env.real_home.join(".claude")).unwrap();
+    let command = env.home.join("icydog-desktop.exe");
+    let file = env.home.join(".claude.json");
+    let user = serde_json::json!({"mcpServers": {
+        "icydog": {"command": command, "args": ["mcp"], "env": {"KEEP": "1"}}
+    }}).to_string();
+    fs::write(&file, &user).unwrap();
+    assert_eq!(ops::register_self_mcp(&env, &command)[0].state, "conflict");
+    assert_eq!(fs::read_to_string(&file).unwrap(), user);
+    ops::restore_all(&env).unwrap();
+    assert_eq!(fs::read_to_string(file).unwrap(), user);
 }

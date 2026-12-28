@@ -165,7 +165,7 @@ export const useGraphStore = defineStore("graph", () => {
   /**
    * Recompute every node position with dagre and persist it. Used after an
    * explicit refresh and whenever an external state change (e.g. an agent
-   * running icedog's refresh tool) adds or removes nodes or edges.
+   * running icydog's refresh tool) adds or removes nodes or edges.
    */
   function relayout() {
     if (!snapshot.value) return;

@@ -1,6 +1,6 @@
 //! 各客户端原生 MCP 配置格式：文件布局与条目形状。
 //!
-//! icedog 把每个 MCP 服务存成统一 JSON 清单（`mcp.toml`）；写入时用 [`render_entry`]
+//! icydog 把每个 MCP 服务存成统一 JSON 清单（`mcp.toml`）；写入时用 [`render_entry`]
 //! 投影成客户端原生格式，读取时用 [`parse_entry`] 归一化。写回只修改托管条目：
 //! - JSONC（OpenCode / ZCode）用 CST 局部修改，保留注释与其它字段；
 //! - TOML（Codex / Grok）用 toml_edit 保留注释与其它表；
@@ -787,13 +787,13 @@ fn dsh_upsert(entries: &mut Vec<serde_yaml::Value>, key: &str, spec: &Value) -> 
     if existing_id.is_none()
         && dsh_plugin_entries(entries)
             .iter()
-            .any(|entry| entry["id"].as_str() == Some(format!("icedog-mcp-{key}").as_str()))
+            .any(|entry| entry["id"].as_str() == Some(format!("icydog-mcp-{key}").as_str()))
     {
         return Err(msg(format!(
-            "DeepSeek Harness plugin id is already in use: icedog-mcp-{key}"
+            "DeepSeek Harness plugin id is already in use: icydog-mcp-{key}"
         )));
     }
-    let plugin_id = existing_id.unwrap_or_else(|| format!("icedog-mcp-{key}"));
+    let plugin_id = existing_id.unwrap_or_else(|| format!("icydog-mcp-{key}"));
     let mut config = serde_yaml::Mapping::new();
     config.insert(
         serde_yaml::Value::String("serverName".into()),
@@ -878,7 +878,7 @@ fn dsh_upsert(entries: &mut Vec<serde_yaml::Value>, key: &str, spec: &Value) -> 
 }
 
 /// DeepSeek Harness 的 MCP 以插件条目形式写在 `cordis.patch.yml` 中；
-/// 写入时只按 `serverName` 增删改 icedog 托管条目，并同步已有 profile 文件。
+/// 写入时只按 `serverName` 增删改 icydog 托管条目，并同步已有 profile 文件。
 fn dsh_write_entries(
     target: &NativeMcp,
     old: Option<&Map<String, Value>>,
@@ -1130,7 +1130,7 @@ pub fn render_entry(style: EntryStyle, key: &str, manifest: &Value) -> Result<Va
 }
 
 /// Normalize a native entry back to a canonical manifest. Adopted manifests
-/// may carry a `type` field that icedog's own `mcp.toml` files omit.
+/// may carry a `type` field that icydog's own `mcp.toml` files omit.
 pub fn parse_entry(style: EntryStyle, native: &Value) -> Value {
     match style {
         EntryStyle::Raw => native.clone(),
@@ -1350,11 +1350,11 @@ mod tests {
         let grok = render_entry(EntryStyle::Grok, "k", &http).unwrap();
         assert_eq!(grok, http);
 
-        let pi = render_entry(EntryStyle::Pi, "icedog-a", &http).unwrap();
+        let pi = render_entry(EntryStyle::Pi, "icydog-a", &http).unwrap();
         assert_eq!(pi["enabled"], true);
         assert_eq!(pi["type"], "http");
         let sse = json!({"type": "sse", "url": "https://example.com/sse"});
-        assert!(render_entry(EntryStyle::Pi, "icedog-a", &sse).is_err());
+        assert!(render_entry(EntryStyle::Pi, "icydog-a", &sse).is_err());
         assert!(render_entry(EntryStyle::Pi, "bad.key", &http).is_err());
         assert!(render_entry(EntryStyle::Antigravity, "k", &sse).is_err());
         assert!(render_entry(EntryStyle::Dsh, "k", &sse).is_err());
@@ -1382,12 +1382,12 @@ mod tests {
         assert_eq!(old["mine"]["command"], "old");
         let mut new = old.clone();
         new.insert(
-            "icedog-demo".into(),
-            render_entry(EntryStyle::Codex, "icedog-demo", &http_manifest()).unwrap(),
+            "icydog-demo".into(),
+            render_entry(EntryStyle::Codex, "icydog-demo", &http_manifest()).unwrap(),
         );
         new.insert(
-            "icedog-stdio".into(),
-            render_entry(EntryStyle::Codex, "icedog-stdio", &stdio_manifest()).unwrap(),
+            "icydog-stdio".into(),
+            render_entry(EntryStyle::Codex, "icydog-stdio", &stdio_manifest()).unwrap(),
         );
         write_entries(&target, Some(&old), &new).unwrap();
         let text = fs::read_to_string(&path).unwrap();
@@ -1419,8 +1419,8 @@ mod tests {
         assert!(old.contains_key("old"));
         let mut new = Map::new();
         new.insert(
-            "icedog-demo".into(),
-            render_entry(EntryStyle::Hermes, "icedog-demo", &stdio_manifest()).unwrap(),
+            "icydog-demo".into(),
+            render_entry(EntryStyle::Hermes, "icydog-demo", &stdio_manifest()).unwrap(),
         );
         write_entries(&target, Some(&old), &new).unwrap();
         let text = fs::read_to_string(&path).unwrap();
@@ -1446,8 +1446,8 @@ mod tests {
         let old = read_entries(&target).unwrap().unwrap();
         let mut new = old.clone();
         new.insert(
-            "icedog-demo".into(),
-            render_entry(EntryStyle::OpenCode, "icedog-demo", &stdio_manifest()).unwrap(),
+            "icydog-demo".into(),
+            render_entry(EntryStyle::OpenCode, "icydog-demo", &stdio_manifest()).unwrap(),
         );
         write_entries(&target, Some(&old), &new).unwrap();
         let text = fs::read_to_string(&path).unwrap();
@@ -1470,15 +1470,15 @@ mod tests {
         assert_eq!(old["native"]["enabled"], true);
         let mut new = old.clone();
         new.insert(
-            "icedog-demo".into(),
-            render_entry(EntryStyle::OpenCode, "icedog-demo", &http_manifest()).unwrap(),
+            "icydog-demo".into(),
+            render_entry(EntryStyle::OpenCode, "icydog-demo", &http_manifest()).unwrap(),
         );
         write_entries(&v2, Some(&old), &new).unwrap();
         let doc: Value = serde_json::from_str(&fs::read_to_string(&v2_path).unwrap()).unwrap();
-        let stored = &doc["mcp"]["servers"]["icedog-demo"];
+        let stored = &doc["mcp"]["servers"]["icydog-demo"];
         assert_eq!(stored["type"], "remote");
         assert!(stored.get("enabled").is_none());
-        assert!(doc["mcp"].get("icedog-demo").is_none());
+        assert!(doc["mcp"].get("icydog-demo").is_none());
         assert_eq!(read_entries(&v2).unwrap().unwrap(), new);
     }
 
@@ -1502,8 +1502,8 @@ mod tests {
         assert!(old.is_empty());
         let mut new = Map::new();
         new.insert(
-            "icedog-demo".into(),
-            render_entry(EntryStyle::Dsh, "icedog-demo", &stdio_manifest()).unwrap(),
+            "icydog-demo".into(),
+            render_entry(EntryStyle::Dsh, "icydog-demo", &stdio_manifest()).unwrap(),
         );
         write_entries(&target, Some(&old), &new).unwrap();
         assert!(root.join("profiles/desktop/cordis.patch.yml").exists());
@@ -1514,16 +1514,16 @@ mod tests {
 
         let mut more = read.clone();
         more.insert(
-            "icedog-web".into(),
-            render_entry(EntryStyle::Dsh, "icedog-web", &http_manifest()).unwrap(),
+            "icydog-web".into(),
+            render_entry(EntryStyle::Dsh, "icydog-web", &http_manifest()).unwrap(),
         );
         write_entries(&target, Some(&read), &more).unwrap();
         let read = read_entries(&target).unwrap().unwrap();
         assert_eq!(read, more);
-        assert_eq!(read["icedog-web"]["type"], "http");
+        assert_eq!(read["icydog-web"]["type"], "http");
 
         let mut less = read.clone();
-        less.remove("icedog-demo");
+        less.remove("icydog-demo");
         write_entries(&target, Some(&read), &less).unwrap();
         let read = read_entries(&target).unwrap().unwrap();
         assert_eq!(read, less);

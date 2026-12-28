@@ -1,7 +1,7 @@
 use crate::error::{CoreError, Result};
 use crate::mcp_config::{self, EntryStyle, FileKind, NativeMcp};
 use crate::model::{Agent, AgentScope, PackageKind, State};
-use crate::state::IcedogPaths;
+use crate::state::IcydogPaths;
 use crate::store;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -21,14 +21,14 @@ pub const CLIENT_OMP: &str = "oh-my-pi";
 pub const CLIENT_ZCODE: &str = "zcode";
 /// Client of project-scoped agents: applies to every supported client.
 pub const CLIENT_ALL: &str = "*";
-pub const MCP_KEY_PREFIX: &str = "icedog-";
-/// Package name and MCP key of icedog's own server entry (`icedog mcp`).
-pub const SELF_MCP_PACKAGE: &str = "icedog";
-pub const SELF_MCP_KEY: &str = "icedog";
+pub const MCP_KEY_PREFIX: &str = "icydog-";
+/// Package name and MCP key of icydog's own server entry (`icydog mcp`).
+pub const SELF_MCP_PACKAGE: &str = "icydog";
+pub const SELF_MCP_KEY: &str = "icydog";
 
-/// Managed MCP key for a package: icedog's own package uses the bare
-/// `icedog` key so agents see it as `icedog`, every other package uses the
-/// `icedog-<package>` namespace.
+/// Managed MCP key for a package: icydog's own package uses the bare
+/// `icydog` key so agents see it as `icydog`, every other package uses the
+/// `icydog-<package>` namespace.
 pub fn mcp_key_for(package: &str) -> String {
     if package == SELF_MCP_PACKAGE {
         SELF_MCP_KEY.to_string()
@@ -52,7 +52,7 @@ pub struct SelfMcpStatus {
 pub struct AdapterEnv {
     pub real_home: PathBuf,
     pub home: PathBuf,
-    pub paths: IcedogPaths,
+    pub paths: IcydogPaths,
     pub sandbox: Option<PathBuf>,
 }
 
@@ -60,7 +60,7 @@ impl AdapterEnv {
     pub fn current() -> Self {
         let real_home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
         let state_dir = crate::state_dir();
-        let paths = IcedogPaths::new(state_dir);
+        let paths = IcydogPaths::new(state_dir);
         let sandbox = crate::target_sandbox_dir();
         let home = match &sandbox {
             Some(root) => root.clone(),
@@ -75,16 +75,16 @@ impl AdapterEnv {
     }
 
     pub fn for_test(root: &Path) -> Self {
-        let paths = IcedogPaths::new(root.join("icedog"));
+        let paths = IcydogPaths::new(root.join("icydog"));
         let real_home = root.join("real-home");
         let home = root.join("home");
         let _ = fs::create_dir_all(&real_home);
         let _ = fs::create_dir_all(&home);
         Self {
             real_home,
+            sandbox: Some(home.clone()),
             home,
             paths,
-            sandbox: None,
         }
     }
 
@@ -309,7 +309,7 @@ fn is_link_entry(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// Existing skill directories under the client's global skill dir that icedog
+/// Existing skill directories under the client's global skill dir that icydog
 /// does not manage yet (real directories only; links are left alone).
 pub fn unmanaged_global_skills(env: &AdapterEnv, client: &str) -> Result<Vec<(String, PathBuf)>> {
     let agent = global_agent(client);
@@ -336,9 +336,9 @@ pub fn unmanaged_global_skills(env: &AdapterEnv, client: &str) -> Result<Vec<(St
     Ok(out)
 }
 
-/// MCP servers already configured in the client's global MCP file that icedog
-/// does not manage (keys without the `icedog-` prefix, excluding icedog's own
-/// `icedog` entry).
+/// MCP servers already configured in the client's global MCP file that icydog
+/// does not manage (keys without the `icydog-` prefix, excluding icydog's own
+/// `icydog` entry).
 pub fn unmanaged_global_mcps(
     env: &AdapterEnv,
     client: &str,
@@ -355,11 +355,8 @@ pub fn unmanaged_global_mcps(
 }
 
 fn matches_self_mcp(style: EntryStyle, existing: &serde_json::Value, command: &Path) -> bool {
-    let manifest = mcp_config::parse_entry(style, existing);
-    let expected = serde_json::json!([ "mcp" ]);
-    manifest.get("command").and_then(|value| value.as_str())
-        == Some(store::path_string(command).as_str())
-        && manifest.get("args") == Some(&expected)
+    let manifest = serde_json::json!({"command": store::path_string(command), "args": ["mcp"]});
+    mcp_config::render_entry(style, SELF_MCP_KEY, &manifest).as_ref().ok() == Some(existing)
 }
 
 fn self_mcp_for_client(env: &AdapterEnv, client: &str, command: &Path) -> SelfMcpStatus {
@@ -405,7 +402,7 @@ fn self_mcp_for_client(env: &AdapterEnv, client: &str, command: &Path) -> SelfMc
     status
 }
 
-/// Whether each detected global agent already has icedog's own MCP entry
+/// Whether each detected global agent already has icydog's own MCP entry
 /// pointing at `command` (`ok` / `missing` / `conflict` / `error`). Read-only.
 pub fn self_mcp_status(env: &AdapterEnv, command: &Path) -> Vec<SelfMcpStatus> {
     detect_global_clients(env)
@@ -419,7 +416,7 @@ pub fn global_mcp_config_path(env: &AdapterEnv, client: &str) -> Result<PathBuf>
 }
 
 /// Remove a non-managed MCP entry from the client's global MCP file so the
-/// adopted entry can be rewritten under its `icedog-` key.
+/// adopted entry can be rewritten under its `icydog-` key.
 pub fn remove_global_mcp_entry(env: &AdapterEnv, client: &str, key: &str) -> Result<()> {
     let target = global_mcp_target(env, client)?;
     let Some(old) = mcp_config::read_entries(&target)? else {
@@ -777,7 +774,7 @@ fn link_target(path: &Path) -> Option<PathBuf> {
     Some(fs::canonicalize(&resolved).unwrap_or(resolved))
 }
 
-/// 判断链接是否由 icedog 托管：解析后的最终目标必须位于 store 目录内。
+/// 判断链接是否由 icydog 托管：解析后的最终目标必须位于 store 目录内。
 /// 不在 store 内的同名目录/链接一律视为用户内容，绝不删除或覆盖。
 fn managed_link_target(path: &Path, store_dir: &Path) -> Option<PathBuf> {
     let target = link_target(path)?;
@@ -836,7 +833,7 @@ fn inspect_skill_link(
         return (
             Status::Conflict,
             Some(format!(
-                "目标已存在且不是 icedog 管理的链接: {}",
+                "目标已存在且不是 icydog 管理的链接: {}",
                 link_path.display()
             )),
         );
@@ -934,9 +931,9 @@ fn self_mcp_manifest(env: &AdapterEnv, state: &State) -> Option<serde_json::Valu
     store::mcp_manifest(&env.paths.store_dir().join(SELF_MCP_PACKAGE)).ok()
 }
 
-/// Remove icedog's own MCP entry from an agent's targets when it matches the
+/// Remove icydog's own MCP entry from an agent's targets when it matches the
 /// managed self package manifest. Used after unbinding the self config, where
-/// apply no longer sees a binding and leaves the bare `icedog` key alone.
+/// apply no longer sees a binding and leaves the bare `icydog` key alone.
 pub fn remove_self_mcp_entry(env: &AdapterEnv, state: &State, agent: &Agent) -> Result<()> {
     let Some(manifest) = self_mcp_manifest(env, state) else {
         return Ok(());
@@ -1001,6 +998,10 @@ fn inspect_mcp_config(
                         messages.push(format!("缺少 MCP 条目: {}", item.key));
                     }
                     Some(value) if value == &expected => {}
+                    Some(_) if item.key == SELF_MCP_KEY => {
+                        local = Status::Conflict;
+                        messages.push(format!("refusing to overwrite unmanaged MCP entry: {}", item.key));
+                    }
                     Some(_) => {
                         if local < Status::Drifted {
                             local = Status::Drifted;
@@ -1120,6 +1121,17 @@ pub fn inspect_agent(
 /// 清理多余的托管链接和 MCP 条目、按需合并写入 MCP 配置。
 /// 写入前先整体校验冲突并渲染全部 MCP 条目，任何冲突都会在任何写入前中止。
 pub fn apply_agent(env: &AdapterEnv, state: &State, agent: &Agent) -> Result<Vec<String>> {
+    apply_agent_with_previous_self(env, state, agent, None)
+}
+
+/// A moved executable may replace its previous exact entry. An edited bare
+/// key is never owned just because a binding still exists in state.
+pub(crate) fn apply_agent_with_previous_self(
+    env: &AdapterEnv,
+    state: &State,
+    agent: &Agent,
+    previous_self: Option<&serde_json::Value>,
+) -> Result<Vec<String>> {
     if agent.scope == AgentScope::Project && project_target(agent).is_err() {
         // 项目目录被用户删除时不要重新创建它。
         return Ok(Vec::new());
@@ -1152,10 +1164,21 @@ pub fn apply_agent(env: &AdapterEnv, state: &State, agent: &Agent) -> Result<Vec
         };
         let mut rendered = Vec::with_capacity(target_desired.mcps.len());
         for item in &target_desired.mcps {
-            rendered.push((
-                item.key.clone(),
-                mcp_config::render_entry(target.mcp.style, &item.key, &item.entry)?,
-            ));
+            let expected = mcp_config::render_entry(target.mcp.style, &item.key, &item.entry)?;
+            if item.key == SELF_MCP_KEY
+                && let Some(existing) = old_mcp.as_ref().and_then(|m| m.get(SELF_MCP_KEY))
+                && existing != &expected
+            {
+                let previous = previous_self.and_then(|manifest| {
+                    mcp_config::render_entry(target.mcp.style, SELF_MCP_KEY, manifest).ok()
+                });
+                if previous.as_ref() != Some(existing) {
+                    return Err(CoreError::msg(format!(
+                        "refusing to overwrite unmanaged MCP entry: {SELF_MCP_KEY}"
+                    )));
+                }
+            }
+            rendered.push((item.key.clone(), expected));
         }
         mcp_snapshots.push((old_mcp, rendered));
     }
@@ -1174,6 +1197,7 @@ pub fn apply_agent(env: &AdapterEnv, state: &State, agent: &Agent) -> Result<Vec
     };
 
     for (target, (old_mcp, rendered)) in targets.iter().zip(mcp_snapshots) {
+        let mut removed_skill = false;
         let target_desired = if target.active { &desired } else { &empty };
         let skills_dir = &target.skill_dir;
         if !target_desired.skills.is_empty() || skills_dir.exists() {
@@ -1214,6 +1238,7 @@ pub fn apply_agent(env: &AdapterEnv, state: &State, agent: &Agent) -> Result<Vec
                 let path = entry.path();
                 if managed_link_target(&path, &store_dir).is_some() {
                     remove_dir_link(&path)?;
+                    removed_skill = true;
                     if let Some(rel) = relative_link_path(agent, &path) {
                         removed_relative_links.push(rel);
                     }
@@ -1264,9 +1289,11 @@ pub fn apply_agent(env: &AdapterEnv, state: &State, agent: &Agent) -> Result<Vec
                 mcp_config::prune_empty_json_servers(&target.mcp.path)?;
             }
         }
-        if agent.scope == AgentScope::Project {
-            // Project artifacts should not leave empty client folders behind,
-            // especially for clients that never opened the folder.
+        if agent.scope == AgentScope::Project
+            && (removed_skill || (mcp_changed && (!target.active || servers.is_empty())))
+        {
+            // An inactive client can have both leftover MCP entries and an
+            // empty skills tree. Leave unrelated empty directories alone.
             let _ = fs::remove_dir(skills_dir);
             if let Some(parent) = skills_dir.parent() {
                 let _ = fs::remove_dir(parent);
@@ -1296,7 +1323,7 @@ pub(crate) struct RestoreAgentReport {
 
 /// 把管理中的 skill 链接还原成实体目录、删除写入的 MCP 条目。
 /// 用于卸载前还原：扫描客户端 skills 目录里所有指向 store 的链接并复制回实体目录，
-/// 同时按托管规则移除 `icedog-*` 与自身 `icedog` MCP 条目，保留用户未托管内容。
+/// 同时按托管规则移除 `icydog-*` 与自身 `icydog` MCP 条目，保留用户未托管内容。
 pub(crate) fn restore_agent(env: &AdapterEnv, state: &State, agent: &Agent) -> RestoreAgentReport {
     let mut report = RestoreAgentReport::default();
     if agent.scope == AgentScope::Project && project_target(agent).is_err() {
@@ -1341,9 +1368,7 @@ pub(crate) fn restore_agent(env: &AdapterEnv, state: &State, agent: &Agent) -> R
                     .and_then(|manifest| mcp_config::render_entry(style, SELF_MCP_KEY, manifest).ok());
                 let mut managed: Vec<String> = Vec::new();
                 for (key, value) in &entries {
-                    let is_self = key == SELF_MCP_KEY
-                        && (self_native.as_ref() == Some(value)
-                            || is_self_command_entry(style, value));
+                    let is_self = key == SELF_MCP_KEY && self_native.as_ref() == Some(value);
                     if key.starts_with(MCP_KEY_PREFIX) || is_self {
                         managed.push(key.clone());
                     }
@@ -1377,22 +1402,6 @@ pub(crate) fn restore_agent(env: &AdapterEnv, state: &State, agent: &Agent) -> R
     report
 }
 
-/// 判断裸 `icedog` 条目是否像 icedog 桌面端自身注册的 MCP（state 丢失时的兜底识别）。
-fn is_self_command_entry(style: EntryStyle, value: &serde_json::Value) -> bool {
-    let manifest = mcp_config::parse_entry(style, value);
-    let command = manifest.get("command").and_then(|v| v.as_str()).unwrap_or_default();
-    let file_name = command.rsplit(['/', '\\']).next().unwrap_or(command);
-    let stem = file_name
-        .strip_suffix(".exe")
-        .or_else(|| file_name.strip_suffix(".EXE"))
-        .unwrap_or(file_name);
-    let args = manifest.get("args").and_then(|v| v.as_array());
-    (stem.eq_ignore_ascii_case("icedog") || stem.eq_ignore_ascii_case("icedog-desktop"))
-        && args.is_some_and(|items| {
-            items.len() == 1 && items[0].as_str() == Some("mcp")
-        })
-}
-
 /// 把指向 store 的链接替换为包含快照内容的真实目录；先复制再删链接，任一步失败都保留原链接。
 fn restore_link_to_dir(link_path: &Path, target_dir: &Path) -> Result<()> {
     if !target_dir.is_dir() {
@@ -1413,7 +1422,7 @@ fn restore_link_to_dir(link_path: &Path, target_dir: &Path) -> Result<()> {
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let temp = parent.join(format!(
-        ".icedog-restore-{name}-{}-{nanos}",
+        ".icydog-restore-{name}-{}-{nanos}",
         std::process::id()
     ));
     if let Err(err) = store::copy_source_tree(target_dir, &temp) {
@@ -1476,26 +1485,45 @@ fn update_project_exclude(
     let info_dir = git_dir.join("info");
     fs::create_dir_all(&info_dir)?;
     let exclude = info_dir.join("exclude");
-    let original = fs::read_to_string(&exclude).unwrap_or_default();
-    let original_count = original.lines().count();
-    let mut lines: Vec<String> = original
-        .lines()
-        .filter(|line| !remove_paths.iter().any(|path| line.trim() == path))
-        .map(str::to_string)
+    let original = match fs::read(&exclude) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(err) => return Err(err.into()),
+    };
+    // Git 排除文件不一定是 UTF-8。仅删除带匹配标记的规则，保留用户及旧版的无标记行。
+    const MARKER: &[u8] = b"# icydog: ";
+    let (bom, body) = original.split_at(if original.starts_with(b"\xef\xbb\xbf") { 3 } else { 0 });
+    let mut lines = body.split_inclusive(|b| *b == b'\n').peekable();
+    let mut kept = Vec::with_capacity(body.len());
+    while let Some(line) = lines.next() {
+        if let Some(path) = line.trim_ascii_end().strip_prefix(MARKER)
+            && remove_paths.iter().any(|item| item.as_bytes() == path)
+            && lines.peek().is_some_and(|rule| rule.trim_ascii_end() == path)
+        {
+            lines.next();
+            continue;
+        }
+        kept.extend_from_slice(line);
+    }
+
+    // 前置新增规则，避免给用户最后一行补换行或改变其原有换行格式。
+    let mut updated = bom.to_vec();
+    let mut existing: std::collections::HashSet<&[u8]> = kept
+        .split(|b| *b == b'\n')
+        .map(|line| line.trim_ascii_end())
         .collect();
-    let mut changed = lines.len() != original_count;
     for path in add_paths {
-        if !lines.iter().any(|line| line.trim() == path) {
-            lines.push(path.clone());
-            changed = true;
+        if !path.contains(['\r', '\n']) && existing.insert(path.as_bytes()) {
+            updated.extend_from_slice(MARKER);
+            updated.extend_from_slice(path.as_bytes());
+            updated.push(b'\n');
+            updated.extend_from_slice(path.as_bytes());
+            updated.push(b'\n');
         }
     }
-    if changed {
-        let mut text = lines.join("\n");
-        if !text.is_empty() {
-            text.push('\n');
-        }
-        crate::state::atomic_write(&exclude, text.as_bytes())?;
+    updated.extend_from_slice(&kept);
+    if updated != original {
+        crate::state::atomic_write(&exclude, &updated)?;
     }
     Ok(())
 }

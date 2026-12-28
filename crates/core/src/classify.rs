@@ -34,7 +34,7 @@ pub fn curl_get(url: &str) -> Result<String> {
         .arg("-m")
         .arg("15")
         .arg("-H")
-        .arg("User-Agent: icedog")
+        .arg("User-Agent: icydog")
         .arg("-H")
         .arg("Accept: application/vnd.github+json");
     if url.starts_with("https://api.github.com/")

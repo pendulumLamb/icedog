@@ -1534,18 +1534,18 @@ dependencies = [
 ]
 
 [[package]]
-name = "icedog-cli"
-version = "0.1.0"
+name = "icydog-cli"
+version = "0.1.1"
 dependencies = [
  "clap",
- "icedog-core",
+ "icydog-core",
  "serde_json",
  "tracing",
 ]
 
 [[package]]
-name = "icedog-core"
-version = "0.1.0"
+name = "icydog-core"
+version = "0.1.1"
 dependencies = [
  "dirs",
  "jsonc-parser",
@@ -1565,10 +1565,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "icedog-desktop"
-version = "0.1.0"
+name = "icydog-desktop"
+version = "0.1.1"
 dependencies = [
- "icedog-core",
+ "icydog-core",
  "serde",
  "serde_json",
  "tauri",

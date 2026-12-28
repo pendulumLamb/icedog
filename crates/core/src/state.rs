@@ -8,11 +8,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone)]
-pub struct IcedogPaths {
+pub struct IcydogPaths {
     pub root: PathBuf,
 }
 
-impl IcedogPaths {
+impl IcydogPaths {
     pub fn new(root: PathBuf) -> Self {
         Self { root }
     }
@@ -44,7 +44,7 @@ impl IcedogPaths {
 
 /// 读取 state.toml；旧格式（legacy `versions`、低版本 schema）会就地迁移并写回。
 /// 写操作必须经 `with_state_lock` 调用，避免迁移与写回并发；读操作也走这里以触发器迁移。
-pub fn load_state_from(paths: &IcedogPaths) -> Result<State> {
+pub fn load_state_from(paths: &IcydogPaths) -> Result<State> {
     let file = paths.state_file();
     if !file.exists() {
         return Ok(State::default());
@@ -184,7 +184,7 @@ fn migrate_project_agents(state: &mut State) {
     }
 }
 
-fn migrate_legacy_state(paths: &IcedogPaths, mut value: toml::Value) -> Result<State> {
+fn migrate_legacy_state(paths: &IcydogPaths, mut value: toml::Value) -> Result<State> {
     if let Some(packages) = value.get_mut("packages").and_then(|v| v.as_table_mut()) {
         let names: Vec<String> = packages.keys().cloned().collect();
         for pkg_name in names {
@@ -252,7 +252,7 @@ fn migrate_legacy_state(paths: &IcedogPaths, mut value: toml::Value) -> Result<S
     Ok(state)
 }
 
-pub fn save_state_to(paths: &IcedogPaths, state: &State) -> Result<()> {
+pub fn save_state_to(paths: &IcydogPaths, state: &State) -> Result<()> {
     fs::create_dir_all(&paths.root)?;
     let text = toml::to_string_pretty(state)?;
     atomic_write(&paths.state_file(), text.as_bytes())
@@ -307,7 +307,7 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
 
 /// 在独占文件锁内加载最新 state 并执行写操作；锁跨进程生效（CLI / MCP / 桌面端共用）。
 /// 锁在闭包返回后释放，闭包内的保存与 apply 不会被其他写进程打断。
-pub fn with_state_lock<T>(paths: &IcedogPaths, f: impl FnOnce(&mut State) -> Result<T>) -> Result<T> {
+pub fn with_state_lock<T>(paths: &IcydogPaths, f: impl FnOnce(&mut State) -> Result<T>) -> Result<T> {
     fs::create_dir_all(&paths.root)?;
     let lock = OpenOptions::new()
         .create(true)
@@ -324,7 +324,7 @@ pub fn with_state_lock<T>(paths: &IcedogPaths, f: impl FnOnce(&mut State) -> Res
     result
 }
 
-pub fn load_layout(paths: &IcedogPaths) -> Result<serde_json::Value> {
+pub fn load_layout(paths: &IcydogPaths) -> Result<serde_json::Value> {
     let file = paths.layout_file();
     if !file.exists() {
         return Ok(serde_json::json!({}));
@@ -336,7 +336,7 @@ pub fn load_layout(paths: &IcedogPaths) -> Result<serde_json::Value> {
     Ok(serde_json::from_str(&text)?)
 }
 
-pub fn save_layout(paths: &IcedogPaths, value: &serde_json::Value) -> Result<()> {
+pub fn save_layout(paths: &IcydogPaths, value: &serde_json::Value) -> Result<()> {
     let text = serde_json::to_string_pretty(value)?;
     atomic_write(&paths.layout_file(), text.as_bytes())
 }

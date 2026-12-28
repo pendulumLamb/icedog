@@ -1,11 +1,11 @@
 use clap::{Parser, Subcommand};
-use icedog_core::adapters::AdapterEnv;
-use icedog_core::ops;
+use icydog_core::adapters::AdapterEnv;
+use icydog_core::ops;
 use std::error::Error;
 use std::process::Command;
 
 #[derive(Parser)]
-#[command(name = "icedog", version, about = "Local agent skill and MCP console")]
+#[command(name = "icydog", version, about = "Local agent skill and MCP console")]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
@@ -57,7 +57,7 @@ enum Commands {
     Ui,
     /// Re-detect global agents and adopt unmanaged skills / MCP entries (classified via their source repos)
     Refresh,
-    /// Run as a stdio MCP server so agents can inspect and organize icedog
+    /// Run as a stdio MCP server so agents can inspect and organize icydog
     Mcp,
 }
 
@@ -94,14 +94,14 @@ enum AgentCommand {
     Delete { agent_id: String },
 }
 
-fn kind_label(kind: icedog_core::model::PackageKind) -> &'static str {
+fn kind_label(kind: icydog_core::model::PackageKind) -> &'static str {
     match kind {
-        icedog_core::model::PackageKind::Skill => "skill",
-        icedog_core::model::PackageKind::Mcp => "mcp",
+        icydog_core::model::PackageKind::Skill => "skill",
+        icydog_core::model::PackageKind::Mcp => "mcp",
     }
 }
 
-fn print_snapshot(snapshot: &icedog_core::model::GraphSnapshot) {
+fn print_snapshot(snapshot: &icydog_core::model::GraphSnapshot) {
     println!("Packages ({}):", snapshot.packages.len());
     for pkg in &snapshot.packages {
         let digest = pkg.digest.strip_prefix("sha256:").unwrap_or(&pkg.digest);
@@ -163,12 +163,12 @@ fn print_apply(report: &ops::ApplyReport) -> bool {
 
 fn launch_ui() -> Result<(), Box<dyn Error>> {
     let exe_name = if cfg!(windows) {
-        "icedog-desktop.exe"
+        "icydog-desktop.exe"
     } else {
-        "icedog-desktop"
+        "icydog-desktop"
     };
     let mut candidates = Vec::new();
-    if let Ok(path) = std::env::var("ICEDOG_DESKTOP") {
+    if let Ok(path) = std::env::var("ICYDOG_DESKTOP") {
         candidates.push(path.into());
     }
     if let Ok(current) = std::env::current_exe()
@@ -191,8 +191,8 @@ fn launch_ui() -> Result<(), Box<dyn Error>> {
             roots.push(std::path::PathBuf::from(home).join("Applications"));
         }
         for root in roots {
-            for name in ["icedog", "icedog-desktop"] {
-                candidates.push(root.join("icedog.app/Contents/MacOS").join(name));
+            for name in ["icydog", "icydog-desktop"] {
+                candidates.push(root.join("icydog.app/Contents/MacOS").join(name));
             }
         }
     }
@@ -202,13 +202,13 @@ fn launch_ui() -> Result<(), Box<dyn Error>> {
             return Ok(());
         }
     }
-    Err("desktop executable not found; build it with `pnpm tauri build` or set ICEDOG_DESKTOP".into())
+    Err("desktop executable not found; build it with `pnpm tauri build` or set ICYDOG_DESKTOP".into())
 }
 
 fn run() -> Result<(), Box<dyn Error>> {
     let cli = Cli::parse();
     let env = AdapterEnv::current();
-    icedog_core::logging::init(&env.paths);
+    icydog_core::logging::init(&env.paths);
     match cli.command {
         Commands::Add {
             source,
@@ -352,7 +352,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             let snapshot = ops::refresh_agents(&env)?;
             print_snapshot(&snapshot);
         }
-        Commands::Mcp => icedog_core::mcp::serve(&env)?,
+        Commands::Mcp => icydog_core::mcp::serve(&env)?,
     }
     Ok(())
 }

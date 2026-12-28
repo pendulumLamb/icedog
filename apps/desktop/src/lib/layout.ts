@@ -216,7 +216,7 @@ export function buildFlowGraph(
       data: { kind: edge.kind },
       markerEnd: MarkerType.ArrowClosed,
       style,
-      class: ["icedog-edge", edge.kind === "apply" && "cursor-pointer"]
+      class: ["icydog-edge", edge.kind === "apply" && "cursor-pointer"]
         .filter(Boolean)
         .join(" "),
     };
