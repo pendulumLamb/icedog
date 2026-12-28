@@ -1805,6 +1805,218 @@ fn project_agent_cleanup_removes_links() {
 }
 
 #[test]
+fn project_waits_for_a_client_then_applies_after_opening() {
+    let (tmp, env) = make_env();
+    let src = tmp.path().join("demo-mcp");
+    write_mcp(&src, "demo-mcp");
+    ops::import_package(&env, &src.to_string_lossy(), Some("demo-mcp".into()), None).unwrap();
+    let project = tmp.path().join("project");
+    fs::create_dir_all(&project).unwrap();
+    let graph =
+        ops::connect_config_to_project(&env, "demo-mcp", &project.to_string_lossy()).unwrap();
+    let node = graph
+        .agents
+        .iter()
+        .find(|a| a.id.contains(":project:"))
+        .unwrap();
+    assert_eq!(node.status, "pending");
+    assert!(node.message.is_some());
+    assert_eq!(node.configs, ["demo-mcp"]);
+    assert_eq!(fs::read_dir(&project).unwrap().count(), 0);
+
+    mark_project_used(&env, &project, &["claude-code"]);
+    let report = ops::apply_all(&env).unwrap();
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert!(project.join(".mcp.json").is_file());
+    let updated = ops::get_graph(&env).unwrap();
+    let applied = updated.agents.iter().find(|a| a.id == node.id).unwrap();
+    assert_eq!(applied.status, "ok");
+    assert_eq!(
+        serde_json::to_value(applied).unwrap()["projectClients"],
+        serde_json::json!(["Claude Code"])
+    );
+}
+
+#[test]
+fn project_codex_requires_user_trust_and_preserves_manual_config() {
+    let (tmp, env) = make_env();
+    let src = tmp.path().join("demo-mcp");
+    write_mcp(&src, "demo-mcp");
+    ops::import_package(&env, &src.to_string_lossy(), Some("demo-mcp".into()), None).unwrap();
+    let skill = tmp.path().join("demo");
+    write_skill(&skill, "demo");
+    ops::import_package(&env, &skill.to_string_lossy(), Some("demo".into()), None).unwrap();
+    ops::create_config(&env, "demo-skill", "demo").unwrap();
+    let project = tmp.path().join("test 项目");
+    fs::create_dir_all(project.join(".codex")).unwrap();
+    let local = project.join(".codex/config.toml");
+    let trust = |dir: &std::path::Path, level: &str| {
+        let key = icydog_core::store::path_string(&dir.canonicalize().unwrap());
+        format!(
+            "[projects.{}]\ntrust_level = \"{level}\"\n",
+            serde_json::to_string(&key).unwrap()
+        )
+    };
+    let manual = format!(
+        "# keep\n[mcp_servers.manual]\ncommand = \"mine\"\n{}",
+        trust(&project, "trusted")
+    );
+    fs::write(&local, &manual).unwrap();
+    fs::create_dir_all(env.real_home.join(".codex")).unwrap();
+    let profile = env.real_home.join(".codex/config.toml");
+    fs::write(
+        &profile,
+        trust(tmp.path(), "trusted") + &trust(&project, "untrusted"),
+    )
+    .unwrap();
+    let graph =
+        ops::connect_config_to_project(&env, "demo-mcp", &project.to_string_lossy()).unwrap();
+    let node = graph
+        .agents
+        .iter()
+        .find(|a| a.id.contains(":project:"))
+        .unwrap();
+    let id = node.id.strip_prefix("agent:").unwrap();
+    ops::bind_agent_config(&env, id, "demo-skill").unwrap();
+    assert!(!project.join(".agents").exists());
+    assert_eq!(fs::read_to_string(&local).unwrap(), manual);
+
+    let trusted = format!("\u{feff}{}", trust(&project, "trusted"));
+    fs::write(&profile, &trusted).unwrap();
+    let report = ops::apply_all(&env).unwrap();
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    let link = project.join(".agents/skills/demo");
+    assert!(link.join("SKILL.md").is_file());
+    assert!(!project.join(".kimi-code").exists());
+    assert!(!project.join(".mcp.json").exists());
+    assert!(!project.join(".claude").exists());
+    let text = fs::read_to_string(&local).unwrap();
+    let doc: toml::Value = toml::from_str(&text).unwrap();
+    assert_eq!(
+        doc["mcp_servers"]["icydog-demo-mcp"]["command"].as_str(),
+        Some("echo")
+    );
+    assert_eq!(
+        doc["mcp_servers"]["manual"]["command"].as_str(),
+        Some("mine")
+    );
+    assert!(text.contains("# keep"));
+    let updated = ops::get_graph(&env).unwrap();
+    let applied = updated.agents.iter().find(|a| a.id == node.id).unwrap();
+    assert_eq!(applied.status, "ok", "{:?}", applied.message);
+    assert_eq!(
+        serde_json::to_value(applied).unwrap()["projectClients"],
+        serde_json::json!(["Codex"])
+    );
+    assert!(ops::apply_all(&env).unwrap().changed.is_empty());
+    ops::unbind_agent_config(&env, id, "demo-mcp").unwrap();
+    ops::unbind_agent_config(&env, id, "demo-skill").unwrap();
+    assert!(!link.exists());
+    let remaining = fs::read_to_string(&local).unwrap();
+    assert!(remaining.contains("# keep") && remaining.contains("manual"));
+    assert!(!remaining.contains("icydog-demo-mcp"));
+    assert_eq!(fs::read_to_string(&profile).unwrap(), trusted);
+}
+
+#[test]
+fn project_codex_handles_self_mcp_alias_and_independent_registry_errors() {
+    let (tmp, env) = make_env();
+    let project = tmp.path().join("repo");
+    fs::create_dir_all(project.join("nested")).unwrap();
+    let alias = project.join("nested").join("..");
+    let key = serde_json::to_string(&icydog_core::store::path_string(&alias)).unwrap();
+    let profile = env.real_home.join(".codex/config.toml");
+    fs::create_dir_all(profile.parent().unwrap()).unwrap();
+    let trust = format!("[projects.{key}]\ntrust_level = \"trusted\"\n");
+    fs::write(&profile, &trust).unwrap();
+    let command = tmp.path().join("icydog-desktop.exe");
+    ops::register_self_mcp(&env, &command);
+    let user_config = env.home.join(".codex/config.toml");
+    let global = fs::read(&user_config).unwrap();
+    let kimi = env.real_home.join(".kimi-code/session_index.jsonl");
+    fs::create_dir_all(kimi.parent().unwrap()).unwrap();
+    fs::write(&kimi, "{invalid").unwrap();
+    let graph = ops::connect_config_to_project(&env, "icydog", &project.to_string_lossy()).unwrap();
+    let node = graph
+        .agents
+        .iter()
+        .find(|a| a.id.contains(":project:"))
+        .unwrap();
+    let id = node.id.strip_prefix("agent:").unwrap();
+    assert_eq!(node.status, "conflict");
+    assert_eq!(node.project_clients, ["Codex"]);
+    assert!(
+        graph
+            .apply_errors
+            .iter()
+            .any(|err| err.contains("Kimi Code"))
+    );
+    let local = project.join(".codex/config.toml");
+    let config = fs::read_to_string(&local).unwrap();
+    let doc: toml::Value = toml::from_str(&config).unwrap();
+    assert_eq!(
+        doc["mcp_servers"]["icydog"]["args"][0].as_str(),
+        Some("mcp")
+    );
+
+    fs::write(&kimi, "").unwrap();
+    fs::write(&profile, format!("[projects.{key}]\ntrust_level = true\n")).unwrap();
+    let report = ops::apply_agent_by_id(&env, id).unwrap();
+    assert!(report.errors.iter().any(|err| err.contains("Codex")));
+    assert_eq!(fs::read_to_string(&local).unwrap(), config);
+    fs::write(&profile, &trust).unwrap();
+    let report = ops::apply_agent_by_id(&env, id).unwrap();
+    assert!(report.errors.is_empty() && report.changed.is_empty());
+    ops::unbind_agent_config(&env, id, "icydog").unwrap();
+    assert!(
+        !fs::read_to_string(&local)
+            .unwrap_or_default()
+            .contains("icydog")
+    );
+    assert_eq!(fs::read(&user_config).unwrap(), global);
+    assert_eq!(fs::read_to_string(&profile).unwrap(), trust);
+}
+
+#[test]
+fn project_codex_never_cleans_the_user_profile_as_a_project() {
+    let (tmp, env) = make_env();
+    let profile = env.real_home.join(".codex/config.toml");
+    fs::create_dir_all(profile.parent().unwrap()).unwrap();
+    let manual = "[mcp_servers.icydog-global]\ncommand = \"keep\"\n";
+    fs::write(&profile, manual).unwrap();
+    let src = tmp.path().join("demo-mcp");
+    write_mcp(&src, "demo-mcp");
+    ops::import_package(&env, &src.to_string_lossy(), Some("demo-mcp".into()), None).unwrap();
+    let graph =
+        ops::connect_config_to_project(&env, "demo-mcp", &env.real_home.to_string_lossy()).unwrap();
+    let node = graph
+        .agents
+        .iter()
+        .find(|a| a.id.contains(":project:"))
+        .unwrap();
+    assert_eq!(node.status, "pending");
+    ops::delete_agent(&env, node.id.strip_prefix("agent:").unwrap()).unwrap();
+    assert_eq!(fs::read_to_string(&profile).unwrap(), manual);
+}
+
+#[test]
+fn project_registry_parse_failure_preserves_previous_binding() {
+    let (tmp, env) = make_env();
+    let src = tmp.path().join("demo-mcp");
+    write_mcp(&src, "demo-mcp");
+    ops::import_package(&env, &src.to_string_lossy(), Some("demo-mcp".into()), None).unwrap();
+    let project = tmp.path().join("project");
+    fs::create_dir_all(&project).unwrap();
+    mark_project_used(&env, &project, &["claude-code"]);
+    ops::connect_config_to_project(&env, "demo-mcp", &project.to_string_lossy()).unwrap();
+    let before = fs::read(project.join(".mcp.json")).unwrap();
+    fs::write(env.real_home.join(".claude.json"), "{bad").unwrap();
+    let report = ops::apply_all(&env).unwrap();
+    assert!(!report.errors.is_empty());
+    assert_eq!(fs::read(project.join(".mcp.json")).unwrap(), before);
+}
+
+#[test]
 fn project_agent_only_writes_clients_that_opened_the_project() {
     let (tmp, env) = make_env();
     let skill_src = tmp.path().join("src-skill");

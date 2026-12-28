@@ -45,7 +45,7 @@ Skills are linked from the store with directory links. MCP servers are merged in
 - **Visual control plane** — A Tauri v2 + Vue 3 desktop app renders packages, configs, and agents as a node graph. Drag from a node handle to bind, inspect status in the side panel, watch managed artifacts update on apply, and see external `state.toml` edits refresh automatically.
 - **13 supported agents** — Claude Code, Kimi Code, Codex, Gemini CLI, Grok Build, OpenCode, Hermes Agent, Pi, MiniMax Code, DeepSeek Harness, Antigravity, Oh My Pi, and ZCode. Each client gets its native MCP format: JSON, JSONC, TOML, YAML, or DeepSeek Harness profile patches.
 - **Adopt existing setups** — Refresh detects installed agents, adopts existing global skills and MCP entries into packages and configs, classifies skills by `.skill-lock.json`, GitHub repository contents, or shared name prefixes, and detects the original repository of MCP entries via npm / PyPI metadata. Skills containing Git metadata, links or unreadable entries stay in place.
-- **Project-level agents** — Bind configs to a project directory once. icydog only writes to project-capable clients that have actually opened the project (Claude Code and Kimi Code), so unused agents never get stray `.claude` or `.mcp.json` files.
+- **Project-level agents** — Bind a config to a folder once. icydog applies it to Claude Code and Kimi Code if they have opened that folder, and to Codex if you have explicitly trusted it.
 - **Safe by construction** — Existing unmanaged entries are never overwritten; conflicts are reported as `conflict`. Apply is idempotent, removes stale managed artifacts, leaves config files untouched when nothing changed, and preserves comments and unmanaged content.
 - **Built-in MCP server** — On launch, icydog registers itself as the reserved `icydog` MCP package so agents can query status, import packages, manage bindings, refresh, apply, and run diagnostics through MCP. Manual changes to the `icydog` entry, including extra environment variables, are preserved and reported as conflicts.
 - **CLI parity** — Every operation is implemented once in `crates/core` and shared by the desktop app, the `icydog` CLI, and the MCP server.
@@ -57,7 +57,7 @@ Skills are linked from the store with directory links. MCP servers are merged in
 | --- | :---: | :---: | :---: |
 | Claude Code | ✅ | ✅ | ✅ |
 | Kimi Code | ✅ | ✅ | ✅ |
-| Codex | ✅ | — | — |
+| Codex | ✅ | ✅ | — |
 | Gemini CLI | ✅ | — | ✅ |
 | Grok Build | ✅ | — | — |
 | OpenCode | ✅ | — | ✅ |
@@ -69,7 +69,11 @@ Skills are linked from the store with directory links. MCP servers are merged in
 | Oh My Pi | ✅ | — | ✅ |
 | ZCode | ✅ | — | ✅ |
 
-Project agents write only to Claude Code and Kimi Code projects that have been opened with those clients. Global agents are detected automatically. See [docs/development.md](docs/development.md) for every client path and file format.
+For Codex, icydog checks only your user config at `$CODEX_HOME/config.toml` (default `~/.codex/config.toml`). The project’s `[projects."<path>"]` section must contain `trust_level = "trusted"`. icydog never grants trust. In a trusted project, it links skills under `.agents/skills/` and writes MCP entries to `.codex/config.toml`.
+
+The project’s `projectClients` field lists eligible clients. If none qualify, icydog keeps the binding and marks the project `pending`. Open the folder in Claude Code or Kimi Code, or trust it in Codex, then click **Apply**. If icydog cannot read or parse a client’s project records, it preserves that client’s managed links and MCP entries.
+
+Global agents are detected automatically. See [docs/development.md](docs/development.md) for all client paths and file formats.
 
 ## Installation
 
@@ -77,10 +81,10 @@ Project agents write only to Claude Code and Kimi Code projects that have been o
 
 | Platform | Architecture | Installer |
 | --- | --- | --- |
-| Windows | x64 | [`icydog_0.1.1_x64-setup.exe`](https://icydog.wylong.uno/download/v0.1.1/icydog_0.1.1_x64-setup.exe) |
-| macOS | Universal (Apple Silicon + Intel) | [`icydog_0.1.1_universal.dmg`](https://icydog.wylong.uno/download/v0.1.1/icydog_0.1.1_universal.dmg) |
+| Windows | x64 | [`icydog_0.1.2_x64-setup.exe`](https://icydog.wylong.uno/download/v0.1.2/icydog_0.1.2_x64-setup.exe) |
+| macOS | Universal (Apple Silicon + Intel) | [`icydog_0.1.2_universal.dmg`](https://icydog.wylong.uno/download/v0.1.2/icydog_0.1.2_universal.dmg) |
 
-SHA-256 checksums: [`SHA256SUMS.txt`](https://icydog.wylong.uno/download/v0.1.1/SHA256SUMS.txt).
+SHA-256 checksums: [`SHA256SUMS.txt`](https://icydog.wylong.uno/download/v0.1.2/SHA256SUMS.txt).
 
 > The installers are currently unsigned. On Windows, choose “More info → Run anyway” if SmartScreen appears. On macOS, right-click the app and choose “Open”, or run `xattr -dr com.apple.quarantine /Applications/icydog.app`.
 
@@ -109,6 +113,13 @@ cd apps/desktop && pnpm build
 
 ## Quick start
 
+The desktop app follows the host OS for window controls, shortcuts and path examples. The examples below use `~` for your home directory.
+
+| System | Default configuration directory | Open with | Shell |
+| --- | --- | --- | --- |
+| Windows | `%USERPROFILE%\.icydog` | File Explorer | PowerShell |
+| macOS | `~/.icydog` | Finder | Terminal |
+
 1. **Launch icydog.** It detects global agents on this machine and registers itself as the `icydog` MCP server.
 2. **Add packages.** Right-click the canvas to import a local folder, a GitHub repository, or a launch command. Skills and MCP servers are stored once under `~/.icydog/store/`.
 3. **Create a config and connect it.** Create an atomic config, then drag from the config node to a global agent or a project to create an `apply` edge.
@@ -133,7 +144,7 @@ flowchart LR
 - **State:** `~/.icydog/state.toml` stores packages, configs, agents, and bindings; `~/.icydog/ui-layout.json` stores canvas positions only.
 - **Content:** `~/.icydog/store/<package>/` holds one snapshot per package. Skills are linked into each target; MCP servers are rendered into each client's native config.
 - **Managed entries:** Skill links must point into the store, and MCP keys starting with `icydog-` (plus the reserved `icydog` self entry) belong to icydog. Everything else is user content and is preserved verbatim.
-- **Isolation:** release builds use `~/.icydog`; debug builds use `~/.icydog-dev` and sandbox global agent targets unless `ICYDOG_ALLOW_REAL_TARGETS=1` is set. Override the state directory with `ICYDOG_HOME`.
+- Open **Settings → General → Configuration center** to check the build type, active directory and its source. Release builds default to `~/.icydog` and debug builds to `~/.icydog-dev`. Set `ICYDOG_HOME` to override that path. Debug builds sandbox global writes unless you set `ICYDOG_ALLOW_REAL_TARGETS=1`. Project writes still go to the selected folder.
 - **Conflicts & errors:** A pre-existing unmanaged skill or MCP entry with the same name is reported as a conflict and never overwritten. Apply errors keep the saved state, surface in the UI and `apply_errors`, and are logged under `~/.icydog/logs/`.
 
 ## CLI and MCP

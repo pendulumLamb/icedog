@@ -116,7 +116,7 @@ const CLIENTS: &[&str] = &[
 
 /// Clients with project-level skill/MCP conventions; project agents only write
 /// to these.
-const PROJECT_CLIENTS: &[&str] = &[CLIENT_KIMI, CLIENT_CLAUDE];
+const PROJECT_CLIENTS: &[&str] = &[CLIENT_KIMI, CLIENT_CLAUDE, CLIENT_CODEX];
 
 pub fn supported_clients() -> &'static [&'static str] {
     CLIENTS
@@ -191,7 +191,7 @@ pub(crate) fn client_root(env: &AdapterEnv, client: &str) -> Result<PathBuf> {
     Ok(match client {
         CLIENT_CLAUDE => env.home.join(".claude"),
         CLIENT_KIMI => env.kimi_root(),
-        CLIENT_CODEX => env.home.join(".codex"),
+        CLIENT_CODEX => env_dir(env, &["CODEX_HOME"]).unwrap_or_else(|| env.home.join(".codex")),
         CLIENT_GEMINI => env.home.join(".gemini"),
         CLIENT_GROK => env.home.join(".grok"),
         CLIENT_OPENCODE => env.home.join(".config").join("opencode"),
@@ -253,7 +253,7 @@ fn detect_global_client(env: &AdapterEnv, client: &str) -> bool {
         CLIENT_KIMI => {
             client_dir_detected(&detect_root(&["KIMI_CODE_HOME"], real.join(".kimi-code")))
         }
-        CLIENT_CODEX => client_dir_detected(&real.join(".codex")),
+        CLIENT_CODEX => client_dir_detected(&codex_user_dir(env)),
         CLIENT_GEMINI => client_dir_detected(&real.join(".gemini")),
         CLIENT_GROK => client_dir_detected(&real.join(".grok")),
         CLIENT_OPENCODE => client_dir_detected(&real.join(".config").join("opencode")),
@@ -479,6 +479,9 @@ fn skill_dir_for(env: &AdapterEnv, agent: &Agent, client: &str) -> Result<PathBu
         (CLIENT_CLAUDE, AgentScope::Project) => {
             Ok(project_target(agent)?.join(".claude").join("skills"))
         }
+        (CLIENT_CODEX, AgentScope::Project) => {
+            Ok(project_target(agent)?.join(".agents").join("skills"))
+        }
         (_, AgentScope::Project) => Err(CoreError::msg(format!("unsupported client: {client}"))),
         (_, AgentScope::Global) => Ok(client_root(env, client)?.join("skills")),
     }
@@ -558,12 +561,18 @@ fn mcp_target_for(env: &AdapterEnv, agent: &Agent, client: &str) -> Result<Nativ
                 project_target(agent)?.join(".mcp.json"),
                 EntryStyle::Raw,
             )),
+            CLIENT_CODEX => Ok(NativeMcp {
+                path: project_target(agent)?.join(".codex").join("config.toml"),
+                kind: FileKind::TomlMcpServers,
+                style: EntryStyle::Codex,
+            }),
             _ => Err(CoreError::msg(format!("unsupported client: {client}"))),
         },
     }
 }
 
 struct TargetPaths {
+    client: &'static str,
     skill_dir: PathBuf,
     mcp: NativeMcp,
     /// Wildcard project targets only write to clients that actually opened the
@@ -583,88 +592,195 @@ fn normalize_path(raw: &str) -> String {
     }
 }
 
-fn kimi_uses_project(env: &AdapterEnv, project_key: &str) -> bool {
-    let root = env_dir(env, &["KIMI_CODE_HOME"])
-        .unwrap_or_else(|| env.real_home.join(".kimi-code"));
-    if let Ok(text) = fs::read_to_string(root.join("projects.json"))
-        && let Ok(doc) = serde_json::from_str::<serde_json::Value>(&text)
-        && let Some(projects) = doc.get("projects").and_then(serde_json::Value::as_object)
-    {
-        for project in projects.values() {
-            if project
-                .get("root")
-                .and_then(serde_json::Value::as_str)
-                .is_some_and(|path| normalize_path(path) == project_key)
-            {
-                return true;
-            }
-            if project
+// A broken registry is not evidence that the client stopped using a project.
+// Never include the contents of a user's configuration in parse errors.
+fn read_registry(path: &Path) -> Result<Option<String>> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(CoreError::msg(format!(
+            "无法读取 {}: {err}",
+            path.display()
+        ))),
+    }
+}
+
+fn invalid_registry(path: &Path) -> CoreError {
+    CoreError::msg(format!("无法解析项目记录 {}", path.display()))
+}
+
+fn json_projects(path: &Path) -> Result<serde_json::Map<String, serde_json::Value>> {
+    let Some(text) = read_registry(path)? else {
+        return Ok(Default::default());
+    };
+    let mut doc: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(text.trim_start_matches('\u{feff}'))
+            .map_err(|_| invalid_registry(path))?;
+    match doc.remove("projects") {
+        Some(serde_json::Value::Object(projects)) => Ok(projects),
+        None => Ok(Default::default()),
+        _ => Err(invalid_registry(path)),
+    }
+}
+
+fn same_project(raw: &str, project_key: &str) -> bool {
+    let normalized = normalize_path(raw);
+    if normalized == project_key {
+        return true;
+    }
+    // The picker resolves junctions and symlinks. A registry may still have
+    // the original path. Never probe unrelated UNC paths from client history.
+    let path = Path::new(raw);
+    path.is_absolute()
+        && !normalized.starts_with("//")
+        && fs::canonicalize(path)
+            .is_ok_and(|dir| normalize_path(&store::path_string(&dir)) == project_key)
+}
+
+fn kimi_uses_project(env: &AdapterEnv, project_key: &str) -> Result<bool> {
+    let root =
+        env_dir(env, &["KIMI_CODE_HOME"]).unwrap_or_else(|| env.real_home.join(".kimi-code"));
+    let matches = |path: &str| same_project(path, project_key);
+    for project in json_projects(&root.join("projects.json"))?.values() {
+        if project
+            .get("root")
+            .and_then(|v| v.as_str())
+            .is_some_and(matches)
+            || project
                 .get("additional_dirs")
-                .and_then(serde_json::Value::as_array)
-                .is_some_and(|dirs| {
-                    dirs.iter()
-                        .filter_map(serde_json::Value::as_str)
-                        .any(|path| normalize_path(path) == project_key)
-                })
-            {
-                return true;
+                .and_then(|v| v.as_array())
+                .is_some_and(|dirs| dirs.iter().filter_map(|v| v.as_str()).any(matches))
+        {
+            return Ok(true);
+        }
+    }
+    let index = root.join("session_index.jsonl");
+    let Some(text) = read_registry(&index)? else {
+        return Ok(false);
+    };
+    let mut malformed = false;
+    for line in text
+        .trim_start_matches('\u{feff}')
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+    {
+        let Ok(entry) = serde_json::from_str::<serde_json::Value>(line) else {
+            malformed = true;
+            continue;
+        };
+        if entry
+            .get("workDir")
+            .or_else(|| entry.get("work_dir"))
+            .and_then(|v| v.as_str())
+            .is_some_and(matches)
+        {
+            return Ok(true);
+        }
+    }
+    if malformed {
+        return Err(invalid_registry(&index));
+    }
+    Ok(false)
+}
+
+fn codex_user_dir(env: &AdapterEnv) -> PathBuf {
+    env_dir(env, &["CODEX_HOME"]).unwrap_or_else(|| env.real_home.join(".codex"))
+}
+
+fn codex_trusts_project(env: &AdapterEnv, project_key: &str) -> Result<bool> {
+    let path = codex_user_dir(env).join("config.toml");
+    let Some(text) = read_registry(&path)? else {
+        return Ok(false);
+    };
+    let doc: toml::Table =
+        toml::from_str(text.trim_start_matches('\u{feff}')).map_err(|_| invalid_registry(&path))?;
+    let Some(projects) = doc.get("projects") else {
+        return Ok(false);
+    };
+    let mut trusted = false;
+    for (dir, project) in projects.as_table().ok_or_else(|| invalid_registry(&path))? {
+        if same_project(dir, project_key) {
+            // An explicit denial wins over another spelling of the same path.
+            let record = project.as_table().ok_or_else(|| invalid_registry(&path))?;
+            match record.get("trust_level") {
+                Some(toml::Value::String(value)) if value == "trusted" => trusted = true,
+                Some(toml::Value::String(value)) if value == "untrusted" => return Ok(false),
+                None => return Ok(false),
+                _ => return Err(invalid_registry(&path)),
             }
         }
     }
-    fs::read_to_string(root.join("session_index.jsonl")).is_ok_and(|text| {
-        text.lines()
-            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-            .any(|entry| {
-                entry
-                    .get("workDir")
-                    .and_then(serde_json::Value::as_str)
-                    .is_some_and(|path| normalize_path(path) == project_key)
-            })
-    })
+    Ok(trusted)
 }
 
-fn claude_uses_project(env: &AdapterEnv, project_key: &str) -> bool {
-    fs::read_to_string(env.real_home.join(".claude.json"))
-        .ok()
-        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-        .and_then(|doc| {
-            doc.get("projects")
-                .and_then(serde_json::Value::as_object)
-                .map(|projects| {
-                    projects
-                        .keys()
-                        .any(|key| normalize_path(key) == project_key)
-                })
-        })
-        .unwrap_or(false)
-}
-
-fn client_uses_project(env: &AdapterEnv, client: &str, project_key: &str) -> bool {
+fn client_uses_project(env: &AdapterEnv, client: &str, project_key: &str) -> Result<bool> {
     match client {
         CLIENT_KIMI => kimi_uses_project(env, project_key),
-        CLIENT_CLAUDE => claude_uses_project(env, project_key),
-        _ => true,
+        CLIENT_CLAUDE => Ok(json_projects(&env.real_home.join(".claude.json"))?
+            .keys()
+            .any(|key| same_project(key, project_key))),
+        CLIENT_CODEX => codex_trusts_project(env, project_key),
+        _ => Ok(false),
     }
 }
 
 fn target_paths(env: &AdapterEnv, agent: &Agent) -> Result<Vec<TargetPaths>> {
-    let project_key = if agent.scope == AgentScope::Project && agent.client == CLIENT_ALL {
-        let project = project_target(agent)?;
-        let canonical = fs::canonicalize(&project).unwrap_or(project);
-        Some(normalize_path(&store::path_string(&canonical)))
-    } else {
-        None
-    };
     let mut targets = Vec::new();
     for client in agent_clients(agent)? {
-        let active = project_key
-            .as_deref()
-            .is_none_or(|key| client_uses_project(env, client, key));
+        let mcp = mcp_target_for(env, agent, client)?;
+        if client == CLIENT_CODEX && agent.scope == AgentScope::Project {
+            // Binding the home directory must never treat the user profile as
+            // a project config, including during cleanup and restore.
+            let local_dir = mcp.path.parent().expect("project .codex directory");
+            let canonical =
+                |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+            let default_dir = env.real_home.join(".codex");
+            let user_dir = codex_user_dir(env);
+            let local = canonical(local_dir);
+            if local == canonical(&default_dir)
+                || local == canonical(&user_dir)
+                || (mcp.path.is_symlink()
+                    && [default_dir, user_dir]
+                        .iter()
+                        .any(|dir| canonical(&mcp.path) == canonical(&dir.join("config.toml"))))
+            {
+                continue;
+            }
+        }
         targets.push(TargetPaths {
+            client,
             skill_dir: skill_dir_for(env, agent, client)?,
-            mcp: mcp_target_for(env, agent, client)?,
-            active,
+            mcp,
+            active: true,
         });
+    }
+    Ok(targets)
+}
+
+// Explicit unbind/restore can clean managed entries without a working registry.
+// Exclude clients with unreadable registries from both writes and cleanup.
+fn detected_targets(
+    env: &AdapterEnv,
+    agent: &Agent,
+    errors: &mut Vec<String>,
+) -> Result<Vec<TargetPaths>> {
+    let mut targets = target_paths(env, agent)?;
+    if agent.scope == AgentScope::Project {
+        let project = project_target(agent)?;
+        let canonical = fs::canonicalize(&project).unwrap_or(project);
+        let key = normalize_path(&store::path_string(&canonical));
+        targets.retain_mut(
+            |target| match client_uses_project(env, target.client, &key) {
+                Ok(active) => {
+                    target.active = active;
+                    true
+                }
+                Err(err) => {
+                    errors.push(format!("{}: {err}", client_label(target.client)));
+                    false
+                }
+            },
+        );
     }
     Ok(targets)
 }
@@ -1039,6 +1155,15 @@ pub fn inspect_agent(
     state: &State,
     agent: &Agent,
 ) -> (String, Option<String>) {
+    inspect_agent_with_clients(env, state, agent, &mut Vec::new())
+}
+
+pub(crate) fn inspect_agent_with_clients(
+    env: &AdapterEnv,
+    state: &State,
+    agent: &Agent,
+    project_clients: &mut Vec<String>,
+) -> (String, Option<String>) {
     if agent.scope == AgentScope::Project
         && agent
             .target
@@ -1072,13 +1197,13 @@ pub fn inspect_agent(
         );
     }
 
-    let targets = match target_paths(env, agent) {
+    let mut messages = Vec::new();
+    let targets = match detected_targets(env, agent, &mut messages) {
         Ok(targets) => targets,
         Err(err) => return ("conflict".to_string(), Some(err.to_string())),
     };
     let store_dir = env.paths.store_dir();
-    let mut status = Status::Ok;
-    let mut messages: Vec<String> = Vec::new();
+    let mut status = if messages.is_empty() { Status::Ok } else { Status::Conflict };
     let self_manifest = if agent
         .configs
         .iter()
@@ -1094,6 +1219,9 @@ pub fn inspect_agent(
         mcps: Vec::new(),
     };
     for target in &targets {
+        if agent.scope == AgentScope::Project && target.active {
+            project_clients.push(client_label(target.client).to_owned());
+        }
         let target_desired = if target.active { &desired } else { &empty };
         inspect_skill_entries(target, target_desired, &store_dir, &mut status, &mut messages);
         inspect_mcp_config(
@@ -1105,7 +1233,12 @@ pub fn inspect_agent(
         );
     }
 
-    if status == Status::Ok {
+    if status == Status::Ok && agent.scope == AgentScope::Project && project_clients.is_empty() {
+        (
+            "pending".to_string(),
+            Some("绑定已保存，尚未写入。请用 Claude Code 或 Kimi Code 打开此目录，或在 Codex 中信任此目录，然后重新应用。".to_string()),
+        )
+    } else if status == Status::Ok {
         ("ok".to_string(), None)
     } else {
         let joined = if messages.is_empty() {
@@ -1121,7 +1254,12 @@ pub fn inspect_agent(
 /// 清理多余的托管链接和 MCP 条目、按需合并写入 MCP 配置。
 /// 写入前先整体校验冲突并渲染全部 MCP 条目，任何冲突都会在任何写入前中止。
 pub fn apply_agent(env: &AdapterEnv, state: &State, agent: &Agent) -> Result<Vec<String>> {
-    apply_agent_with_previous_self(env, state, agent, None)
+    let report = apply_agent_with_previous_self(env, state, agent, None)?;
+    if report.errors.is_empty() {
+        Ok(report.changed)
+    } else {
+        Err(CoreError::msg(report.errors.join("；")))
+    }
 }
 
 /// A moved executable may replace its previous exact entry. An edited bare
@@ -1131,14 +1269,19 @@ pub(crate) fn apply_agent_with_previous_self(
     state: &State,
     agent: &Agent,
     previous_self: Option<&serde_json::Value>,
-) -> Result<Vec<String>> {
+) -> Result<AgentReport> {
+    let mut report = AgentReport::default();
     if agent.scope == AgentScope::Project && project_target(agent).is_err() {
         // 项目目录被用户删除时不要重新创建它。
-        return Ok(Vec::new());
+        return Ok(report);
     }
     let desired = desired_for_agent(env, state, agent)?;
     let store_dir = env.paths.store_dir();
-    let targets = target_paths(env, agent)?;
+    let targets = if desired.skills.is_empty() && desired.mcps.is_empty() {
+        target_paths(env, agent)?
+    } else {
+        detected_targets(env, agent, &mut report.errors)?
+    };
 
     // Pre-validate conflicts and render desired MCP entries before writing anything.
     let empty = Desired {
@@ -1285,12 +1428,18 @@ pub(crate) fn apply_agent_with_previous_self(
         // 只在托管条目实际变化时才写用户的 MCP 配置文件，避免无意义重写。
         if mcp_changed {
             mcp_config::write_entries(&target.mcp, old_mcp.as_ref(), &servers)?;
-            if agent.scope == AgentScope::Project && servers.is_empty() {
+            if agent.scope == AgentScope::Project
+                && servers.is_empty()
+                && target.mcp.kind == FileKind::JsonMcpServers
+            {
                 mcp_config::prune_empty_json_servers(&target.mcp.path)?;
             }
         }
         if agent.scope == AgentScope::Project
-            && (removed_skill || (mcp_changed && (!target.active || servers.is_empty())))
+            && (removed_skill
+                || (target.mcp.kind == FileKind::JsonMcpServers
+                    && mcp_changed
+                    && (!target.active || servers.is_empty())))
         {
             // An inactive client can have both leftover MCP entries and an
             // empty skills tree. Leave unrelated empty directories alone.
@@ -1311,12 +1460,13 @@ pub(crate) fn apply_agent_with_previous_self(
         );
     }
 
-    Ok(changed)
+    report.changed = changed;
+    Ok(report)
 }
 
-/// 还原某个 Agent 时收集的变更与错误；由 `ops::restore_all` 汇总返回给前端。
+/// Changes and per-client errors from applying or restoring an agent.
 #[derive(Debug, Default)]
-pub(crate) struct RestoreAgentReport {
+pub(crate) struct AgentReport {
     pub changed: Vec<String>,
     pub errors: Vec<String>,
 }
@@ -1324,8 +1474,8 @@ pub(crate) struct RestoreAgentReport {
 /// 把管理中的 skill 链接还原成实体目录、删除写入的 MCP 条目。
 /// 用于卸载前还原：扫描客户端 skills 目录里所有指向 store 的链接并复制回实体目录，
 /// 同时按托管规则移除 `icydog-*` 与自身 `icydog` MCP 条目，保留用户未托管内容。
-pub(crate) fn restore_agent(env: &AdapterEnv, state: &State, agent: &Agent) -> RestoreAgentReport {
-    let mut report = RestoreAgentReport::default();
+pub(crate) fn restore_agent(env: &AdapterEnv, state: &State, agent: &Agent) -> AgentReport {
+    let mut report = AgentReport::default();
     if agent.scope == AgentScope::Project && project_target(agent).is_err() {
         return report;
     }

@@ -1,5 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
 
+export function desktopPlatform(): Promise<string> {
+  return invoke<string>("desktop_platform");
+}
+
 export type PackageKind = "skill" | "mcp";
 
 export interface PackageNode {
@@ -33,6 +37,7 @@ export interface AgentNode {
   scope: "global" | "project";
   target: string | null;
   writeTarget: string | null;
+  projectClients?: string[];
   configs: string[];
   status: string;
   message: string | null;
@@ -105,6 +110,19 @@ export function refreshAgents(): Promise<GraphSnapshot> {
 
 export function getStateDir(): Promise<string> {
   return invoke<string>("get_state_dir");
+}
+
+export interface StateInfo {
+  path: string;
+  debug?: boolean;
+  overridden?: boolean;
+}
+
+export async function getStateInfo(): Promise<StateInfo> {
+  // Older desktops reject unknown commands, while the demo may return null.
+  const info = await invoke<StateInfo | null>("get_state_info").catch(() => null);
+  if (typeof info?.path === "string" && info.path) return info;
+  return { path: await getStateDir() };
 }
 
 export function openStateDir(): Promise<void> {

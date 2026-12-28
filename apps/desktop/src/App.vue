@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, defineComponent, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { storeToRefs } from "pinia";
+import { useWindowSize } from "@vueuse/core";
 import { toast } from "vue-sonner";
 import {
   VueFlow,
@@ -27,7 +28,6 @@ import {
   Scan,
   ScrollText,
   Settings as SettingsIcon,
-  Square,
   Stethoscope,
   X,
 } from "@lucide/vue";
@@ -53,7 +53,8 @@ import {
   type SelfMcpStatus,
 } from "@/api";
 import { useGraphStore } from "@/stores/graph";
-import { agentDisplayLabel, localizeError, t } from "@/lib/i18n";
+import { agentDisplayLabel, localizeError, openFolderLabel, t } from "@/lib/i18n";
+import { isMac, nativeWindow, platform, shellArgument, shortcut } from "@/lib/platform";
 import {
   locale,
   setLocale,
@@ -97,6 +98,21 @@ import AgentNode from "@/components/nodes/AgentNode.vue";
 import AgentLogo from "@/components/AgentLogo.vue";
 
 const store = useGraphStore();
+// Keep the overview clear of project nodes at the default 1280 × 800 size.
+const { height: windowHeight } = useWindowSize();
+const minimapWidth = computed(() => Math.min(200, Math.round(windowHeight.value * 0.18)));
+const stateDirLabel = computed(() => store.stateDir || t("status.unavailable"));
+const stateDirDetails = computed(() => {
+  const info = store.stateInfo;
+  const details = [];
+  if (typeof info?.debug === "boolean") {
+    details.push(t(info.debug ? "settings.development" : "settings.release"));
+  }
+  if (typeof info?.overridden === "boolean") {
+    details.push(info.overridden ? "ICYDOG_HOME" : t("settings.defaultDirectory"));
+  }
+  return details.join(" · ");
+});
 const { nodes, edges } = storeToRefs(store);
 const appWindow = getCurrentWindow();
 const isMaximized = ref(false);
@@ -121,6 +137,16 @@ const logEntries = computed(() =>
   }),
 );
 const mcpStatuses = ref<SelfMcpStatus[]>([]);
+const executable = ref("");
+const mcpCommand = computed(() => executable.value || (
+  isMac.value ? "/Applications/icydog.app/Contents/MacOS/icydog-desktop" : "icydog-desktop.exe"
+));
+async function loadExecutable() {
+  const os = platform.value;
+  const value = await selfMcpCommand().catch(() => "");
+  if (os === platform.value) executable.value = value || "";
+}
+
 type HelpBlock =
   | { kind: "p"; text: string }
   | { kind: "prompt"; text: string }
@@ -135,8 +161,25 @@ const helpSections = computed<{ id: string; title: string; group?: string; block
     title: t("help.installTitle"),
     blocks: [
       { kind: "p", text: t("help.install1") },
-      { kind: "code", label: t("help.installLabel"), text: t("help.installCode") },
+      {
+        kind: "code",
+        label: t("help.installLabel"),
+        text: JSON.stringify({ icydog: { command: mcpCommand.value, args: ["mcp"] } }, null, 2),
+      },
       { kind: "p", text: t("help.install2") },
+      { kind: "p", text: t(isMac.value ? "help.windowMac" : "help.window") },
+      {
+        kind: "kv",
+        label: t("help.shortcuts"),
+        items: [
+          { name: shortcut("O"), desc: t("canvas.addPackage") },
+          { name: shortcut(","), desc: t("actions.settings") },
+          { name: shortcut("/"), desc: t("actions.help") },
+          { name: shortcut("+"), desc: t("tooltip.zoomIn") },
+          { name: shortcut("−"), desc: t("tooltip.zoomOut") },
+          { name: shortcut("0"), desc: t("tooltip.fitView") },
+        ],
+      },
     ],
   },
   {
@@ -152,7 +195,7 @@ const helpSections = computed<{ id: string; title: string; group?: string; block
     id: "add",
     title: t("help.addTitle"),
     blocks: [
-      { kind: "p", text: t("help.add1") },
+      { kind: "p", text: t(isMac.value ? "help.add1Mac" : "help.add1", { shortcut: shortcut("O") }) },
       {
         kind: "list",
         items: [
@@ -163,6 +206,7 @@ const helpSections = computed<{ id: string; title: string; group?: string; block
       },
       { kind: "p", text: t("help.add2") },
       { kind: "p", text: t("help.add3") },
+      { kind: "p", text: t("project.activationHint") },
     ],
   },
   {
@@ -170,7 +214,7 @@ const helpSections = computed<{ id: string; title: string; group?: string; block
     title: t("help.skillTitle"),
     group: t("help.hostTitle"),
     blocks: [
-      { kind: "p", text: t("help.skill1") },
+      { kind: "p", text: t(isMac.value ? "help.skill1Mac" : "help.skill1") },
       { kind: "code", text: t("help.skillPaths") },
       { kind: "p", text: t("help.skill2") },
     ],
@@ -189,7 +233,7 @@ const helpSections = computed<{ id: string; title: string; group?: string; block
     title: t("help.storageTitle"),
     blocks: [
       { kind: "code", text: t("help.storageTree") },
-      { kind: "code", text: t("help.storageDirs") },
+      { kind: "code", label: t("help.storageDirs"), text: stateDirLabel.value },
       { kind: "store" },
       { kind: "p", text: t("help.storage3") },
     ],
@@ -199,7 +243,13 @@ const helpSections = computed<{ id: string; title: string; group?: string; block
     title: t("help.invokeTitle"),
     blocks: [
       { kind: "p", text: t("help.invoke1") },
-      { kind: "code", text: t("help.invokeCommands") },
+      {
+        kind: "code",
+        label: isMac.value ? "zsh" : "PowerShell",
+        text: t("help.invokeCommands", {
+          command: (isMac.value ? "" : "& ") + shellArgument(mcpCommand.value),
+        }),
+      },
       {
         kind: "kv",
         label: t("help.invokeToolsLabel"),
@@ -244,12 +294,11 @@ const helpSections = computed<{ id: string; title: string; group?: string; block
 const mcpLoading = ref(false);
 const restoreConfirmOpen = ref(false);
 const restoring = ref(false);
-const mcpCommand = ref("icydog-desktop");
 const expandedMcpGuide = ref<string | null>(null);
 const storePath = computed(() => {
   const dir = store.stateDir;
-  if (!dir) return "";
-  const sep = dir.includes("\\") ? "\\" : "/";
+  if (!dir) return t("status.unavailable");
+  const sep = isMac.value ? "/" : "\\";
   return `${dir.replace(/[\\/]+$/, "")}${sep}store`;
 });
 const languageLabel = computed(() => (locale.value === "zh" ? "中文" : "English"));
@@ -364,6 +413,7 @@ const directTargetAction = computed<{ label: string; run: () => Promise<void> } 
         const ok = await store.runAction(
           () => bindAgentConfig(target.item.id.replace("agent:", ""), source.item.name),
           t("toast.bound"),
+          { agentId: target.item.id },
         );
         if (ok) closeMenus();
       },
@@ -393,6 +443,7 @@ function syncEdgeHighlight() {
 watch([hoveredNodeId, edges], syncEdgeHighlight, { flush: "post" });
 
 onMounted(async () => {
+  void loadExecutable();
   window.addEventListener("pointerdown", closeMenus);
   window.addEventListener("pointerup", stopConnecting);
   window.addEventListener("keydown", onKeydown);
@@ -416,6 +467,16 @@ onMounted(async () => {
     // ignore when not running inside Tauri
   }
   await store.init();
+});
+
+// Preview IPC returns platform-specific paths, including those in graph nodes.
+// In a native window the selected platform never changes.
+watch(platform, () => {
+  executable.value = "";
+  void loadExecutable();
+  void store.init();
+  if (settingsOpen.value) void loadSelfMcpStatus();
+  if (logsOpen.value) void loadLogs();
 });
 
 onBeforeUnmount(() => {
@@ -454,6 +515,37 @@ async function closeWindow() {
 
 function onKeydown(event: KeyboardEvent) {
   if (event.key === "Escape") closeMenus();
+  if (event.defaultPrevented || event.isComposing || event.altKey) return;
+  if (isMac.value ? !event.metaKey || event.ctrlKey : !event.ctrlKey || event.metaKey) return;
+  if (event.shiftKey && event.key !== "+") return;
+  if (event.target instanceof Element && event.target.closest("input, textarea, select, [contenteditable]")) return;
+  if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
+  switch (event.key.toLowerCase()) {
+    case "o":
+      pointerWorld.value = null;
+      openImportDialog();
+      break;
+    case ",":
+      settingsOpen.value = true;
+      break;
+    case "/":
+      helpOpen.value = true;
+      break;
+    case "+":
+    case "=":
+      zoomInCanvas();
+      break;
+    case "-":
+      zoomOutCanvas();
+      break;
+    case "0":
+      fitCanvasView();
+      break;
+    default:
+      return;
+  }
+  closeMenus();
+  event.preventDefault();
 }
 
 function zoomInCanvas() {
@@ -495,6 +587,16 @@ function openImportDialog() {
   importOpen.value = true;
 }
 
+function onNodeContextMenu({ event, node }: { event: Event; node: { id: string } }) {
+  if (!(event instanceof MouseEvent)) return;
+  event.preventDefault();
+  event.stopPropagation();
+  const { clientX: x, clientY: y } = event;
+  canvasMenu.value = null;
+  pointerWorld.value = toWorldPosition(x, y);
+  actionMenu.value = { x, y, nodeId: node.id };
+}
+
 function onCanvasContextMenu(event: MouseEvent) {
   event.preventDefault();
   event.stopPropagation();
@@ -528,7 +630,7 @@ function stopConnecting() {
 }
 
 function onCanvasPointerDown(event: PointerEvent) {
-  if (event.button !== 0) return;
+  if (event.button !== 0 || (isMac.value && event.ctrlKey)) return;
   const target = event.target as Element | null;
   if (
     target?.closest(
@@ -652,7 +754,7 @@ async function submitImport() {
           },
         }),
       );
-    } else {
+    } else if (!outcome.snapshot.applyErrors?.length) {
       toast.success(t(outcome.updated ? "import.updated" : "import.imported"));
     }
     importOpen.value = false;
@@ -721,6 +823,7 @@ async function submitAddProject() {
     const ok = await store.runAction(
       () => connectConfigToProject(targetConfig, project.trim()),
       t("project.connected"),
+      { project: project.trim(), config: targetConfig },
     );
     if (!ok) store.setPendingAnchor(null);
     if (ok) {
@@ -799,11 +902,6 @@ async function loadSelfMcpStatus() {
     toast.error(localizeError(err));
   } finally {
     mcpLoading.value = false;
-  }
-  try {
-    mcpCommand.value = await selfMcpCommand();
-  } catch {
-    // keep the fallback command name when not running inside Tauri
   }
 }
 
@@ -903,7 +1001,7 @@ args = ["mcp"]`;
       id: "claude-code",
       name: "Claude Code",
       hint: t("settings.mcpGuides.claudeCode"),
-      cli: `claude mcp add icydog -- "${cmd}" mcp`,
+      cli: `claude mcp add icydog -- ${shellArgument(cmd)} mcp`,
       code: mcpServers,
     },
     { id: "kimi-code", name: "Kimi Code", hint: t("settings.mcpGuides.kimiCode"), code: mcpServers },
@@ -911,14 +1009,14 @@ args = ["mcp"]`;
       id: "codex",
       name: "Codex CLI",
       hint: t("settings.mcpGuides.codex"),
-      cli: `codex mcp add icydog -- "${cmd}" mcp`,
+      cli: `codex mcp add icydog -- ${shellArgument(cmd)} mcp`,
       code: codex,
     },
     {
       id: "gemini-cli",
       name: "Gemini CLI",
       hint: t("settings.mcpGuides.geminiCli"),
-      cli: `gemini mcp add --scope user icydog "${cmd}" mcp`,
+      cli: `gemini mcp add --scope user icydog ${shellArgument(cmd)} mcp`,
       code: mcpServers,
     },
     { id: "grok-build", name: "Grok Build", hint: t("settings.mcpGuides.grokBuild"), code: codex },
@@ -1027,6 +1125,7 @@ async function submitConnectAgent() {
     const ok = await store.runAction(
       () => bindAgentConfig(targetId.replace("agent:", ""), configName),
       t("agentConnect.connected"),
+      { agentId: targetId },
     );
     if (ok) {
       agentConnectOpen.value = false;
@@ -1060,10 +1159,21 @@ async function applyEverything() {
   applying.value = true;
   try {
     const report = await applyAll();
-    await store.refresh();
+    const refreshed = await store.refresh();
+    const writeErrorsReported = refreshed !== null && store.snapshot?.applyErrors?.length;
     if (report.errors.length > 0) {
-      toast.error(t("toast.applyErrors", { count: report.errors.length }));
+      if (!writeErrorsReported) toast.error(t("toast.applyErrors", { count: report.errors.length }));
       for (const err of report.errors.slice(0, 3)) toast.error(localizeError(err));
+      return;
+    }
+    if (refreshed === null || writeErrorsReported) return;
+    const pending = store.snapshot?.agents.filter(
+      (agent) => agent.scope === "project" && agent.status === "pending",
+    ).length;
+    if (pending) {
+      toast.warning(t("project.applyPending", { count: pending }), {
+        description: t("project.activationHint"),
+      });
     } else if (report.changed.length > 0) {
       toast.success(t("toast.applied", { count: report.changed.length }));
     } else {
@@ -1099,26 +1209,57 @@ async function checkDoctor() {
 <template>
   <div class="flex h-screen flex-col bg-background text-foreground">
     <header
-      class="flex h-11 select-none items-center justify-between gap-3 border-b border-border pl-4 pr-0"
+      class="app-titlebar flex h-11 shrink-0 select-none items-center justify-between gap-3 border-b border-border pl-4"
+      :class="{ 'native-mac-titlebar': isMac && nativeWindow }"
       data-tauri-drag-region
     >
       <div class="pointer-events-none flex min-w-0 items-center gap-2.5">
-        <span class="flex items-center gap-1.5 text-sm font-semibold tracking-tight">
+        <!-- Native macOS owns its traffic lights. Draw them only in previews. -->
+        <div v-if="isMac && !nativeWindow" class="window-controls mac-controls pointer-events-auto">
+          <button
+            type="button"
+            :aria-label="t('tooltip.close')"
+            :title="t('tooltip.closeToMenuBar')"
+            @click.stop="closeWindow"
+          >
+            <X />
+          </button>
+          <button
+            type="button"
+            :aria-label="t('tooltip.minimize')"
+            :title="t('tooltip.minimize')"
+            @click.stop="minimizeWindow"
+          >
+            <Minus />
+          </button>
+          <button
+            type="button"
+            :aria-label="t('tooltip.fullscreen')"
+            :title="t('tooltip.fullscreen')"
+            @click.stop="toggleMaximizeWindow"
+          >
+            <svg viewBox="0 0 10 10" fill="currentColor" aria-hidden="true">
+              <path d="M1 1h6L1 7zM9 9H3l6-6z" />
+            </svg>
+          </button>
+        </div>
+        <span class="flex shrink-0 items-center gap-1.5 text-sm font-semibold tracking-tight">
           <img :src="logoUrl" alt="" class="size-5 shrink-0 rounded-[4px] object-cover" />
           icydog
         </span>
-        <div v-if="store.stateDir" class="pointer-events-auto flex min-w-0 items-center gap-1">
-          <HintTooltip :content="store.stateDir" side="bottom">
+        <div class="pointer-events-auto flex min-w-0 items-center gap-1">
+          <HintTooltip :content="stateDirLabel" side="bottom">
             <span
               class="pointer-events-auto hidden translate-y-[3px] truncate font-mono text-[11px] text-muted-foreground xl:inline"
             >
-              {{ store.stateDir }}
+              {{ stateDirLabel }}
             </span>
           </HintTooltip>
-          <HintTooltip :content="t('actions.openFolder')" side="bottom">
+          <HintTooltip :content="openFolderLabel()" side="bottom">
             <button
               type="button"
-              :aria-label="t('actions.openFolder')"
+              :aria-label="openFolderLabel()"
+              :disabled="!store.stateDir"
               class="pointer-events-auto flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
               @click.stop="revealStateDir"
             >
@@ -1127,8 +1268,8 @@ async function checkDoctor() {
           </HintTooltip>
         </div>
       </div>
-      <div class="flex h-full items-center gap-2">
-        <div class="flex items-center gap-1.5">
+      <div class="flex h-full shrink-0 items-center gap-3">
+        <div class="app-actions flex items-center gap-1.5">
           <Button
             variant="ghost"
             size="sm"
@@ -1147,43 +1288,50 @@ async function checkDoctor() {
           <Button variant="ghost" size="sm" @click.stop="openLogs">
             <ScrollText class="size-3.5" /> {{ t("actions.logs") }}
           </Button>
-          <Button variant="ghost" size="sm" @click.stop="settingsOpen = true">
+          <Button
+            variant="ghost"
+            size="sm"
+            :title="t('actions.settings') + '  ' + shortcut(',')"
+            @click.stop="settingsOpen = true"
+          >
             <SettingsIcon class="size-3.5" /> {{ t("actions.settings") }}
           </Button>
           <Button size="sm" :disabled="applying" @click="applyEverything">
             <Play class="size-3.5" /> {{ t("actions.apply") }}
           </Button>
         </div>
-        <div class="flex h-full items-center gap-1 pr-2">
+        <div v-if="!isMac" class="window-controls windows-controls flex h-full items-center">
           <HintTooltip :content="t('tooltip.minimize')" side="bottom">
             <button
               type="button"
               :aria-label="t('tooltip.minimize')"
-              class="flex size-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+              class="hover:bg-accent"
               @click.stop="minimizeWindow"
             >
-              <Minus class="size-4" />
+              <svg viewBox="0 0 10 10" aria-hidden="true"><path d="M0 5h10" /></svg>
             </button>
           </HintTooltip>
           <HintTooltip :content="t(isMaximized ? 'tooltip.restore' : 'tooltip.maximize')" side="bottom">
             <button
               type="button"
               :aria-label="t(isMaximized ? 'tooltip.restore' : 'tooltip.maximize')"
-              class="flex size-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+              class="hover:bg-accent"
               @click.stop="toggleMaximizeWindow"
             >
-              <Copy v-if="isMaximized" class="size-3.5" />
-              <Square v-else class="size-3.5" />
+              <svg viewBox="0 0 10 10" aria-hidden="true">
+                <path v-if="isMaximized" d="M.5 2.5h7v7h-7z M2.5 2.5v-2h7v7h-2" />
+                <rect v-else x=".5" y=".5" width="9" height="9" rx=".75" />
+              </svg>
             </button>
           </HintTooltip>
-          <HintTooltip :content="t('tooltip.close')" side="bottom">
+          <HintTooltip :content="t('tooltip.closeToTray')" side="bottom">
             <button
               type="button"
               :aria-label="t('tooltip.close')"
-              class="flex size-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-destructive hover:text-white"
+              class="hover:bg-[#c42b1c] hover:text-white"
               @click.stop="closeWindow"
             >
-              <X class="size-4" />
+              <svg viewBox="0 0 10 10" aria-hidden="true"><path d="m.5.5 9 9m0-9-9 9" /></svg>
             </button>
           </HintTooltip>
         </div>
@@ -1202,6 +1350,8 @@ async function checkDoctor() {
         v-model:nodes="nodes"
         v-model:edges="edges"
         :delete-key-code="null"
+        :multi-selection-key-code="isMac ? 'Meta' : 'Control'"
+        :zoom-activation-key-code="isMac ? 'Meta' : 'Control'"
         :zoom-on-double-click="false"
         :connect-on-click="false"
         :connection-drag-threshold="0"
@@ -1213,6 +1363,7 @@ async function checkDoctor() {
         @connect-start="startConnecting"
         @connect-end="onConnectEnd"
         @node-click="onNodeClick"
+        @node-context-menu="onNodeContextMenu"
         @node-mouse-enter="(e) => hoverNode(e.node.id)"
         @node-mouse-leave="hoverNode(null)"
         @edge-click="(e) => store.selectEdge(e.edge.id)"
@@ -1233,7 +1384,7 @@ async function checkDoctor() {
         </template>
         <Background />
         <Panel position="bottom-left" class="vue-flow__controls">
-          <HintTooltip :content="t('actions.help')" side="right">
+          <HintTooltip :content="t('actions.help') + '  ' + shortcut('/')" side="right">
             <button
               type="button"
               :aria-label="t('actions.help')"
@@ -1244,7 +1395,7 @@ async function checkDoctor() {
             </button>
           </HintTooltip>
           <div class="vue-flow__controls-group">
-            <HintTooltip :content="t('tooltip.zoomIn')" side="right">
+            <HintTooltip :content="t('tooltip.zoomIn') + '  ' + shortcut('+')" side="right">
               <button
                 type="button"
                 :aria-label="t('tooltip.zoomIn')"
@@ -1255,7 +1406,7 @@ async function checkDoctor() {
                 <Plus />
               </button>
             </HintTooltip>
-            <HintTooltip :content="t('tooltip.zoomOut')" side="right">
+            <HintTooltip :content="t('tooltip.zoomOut') + '  ' + shortcut('−')" side="right">
               <button
                 type="button"
                 :aria-label="t('tooltip.zoomOut')"
@@ -1266,7 +1417,7 @@ async function checkDoctor() {
                 <Minus />
               </button>
             </HintTooltip>
-            <HintTooltip :content="t('tooltip.fitView')" side="right">
+            <HintTooltip :content="t('tooltip.fitView') + '  ' + shortcut('0')" side="right">
               <button
                 type="button"
                 :aria-label="t('tooltip.fitView')"
@@ -1278,22 +1429,30 @@ async function checkDoctor() {
             </HintTooltip>
           </div>
         </Panel>
-        <MiniMap pannable zoomable aria-label="" />
+        <MiniMap
+          :width="minimapWidth"
+          :height="Math.round(minimapWidth * 0.75)"
+          pannable
+          zoomable
+          aria-label=""
+        />
       </VueFlow>
 
       <div
         v-if="store.snapshot && store.snapshot.packages.length === 0"
         class="pointer-events-none absolute inset-0 flex items-center justify-center bg-muted/40"
       >
-        <div class="text-base font-medium text-foreground/85">{{ t("canvas.emptyHint") }}</div>
+        <div class="text-base font-medium text-foreground/85">
+          {{ t(isMac ? "canvas.emptyHintMac" : "canvas.emptyHint") }}
+        </div>
       </div>
     </main>
 
     <!-- Canvas context menu -->
     <div
       v-if="canvasMenu"
-      class="fixed z-50 min-w-[168px] rounded-md border border-border bg-popover p-1 text-popover-foreground shadow-md"
-      :style="menuStyle(canvasMenu, 176, 52)"
+      class="fixed z-50 w-[208px] rounded-md border border-border bg-popover p-1 text-popover-foreground shadow-md"
+      :style="menuStyle(canvasMenu, 208, 52)"
       @pointerdown.stop
       @click.stop
       @contextmenu.prevent
@@ -1304,6 +1463,7 @@ async function checkDoctor() {
         @click="openImportDialog"
       >
         <Plus class="size-3.5" /> {{ t("canvas.addPackage") }}
+        <kbd class="ml-auto font-sans text-xs text-muted-foreground">{{ shortcut("O") }}</kbd>
       </button>
     </div>
 
@@ -1478,7 +1638,7 @@ async function checkDoctor() {
               <Input
                 v-model="projectForm.project"
                 class="flex-1"
-                :placeholder="t('project.pathPlaceholder')"
+                :placeholder="isMac ? '/Users/you/work/my-project' : 'D:\\work\\my-project'"
               />
               <Button type="button" variant="outline" size="sm" @click="pickProjectFolder">
                 <FolderOpen class="size-3.5" /> {{ t("project.pickFolder") }}
@@ -1590,7 +1750,7 @@ async function checkDoctor() {
         <div class="min-h-0 flex-1 space-y-6 overflow-y-auto p-5">
           <section class="space-y-2.5">
             <h3 class="text-xs font-semibold tracking-wide text-foreground">
-              {{ t("settings.interface") }}
+              {{ t("settings.general") }}
             </h3>
             <div class="divide-y divide-border rounded-md border border-border bg-muted/20 px-3">
               <div class="flex items-center justify-between gap-3 py-2.5">
@@ -1617,6 +1777,28 @@ async function checkDoctor() {
                     <SelectItem value="light">{{ t("settings.themeLight") }}</SelectItem>
                   </SelectContent>
                 </Select>
+              </div>
+              <div class="space-y-1 py-2.5">
+                <div class="flex items-center justify-between gap-2">
+                  <div class="flex flex-wrap items-baseline gap-x-2">
+                    <span class="text-sm font-medium">{{ t("settings.configCenter") }}</span>
+                    <span v-if="stateDirDetails" class="text-[11px] text-muted-foreground">
+                      {{ stateDirDetails }}
+                    </span>
+                  </div>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    class="h-7 shrink-0 px-2 text-xs"
+                    :disabled="!store.stateDir"
+                    :title="openFolderLabel()"
+                    @click="revealStateDir"
+                  >
+                    <FolderOpen class="size-3.5" />
+                    {{ t("actions.openFolder") }}
+                  </Button>
+                </div>
+                <div class="select-text break-all font-mono text-xs leading-relaxed">{{ stateDirLabel }}</div>
               </div>
             </div>
           </section>
@@ -1734,7 +1916,7 @@ async function checkDoctor() {
                     <div v-if="guide.cli" class="space-y-1">
                       <div class="flex items-center justify-between gap-2">
                         <span class="text-[10px] font-medium text-muted-foreground">
-                          {{ t("settings.mcpCli") }}
+                          {{ t("settings.mcpCli") }} · {{ isMac ? "zsh" : "PowerShell" }}
                         </span>
                         <button
                           type="button"
@@ -1770,8 +1952,8 @@ async function checkDoctor() {
                   </div>
                 </div>
               </div>
-              <p class="border-t border-border bg-muted/20 px-3 py-2 text-[11px] leading-relaxed text-muted-foreground">
-                {{ t("settings.mcpNote") }}
+              <p class="border-t border-border bg-muted/20 px-3 py-2 text-[11px] leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">
+                {{ t("settings.mcpNote", { dir: stateDirLabel }) }}
               </p>
             </details>
             <p class="text-[11px] leading-relaxed text-muted-foreground">
@@ -1959,7 +2141,9 @@ async function checkDoctor() {
                 <button
                   type="button"
                   class="flex w-full items-start gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-left font-mono text-[11px] break-all text-foreground transition-colors hover:bg-accent"
+                  :title="openFolderLabel()"
                   @click="openStoreFolder"
+                  :disabled="!store.stateDir"
                 >
                   <FolderOpen class="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
                   <span class="min-w-0 break-all">{{ storePath }}</span>
@@ -1976,6 +2160,61 @@ async function checkDoctor() {
 </template>
 
 <style>
+.app-titlebar {
+  font-family: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
+}
+html[data-platform="macos"] .app-titlebar {
+  padding-right: 14px;
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", system-ui, sans-serif;
+}
+.app-titlebar.native-mac-titlebar {
+  /* The native overlay's last control ends at x=70. */
+  padding-left: 86px;
+}
+.windows-controls button {
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 100%;
+  cursor: default;
+  transition: background-color 100ms, color 100ms;
+}
+.windows-controls svg {
+  width: 10px;
+  height: 10px;
+  stroke: currentColor;
+  fill: none;
+}
+.mac-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-right: 5px;
+  flex-shrink: 0;
+}
+.mac-controls button {
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  color: rgb(0 0 0 / 60%);
+  box-shadow: inset 0 0 0 0.5px rgb(0 0 0 / 17%);
+  cursor: default;
+}
+.mac-controls button:nth-child(1) { background-color: #ff5f57; }
+.mac-controls button:nth-child(2) { background-color: #febc2e; }
+.mac-controls button:nth-child(3) { background-color: #28c840; }
+.mac-controls svg {
+  width: 10px;
+  height: 10px;
+  stroke-width: 3;
+  opacity: 0;
+}
+.mac-controls:is(:hover, :focus-within) svg {
+  opacity: 1;
+}
+
 .vue-flow__node {
   border: none;
   background: transparent;

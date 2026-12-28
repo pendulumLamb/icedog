@@ -34,7 +34,8 @@ import {
   type PackageNode,
 } from "@/api";
 import { useGraphStore } from "@/stores/graph";
-import { agentDisplayLabel, localizeError, t } from "@/lib/i18n";
+import { agentDisplayLabel, localizeError, openFolderLabel, t } from "@/lib/i18n";
+import { agentStatusLabel, projectClientsLabel } from "@/lib/agentStatus";
 import AgentLogo from "@/components/AgentLogo.vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -203,23 +204,6 @@ function groupConfigsByKind(configs: ConfigNode[]) {
   }));
 }
 
-function agentStatusLabel(item: AgentNode) {
-  switch (item.status) {
-    case "ok":
-      return t("status.ok");
-    case "missing":
-      return t("status.missing");
-    case "drifted":
-      return t("status.drifted");
-    case "conflict":
-      return t("status.conflict");
-    case "empty":
-      return item.configs.length === 0 ? t("status.unbound") : t("status.empty");
-    default:
-      return item.status;
-  }
-}
-
 const boundConfigGroups = computed(() => groupConfigsByKind(agentBoundConfigs.value));
 const bindableConfigGroups = computed(() => groupConfigsByKind(agentBindableConfigs.value));
 
@@ -325,7 +309,7 @@ async function toggleConfigSkill(skill: string, enabled: boolean) {
 }
 
 async function bindConfigToAgent(agentId: string, config: string) {
-  await store.runAction(() => bindAgentConfig(agentId, config), t("toast.bound"));
+  await store.runAction(() => bindAgentConfig(agentId, config), t("toast.bound"), { agentId });
 }
 
 async function unbindConfig(agentId: string, config: string) {
@@ -383,6 +367,7 @@ async function checkPackageUpdateAction() {
   try {
     const outcome = await checkPackageUpdate(name);
     store.applySnapshot(outcome.snapshot);
+    if (outcome.snapshot.applyErrors?.length) return;
     if (outcome.updated) {
       toast.success(t("package.updatedToast", { name }));
     } else {
@@ -629,6 +614,9 @@ async function removeApplyEdge() {
                   <div class="truncate text-[11px] text-muted-foreground">
                     {{ project.target }}
                   </div>
+                  <div class="text-[11px]" :class="project.status === 'pending' ? 'text-amber-700 dark:text-amber-400' : 'text-muted-foreground'">
+                    {{ projectClientsLabel(project) }}
+                  </div>
                 </div>
                 <Button
                   size="xs"
@@ -656,12 +644,13 @@ async function removeApplyEdge() {
             <div class="flex items-center justify-between rounded-md border border-border px-3 py-2.5">
               <div>
                 <div class="text-sm font-medium">{{ t("inspector.status") }}</div>
-                <div v-if="nodeData.item.message" class="text-xs text-muted-foreground">
+                <div v-if="nodeData.item.message && nodeData.item.status !== 'pending'" class="text-xs text-muted-foreground">
                   {{ nodeData.item.message }}
                 </div>
               </div>
               <Badge
                 :variant="nodeData.item.status === 'conflict' ? 'destructive' : 'secondary'"
+                :class="{ 'text-amber-700 dark:text-amber-400': nodeData.item.status === 'pending' }"
               >
                 {{ agentStatusLabel(nodeData.item) }}
               </Badge>
@@ -677,15 +666,20 @@ async function removeApplyEdge() {
                   variant="ghost"
                   size="icon-xs"
                   class="shrink-0"
-                  :aria-label="t('inspector.openTarget')"
-                  :title="t('inspector.openTarget')"
+                  :aria-label="openFolderLabel()"
+                  :title="openFolderLabel()"
                   @click="openWriteTarget"
                 >
                   <FolderOpen class="size-3.5" />
                 </Button>
               </div>
-              <div v-if="nodeData.item.scope === 'project'" class="text-[11px] text-muted-foreground">
-                {{ t("inspector.projectAllClients") }}
+              <div v-if="nodeData.item.scope === 'project'" class="space-y-1 text-[11px] leading-relaxed text-muted-foreground">
+                <p v-if="nodeData.item.projectClients?.length" class="font-medium text-foreground">
+                  {{ t("inspector.projectClients", { clients: projectClientsLabel(nodeData.item) }) }}
+                </p>
+                <p v-else-if="nodeData.item.status === 'pending' || nodeData.item.status === 'empty'">
+                  {{ t("project.activationHint") }}
+                </p>
               </div>
             </div>
 

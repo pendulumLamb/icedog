@@ -108,30 +108,53 @@ fn load_detected(env: &AdapterEnv) -> Result<State> {
     Ok(state)
 }
 
+fn apply_to_report(
+    env: &AdapterEnv,
+    state: &State,
+    id: &str,
+    agent: &Agent,
+    previous_self: Option<&serde_json::Value>,
+    report: &mut ApplyReport,
+) {
+    match adapters::apply_agent_with_previous_self(env, state, agent, previous_self) {
+        Ok(result) => {
+            report.changed.extend(
+                result
+                    .changed
+                    .into_iter()
+                    .map(|item| format!("{id}: {item}")),
+            );
+            report
+                .errors
+                .extend(result.errors.into_iter().map(|err| format!("{id}: {err}")));
+        }
+        Err(err) => report.errors.push(format!("{id}: {err}")),
+    }
+}
+
 fn apply_all_state(
     env: &AdapterEnv,
     state: &State,
     previous_self: Option<&serde_json::Value>,
 ) -> ApplyReport {
-    let mut changed = Vec::new();
-    let mut errors = Vec::new();
+    let mut report = ApplyReport {
+        changed: Vec::new(),
+        errors: Vec::new(),
+    };
     for (id, agent) in &state.agents {
-        match adapters::apply_agent_with_previous_self(env, state, agent, previous_self) {
-            Ok(items) => {
-                for item in items {
-                    changed.push(format!("{id}: {item}"));
-                }
-            }
-            Err(err) => errors.push(format!("{id}: {err}")),
-        }
+        apply_to_report(env, state, id, agent, previous_self, &mut report);
     }
-    if !changed.is_empty() || !errors.is_empty() {
-        tracing::info!("apply: {} changed, {} errors", changed.len(), errors.len());
+    if !report.changed.is_empty() || !report.errors.is_empty() {
+        tracing::info!(
+            "apply: {} changed, {} errors",
+            report.changed.len(),
+            report.errors.len()
+        );
     }
-    for error in &errors {
+    for error in &report.errors {
         tracing::warn!("apply error: {error}");
     }
-    ApplyReport { changed, errors }
+    report
 }
 
 /// 保存 state 后按需 apply：调用方必须持有 state 锁，保证“保存 + 写入 Agent 产物”原子串行。
@@ -655,7 +678,9 @@ fn build_graph(env: &AdapterEnv, state: &State) -> Result<GraphSnapshot> {
     }
 
     for (agent_id, agent) in &state.agents {
-        let (status, message) = adapters::inspect_agent(env, state, agent);
+        let mut project_clients = Vec::new();
+        let (status, message) =
+            adapters::inspect_agent_with_clients(env, state, agent, &mut project_clients);
         let label_suffix = match agent.scope {
             AgentScope::Global => "全局".to_string(),
             AgentScope::Project => agent
@@ -678,6 +703,7 @@ fn build_graph(env: &AdapterEnv, state: &State) -> Result<GraphSnapshot> {
             scope: agent.scope,
             target: agent.target.clone(),
             write_target,
+            project_clients,
             configs: agent.configs.clone(),
             status: status.clone(),
             message,
@@ -1434,14 +1460,7 @@ pub fn apply_agent_by_id(env: &AdapterEnv, agent_id: &str) -> Result<ApplyReport
             changed: Vec::new(),
             errors: Vec::new(),
         };
-        match adapters::apply_agent(env, state, agent) {
-            Ok(items) => {
-                for item in items {
-                    report.changed.push(format!("{agent_id}: {item}"));
-                }
-            }
-            Err(err) => report.errors.push(format!("{agent_id}: {err}")),
-        }
+        apply_to_report(env, state, agent_id, agent, None, &mut report);
         Ok(report)
     })
 }

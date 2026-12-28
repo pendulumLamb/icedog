@@ -1,13 +1,30 @@
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 
-const tray = new URLSearchParams(location.search).get("view") === "tray";
+const query = new URLSearchParams(location.search);
+const tray = query.get("view") === "tray";
+let os = query.get("os");
+if (os !== "windows" && os !== "macos") {
+  os = /Mac/i.test(navigator.platform || navigator.userAgent) ? "macos" : "windows";
+}
+window.__ICYDOG_PREVIEW__ = true;
+window.addEventListener("icydog:platform", (event) => {
+  const next: unknown = (event as CustomEvent).detail;
+  if (next === "windows" || next === "macos") os = next;
+});
+function stateDir() {
+  return os === "macos" ? "/Users/you/.icydog-dev" : "C:\\Users\\you\\.icydog-dev";
+}
 mockWindows(tray ? "tray" : "main");
 const emptyGraph = { packages: [], configs: [], agents: [], edges: [], diagnostics: [] };
 const emptyReport = { changed: [], errors: [] };
 mockIPC((cmd) => {
   switch (cmd) {
+    case "desktop_platform":
+      return os;
     case "get_state_dir":
-      return ".icydog-dev";
+      return stateDir();
+    case "get_state_info":
+      return { path: stateDir(), debug: true, overridden: false };
     case "load_layout":
       return {};
     case "get_graph":
@@ -18,7 +35,9 @@ mockIPC((cmd) => {
     case "register_self_mcp":
       return [];
     case "self_mcp_command":
-      return "icydog-desktop";
+      return os === "macos"
+        ? "/Applications/icydog.app/Contents/MacOS/icydog-desktop"
+        : "C:\\Users\\you\\AppData\\Local\\icydog\\icydog-desktop.exe";
     case "apply_all":
       return emptyReport;
     case "doctor":
