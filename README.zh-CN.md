@@ -81,10 +81,10 @@ icydog 只读取 Codex 用户级配置 `$CODEX_HOME/config.toml`（默认 `~/.co
 
 | 平台 | 架构 | 安装包 |
 | --- | --- | --- |
-| Windows | x64 | [`icydog_0.1.4_x64-setup.exe`](https://icydog.wylong.uno/download/v0.1.4/icydog_0.1.4_x64-setup.exe) |
-| macOS | Universal（Apple Silicon + Intel） | [`icydog_0.1.4_universal.dmg`](https://icydog.wylong.uno/download/v0.1.4/icydog_0.1.4_universal.dmg) |
+| Windows | x64 | [`icydog_0.1.5_x64-setup.exe`](https://icydog.wylong.uno/download/v0.1.5/icydog_0.1.5_x64-setup.exe) |
+| macOS | Universal（Apple Silicon + Intel） | [`icydog_0.1.5_universal.dmg`](https://icydog.wylong.uno/download/v0.1.5/icydog_0.1.5_universal.dmg) |
 
-SHA-256 校验和：[`SHA256SUMS.txt`](https://icydog.wylong.uno/download/v0.1.4/SHA256SUMS.txt)。
+SHA-256 校验和：[`SHA256SUMS.txt`](https://icydog.wylong.uno/download/v0.1.5/SHA256SUMS.txt)。
 
 > 当前安装包未签名。Windows 如遇 SmartScreen 提示请选择「更多信息 → 仍要运行」；macOS 请右键应用选择「打开」，或执行 `xattr -dr com.apple.quarantine /Applications/icydog.app`。
 
@@ -126,6 +126,8 @@ cd apps/desktop && pnpm build
 4. **刷新接管已有内容**：点击刷新，将全局 Agent 目录里已有的 skill / MCP 导入为包与配置；已有的托管产物会幂等校正。
 
 在 Windows 安装完成页勾选启动选项后点击「完成」即可打开 icydog。导入、更新与刷新调用的辅助命令在后台运行。「更新包」会拉取最新内容并同步绑定的 Agent，仅适用于仓库和可访问的独立本地源目录。「诊断」只检查，不写入客户端配置。点击「重新应用并复查」才会同步启用的配置并显示剩余问题。
+
+刷新会修复重叠或反向连接的布局，也可点击「重新排列节点」恢复三列。停用 MCP 配置会保留绑定并移除客户端文件中的托管条目。若已打开的客户端仍显示旧工具，请重新连接 MCP 或重启客户端。刷新会跳过 Codex 桌面端内置的 `node_repl`，旧版误接管且来源和内容均可核实的独占条目将交还 Codex。
 
 ## 卸载 icydog
 

@@ -3,13 +3,51 @@ import { MarkerType, type Edge, type Node } from "@xyflow/vue";
 import type { GraphSnapshot, LayoutData } from "@/api";
 
 const NODE_SEP = 56;
-const AGENT_RANK_EXTRA = 80;
+const COLUMN_GAP = 240;
 
 const SIZES: Record<string, { width: number; height: number }> = {
   package: { width: 224, height: 90 },
   config: { width: 236, height: 78 },
   agent: { width: 224, height: 78 },
 };
+
+// Dagre can put a short chain in a different rank than other nodes of
+// the same kind. Use its vertical ordering, but keep the three lanes fixed.
+const COLUMN_X: Record<string, number> = {
+  package: 40,
+  config: 40 + SIZES.package.width + COLUMN_GAP,
+  agent: 40 + SIZES.package.width + SIZES.config.width + COLUMN_GAP * 2 + 80,
+};
+
+type Point = { x: number; y: number };
+
+function needsArrangement(
+  nodes: Node[],
+  edges: GraphSnapshot["edges"],
+  saved: Record<string, Point>,
+) {
+  // Mixing viewport-centered additions with a previous layout can put a
+  // configuration behind its agents. Repair partial and broken saved layouts.
+  const rects = new Map<string, { left: number; top: number; right: number; bottom: number }>();
+  for (const node of nodes) {
+    const p = saved[node.id];
+    if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.y)) return true;
+    const size = SIZES[node.type ?? "package"];
+    rects.set(node.id, { left: p.x, top: p.y, right: p.x + size.width, bottom: p.y + size.height });
+  }
+  for (const edge of edges) {
+    if (rects.get(edge.source)!.right + 16 > rects.get(edge.target)!.left) return true;
+  }
+  const ordered = [...rects.values()].sort((a, b) => a.top - b.top);
+  for (let i = 0; i < ordered.length; i++) {
+    const a = ordered[i];
+    for (let j = i + 1; j < ordered.length && ordered[j].top < a.bottom; j++) {
+      const b = ordered[j];
+      if (a.left < b.right && a.right > b.left) return true;
+    }
+  }
+  return false;
+}
 
 export interface ViewportView {
   x: number;
@@ -31,16 +69,16 @@ export function buildFlowGraph(
   viewport: ViewportView,
   anchor: NewNodeAnchor | null = null,
   relayout = false,
-): { nodes: Node[]; edges: Edge[] } {
+): { nodes: Node[]; edges: Edge[]; arranged: boolean } {
   if (snapshot.packages.length === 0) {
-    return { nodes: [], edges: [] };
+    return { nodes: [], edges: [], arranged: false };
   }
   const g = new dagre.graphlib.Graph();
   g.setDefaultEdgeLabel(() => ({}));
   g.setGraph({
     rankdir: "LR",
     nodesep: NODE_SEP,
-    ranksep: 240,
+    ranksep: COLUMN_GAP,
     edgesep: 28,
     marginx: 40,
     marginy: 40,
@@ -111,20 +149,17 @@ export function buildFlowGraph(
   // dagre's BK positioning spreads some columns to align edges, leaving
   // uneven vertical gaps; repack each rank tightly around the same center.
   const positions = new Map<string, { x: number; y: number }>();
-  const columns = new Map<number, Array<{ id: string; y: number; height: number }>>();
+  const columns = new Map<string, Array<{ id: string; y: number; height: number }>>();
   let minTop = Infinity;
   let maxBottom = -Infinity;
   for (const node of nodeDefs) {
     const pos = g.node(node.id);
     if (!pos) continue;
-    positions.set(node.id, {
-      x: pos.x + (node.type === "agent" ? AGENT_RANK_EXTRA : 0),
-      y: pos.y,
-    });
-    const height = (SIZES[node.type ?? "package"] ?? SIZES.package).height;
+    const key = node.type ?? "package";
+    const { width, height } = SIZES[key];
+    positions.set(node.id, { x: COLUMN_X[key] + width / 2, y: pos.y });
     minTop = Math.min(minTop, pos.y - height / 2);
     maxBottom = Math.max(maxBottom, pos.y + height / 2);
-    const key = Math.round(pos.x);
     const column = columns.get(key) ?? [];
     column.push({ id: node.id, y: pos.y, height });
     columns.set(key, column);
@@ -142,7 +177,12 @@ export function buildFlowGraph(
   }
 
   const configById = new Map(snapshot.configs.map((c) => [c.id, c]));
-  const savedPositions = relayout ? {} : (layout.nodes ?? {});
+  const cached = layout.nodes ?? {};
+  const arranged = relayout || (
+    !anchor && nodeDefs.some((node) => cached[node.id]) &&
+    needsArrangement(nodeDefs, visibleEdges, cached)
+  );
+  const savedPositions = arranged ? {} : cached;
 
   const nodes: Node[] = nodeDefs.map((node) => {
     const saved = savedPositions[node.id];
@@ -161,7 +201,7 @@ export function buildFlowGraph(
   // user's zoom or pan. A full relayout keeps the dagre origin instead and
   // lets the caller fit the view.
   const newNodes = nodes.filter((node) => !savedPositions[node.id]);
-  if (!relayout && newNodes.length > 0) {
+  if (!arranged && newNodes.length > 0) {
     let minX = Infinity;
     let minY = Infinity;
     let maxX = -Infinity;
@@ -222,5 +262,5 @@ export function buildFlowGraph(
     };
   });
 
-  return { nodes, edges };
+  return { nodes, edges, arranged };
 }
