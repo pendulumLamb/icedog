@@ -3532,7 +3532,11 @@ fn interrupted_archive_resumes_without_touching_clients_again() {
 
 #[test]
 fn uninstall_verifies_each_dsh_profile_independently() {
-    let (_tmp, env) = make_env();
+    // macOS temp paths can pass through /var -> /private/var. Use the
+    // physical fixture root, just as the artifact ownership tests do.
+    let tmp = tempfile::tempdir().unwrap();
+    let root = icydog_core::store::path_string(&tmp.path().canonicalize().unwrap());
+    let env = AdapterEnv::for_test(std::path::Path::new(&root));
     fs::create_dir_all(env.real_home.join(".dsh")).unwrap();
     let profile = |name: &str| {
         env.home
