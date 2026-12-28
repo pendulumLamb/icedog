@@ -44,10 +44,10 @@ skill 通过目录链接分发到各客户端；MCP 合并写入各客户端原�
 - **原子配置** — 一个配置只对应一个包，可启用/停用，可绑定多个 Agent。skill 配置可逐个开关具体 skill；MCP 包只有一个与包同名的配置。
 - **可视化控制台** — Tauri v2 + Vue 3 桌面端把包、配置、Agent 画成节点连线图。从节点尾巴拖线即可绑定，右侧抽屉查看状态，apply 后实时看到托管产物变化；外部修改 `state.toml` 时画布自动刷新。
 - **支持 13 个 Agent** — Claude Code、Kimi Code、Codex、Gemini CLI、Grok Build、OpenCode、Hermes Agent、Pi、MiniMax Code、DeepSeek Harness、Antigravity、Oh My Pi、ZCode；按客户端原生格式写入 JSON、JSONC、TOML、YAML 或 DeepSeek Harness profile。
-- **接管已有配置** — 点击刷新会重新检测本机全局 Agent，把已有全局 skill 与 MCP 条目导入为包和配置，并按 `.skill-lock.json`、GitHub 仓库内容或名称前缀归类 skill；MCP 条目通过 npm / PyPI 元数据反查来源仓库。含 Git 元数据、链接或无法读取内容的 skill 留在原处。
+- **接管已有配置** — 已绑定的 Agent 按指令调用 `refresh`，检查所有检测到的本机全局 Agent，把已有全局 skill 与 MCP 条目导入为包和配置，并按 `.skill-lock.json`、GitHub 仓库内容或名称前缀归类 skill；MCP 条目通过 npm / PyPI 元数据反查来源仓库。含 Git 元数据、链接或无法读取内容的 skill 留在原处。
 - **项目级 Agent** — 一个项目只需绑定一次配置。Claude Code 和 Kimi Code 需各自打开过该目录，Codex 则需你明确信任该项目。
 - **只动托管内容** — 已有同名非托管条目绝不覆盖，记为 `conflict`。apply 幂等并清理多余的托管产物；托管内容没变化时不重写配置文件，未托管条目、注释和其他字段原样保留。
-- **内置 MCP 服务** — 桌面端默认在启动时把自身注册为保留的 `icydog` MCP 包，Agent 可通过 MCP 查询状态、导入包、管理绑定、刷新、应用和诊断。若手动修改过 `icydog` 条目（包括添加环境变量），则保留原条目并提示冲突。
+- **内置 MCP 服务** — 通过「整理指南」选择要绑定 icydog MCP 的 Agent。手动更改过的同名条目会保留并提示冲突。
 - **CLI 能力对齐** — 所有操作只在 `crates/core` 实现一次，桌面端、`icydog` CLI 与 MCP 工具共享同一份逻辑与文件锁。
 - **插件开关与配置还原** — 在 Agent 抽屉中启停受支持的原生插件。设置里的「还原所有配置」会将已分发的 Skill 保留为实体目录，并移除托管 MCP 条目。「卸载前清理」会在原客户端恢复接管前的内容和插件原有的启停状态，移除后来分发的配置。
 
@@ -81,10 +81,10 @@ icydog 只读取 Codex 用户级配置 `$CODEX_HOME/config.toml`（默认 `~/.co
 
 | 平台 | 架构 | 安装包 |
 | --- | --- | --- |
-| Windows | x64 | [`icydog_0.1.5_x64-setup.exe`](https://icydog.wylong.uno/download/v0.1.5/icydog_0.1.5_x64-setup.exe) |
-| macOS | Universal（Apple Silicon + Intel） | [`icydog_0.1.5_universal.dmg`](https://icydog.wylong.uno/download/v0.1.5/icydog_0.1.5_universal.dmg) |
+| Windows | x64 | [`icydog_0.1.6_x64-setup.exe`](https://icydog.wylong.uno/download/v0.1.6/icydog_0.1.6_x64-setup.exe) |
+| macOS | Universal（Apple Silicon + Intel） | [`icydog_0.1.6_universal.dmg`](https://icydog.wylong.uno/download/v0.1.6/icydog_0.1.6_universal.dmg) |
 
-SHA-256 校验和：[`SHA256SUMS.txt`](https://icydog.wylong.uno/download/v0.1.5/SHA256SUMS.txt)。
+SHA-256 校验和：[`SHA256SUMS.txt`](https://icydog.wylong.uno/download/v0.1.6/SHA256SUMS.txt)。
 
 > 当前安装包未签名。Windows 如遇 SmartScreen 提示请选择「更多信息 → 仍要运行」；macOS 请右键应用选择「打开」，或执行 `xattr -dr com.apple.quarantine /Applications/icydog.app`。
 
@@ -120,14 +120,16 @@ cd apps/desktop && pnpm build
 | Windows | `%USERPROFILE%\.icydog` | 文件资源管理器 | PowerShell |
 | macOS | `~/.icydog` | 访达 | 终端 |
 
-1. **启动 icydog**：自动探测本机全局 Agent，并把自身注册为 `icydog` MCP 服务。
-2. **添加包**：右键画布可导入本地目录、GitHub 仓库或启动命令；内容统一存到 `~/.icydog/store/`。
-3. **建配置并连线**：创建原子配置，从配置节点拖线到全局 Agent 或项目目录，建立 `apply` 关系。
-4. **刷新接管已有内容**：点击刷新，将全局 Agent 目录里已有的 skill / MCP 导入为包与配置；已有的托管产物会幂等校正。
+1. **绑定 Agent**。打开「整理指南」，在目标全局 Agent 旁点击「绑定」。首次绑定或升级后，完全退出并重新打开该客户端。
+2. **复制整理指令**，粘贴到已绑定的 Agent 对话中并发送。「请调用 icydog 的 `refresh` 工具，整理本机所有已检测到的全局 Agent 的 Skill 和 MCP，并列出新增项和冲突。」画布会自动更新。「应用」只同步现有绑定。
+3. **添加包**：右键画布可导入本地目录、GitHub 仓库或启动命令；内容统一存到 `~/.icydog/store/`。
+4. **建配置并连线**：创建原子配置，从配置节点拖线到全局 Agent 或项目目录，建立 `apply` 关系。
 
-在 Windows 安装完成页勾选启动选项后点击「完成」即可打开 icydog。导入、更新与刷新调用的辅助命令在后台运行。「更新包」会拉取最新内容并同步绑定的 Agent，仅适用于仓库和可访问的独立本地源目录。「诊断」只检查，不写入客户端配置。点击「重新应用并复查」才会同步启用的配置并显示剩余问题。
+Codex 会检查 `~/.agents/skills/` 和 `$CODEX_HOME/skills/`（默认 `~/.codex/skills/`）。共享 Skill 在原目录建链。内置项、隐藏目录、链接和两个目录中的同名冲突都会跳过。
 
-刷新会修复重叠或反向连接的布局，也可点击「重新排列节点」恢复三列。停用 MCP 配置会保留绑定并移除客户端文件中的托管条目。若已打开的客户端仍显示旧工具，请重新连接 MCP 或重启客户端。刷新会跳过 Codex 桌面端内置的 `node_repl`，旧版误接管且来源和内容均可核实的独占条目将交还 Codex。
+在 Windows 安装完成页勾选启动选项后点击「完成」即可打开 icydog。导入、更新与整理调用的辅助命令在后台运行。「更新包」会拉取最新内容并同步绑定的 Agent，仅适用于仓库和可访问的独立本地源目录。「诊断」只检查，不写入客户端配置。点击「重新应用并复查」才会同步启用的配置并显示剩余问题。
+
+整理会修复重叠或反向连接的布局，也可点击「重新排列节点」恢复三列。停用 MCP 配置会保留绑定并移除客户端文件中的托管条目。若已打开的客户端仍显示旧工具，请重新连接 MCP 或重启客户端。整理会跳过 Codex 桌面端内置的 `node_repl`，旧版误接管且来源和内容均可核实的独占条目将交还 Codex。
 
 ## 卸载 icydog
 
@@ -136,15 +138,15 @@ cd apps/desktop && pnpm build
 - **Windows** — 在系统「设置 → 应用 → 已安装的应用」中卸载 icydog。卸载程序会在确认后先清理配置，再移除应用。就地更新或重装会跳过清理。
 - **macOS** — 在 icydog 中打开「设置 → 卸载前清理 → 查看卸载前清理选项」，选择「清理并退出」。等应用退出后，在访达的「应用程序」中将 `icydog.app` 移到废纸篓。直接拖到废纸篓会跳过清理。
 
-清理会将「刷新」接管的 Skill 和 MCP 条目恢复到原来的全局客户端，清空绑定，并移除全局和项目中的托管 Skill 链接、MCP 条目（包括 icydog 自身注册）及带标记的 Git 排除规则。
+清理会将Agent 整理时接管的 Skill 和 MCP 条目恢复到原来的全局客户端，清空绑定，并移除全局和项目中的托管 Skill 链接、MCP 条目（包括 icydog 自身注册）及带标记的 Git 排除规则。
 
 从 v0.1.3 起，清理时会将通过 icydog 启停过的原生插件恢复到首次切换前的状态。已移除或已恢复原状态的插件会跳过，清理不会删除插件。
 
-清理 DeepSeek Harness 时，icydog 会逐个核对各份配置文件。若同名服务的设置不同，或某份文件缺少该条目，刷新时会保留原配置，不接管该服务。
+清理 DeepSeek Harness 时，icydog 会逐个核对各份配置文件。若同名服务的设置不同，或某份文件缺少该条目，整理时会保留原配置，不接管该服务。
 
 **卸载后如需继续使用通过 icydog 新增的 Skill 和 MCP，请在各客户端自行配置。**
 
-清理完成后，icydog 会在配置中心的 `uninstalled-<时间戳>/` 子目录中保留本地备份。重装后，原有的包、配置、项目和绑定不会自动回到画布，MCP 自动注册也会暂停。要再次使用 icydog，请在设置中手动注册 MCP 并重新配置。
+清理后，配置中心的 `uninstalled-<时间戳>/` 备份不会自动加载。如需重新使用，请打开「整理指南」重新绑定 Agent 并配置。
 
 旧版可能缺少接管记录，只能恢复可核实来源的内容。如遇同名冲突或写入失败，请先解决问题并重试清理，再移除应用。
 
@@ -183,11 +185,10 @@ icydog agent list | add --project <path> | bind <agent-id> <config> | unbind <ag
 icydog apply [--agent <agent-id>]
 icydog status [--json]
 icydog doctor [--fix] [--json]
-icydog refresh
 icydog mcp
 ```
 
-`icydog mcp`（以及 `icydog-desktop mcp`）提供 stdio MCP 服务，工具覆盖状态查看、刷新、导入包、配置管理、绑定、apply 与体检，所有操作与桌面端共用同一把状态锁。
+`icydog mcp` 可启动 stdio 服务。仅已绑定、已启用且客户端条目匹配的全局 Agent 能调用 `refresh`。CLI 不再提供直接整理命令。
 
 ## 文档
 

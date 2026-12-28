@@ -28,16 +28,11 @@ mockIPC((cmd) => {
     case "load_layout":
       return {};
     case "get_graph":
-    case "refresh_agents":
       return emptyGraph;
     case "read_logs":
     case "self_mcp_status":
     case "register_self_mcp":
       return [];
-    case "self_mcp_command":
-      return os === "macos"
-        ? "/Applications/icydog.app/Contents/MacOS/icydog-desktop"
-        : "C:\\Users\\you\\AppData\\Local\\icydog\\icydog-desktop.exe";
     case "apply_all":
       return emptyReport;
     case "doctor":

@@ -875,7 +875,9 @@ fn codex_self_mcp_respects_pause_until_explicit_registration() {
         );
         parsed["mcp_servers"].get("icydog").is_some()
     };
-    ops::auto_register_self_mcp(&env, &exe);
+    ops::maintain_self_mcp(&env, &exe);
+    assert!(!installed());
+    ops::bind_self_mcp(&env, &exe, "codex").unwrap();
     assert!(installed());
     for enabled in [false, true, false] {
         let snapshot = ops::set_config_enabled(&env, "icydog", enabled).unwrap();
@@ -884,7 +886,7 @@ fn codex_self_mcp_respects_pause_until_explicit_registration() {
         assert_eq!(snapshot.configs[0].enabled, enabled);
         assert_eq!(snapshot.configs[0].agent_count, 1);
     }
-    ops::auto_register_self_mcp(&env, &exe);
+    ops::maintain_self_mcp(&env, &exe);
     assert!(!installed());
     assert_eq!(ops::self_mcp_status(&env, &exe)[0].state, "missing");
     assert_eq!(ops::register_self_mcp(&env, &exe)[0].state, "ok");
@@ -901,6 +903,139 @@ fn codex_self_mcp_respects_pause_until_explicit_registration() {
             .any(|e| e.contains("codex:global"))
     );
     assert_eq!(fs::read_to_string(file).unwrap(), custom);
+}
+
+#[test]
+fn codex_adopts_both_skill_roots_in_place_and_restores_originals() {
+    let (_tmp, env) = make_env();
+    fs::create_dir_all(env.real_home.join(".codex")).unwrap();
+    let shared = env.home.join(".agents/skills");
+    let native = env.home.join(".codex/skills");
+    write_skill(&shared.join("orca-cli"), "orca-cli");
+    write_skill(&shared.join("zhipu-imagegen"), "zhipu-imagegen");
+    write_skill(&native.join("native"), "native");
+    write_skill(&native.join(".system"), "system");
+    for dir in [&native, &shared] {
+        write_skill(&dir.join("duplicate"), "duplicate");
+    }
+    let original = fs::read(shared.join("orca-cli/SKILL.md")).unwrap();
+    for _ in 0..2 {
+        let graph = ops::refresh_agents_with(&env, &offline).unwrap();
+        assert!(graph.apply_errors.is_empty(), "{:?}", graph.apply_errors);
+        assert_eq!(graph.packages.len(), 3);
+        assert_eq!(graph.agents[0].status, "ok");
+        for name in ["orca-cli", "zhipu-imagegen"] {
+            assert!(shared.join(name).is_symlink());
+            assert!(!native.join(name).exists());
+        }
+        assert!(native.join("native").is_symlink());
+        assert!(!shared.join("native").exists());
+        assert!(!native.join(".system").is_symlink());
+        for dir in [&native, &shared] {
+            assert!(!dir.join("duplicate").is_symlink());
+        }
+    }
+    ops::set_config_enabled(&env, "orca-cli-default", false).unwrap();
+    assert!(!shared.join("orca-cli").exists());
+    ops::set_config_enabled(&env, "orca-cli-default", true).unwrap();
+    assert!(shared.join("orca-cli").is_symlink());
+    ops::unbind_agent_config(&env, "codex:global", "zhipu-imagegen-default").unwrap();
+    assert!(!shared.join("zhipu-imagegen").exists());
+    ops::prepare_uninstall(&env).unwrap();
+    assert_eq!(fs::read(shared.join("orca-cli/SKILL.md")).unwrap(), original);
+    assert!(shared.join("zhipu-imagegen/SKILL.md").is_file());
+    assert!(!shared.join("orca-cli").is_symlink());
+    assert!(!native.join("native").is_symlink());
+    assert!(!native.join("orca-cli").exists());
+}
+
+#[test]
+fn codex_shared_skills_respect_sandbox_and_restore_all() {
+    let (_tmp, env) = make_env();
+    fs::create_dir_all(env.real_home.join(".codex")).unwrap();
+    let outside = env.real_home.join(".agents/skills/other");
+    let inside = env.home.join(".agents/skills/mine");
+    write_skill(&outside, "other");
+    write_skill(&inside, "mine");
+    let graph = ops::refresh_agents_with(&env, &offline).unwrap();
+    assert_eq!(graph.packages.len(), 1);
+    assert!(inside.is_symlink());
+    assert!(!outside.is_symlink());
+    ops::restore_all(&env).unwrap();
+    assert!(inside.join("SKILL.md").is_file());
+    assert!(!inside.is_symlink());
+}
+
+#[test]
+fn organizing_requires_the_calling_agents_live_global_binding() {
+    let (_tmp, env) = make_env();
+    fs::create_dir_all(env.real_home.join(".codex")).unwrap();
+    fs::create_dir_all(env.real_home.join(".claude")).unwrap();
+    let exe = std::env::current_exe().unwrap();
+    let file = env.home.join(".codex/config.toml");
+    let claude = env.home.join(".claude.json");
+    let invoke = |client| {
+        let msg = br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"refresh","arguments":{"agent":"codex"}}}"#;
+        let mut out = Vec::new();
+        icydog_core::mcp::serve_io(&env, client, &msg[..], &mut out).unwrap();
+        let reply: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        !reply["result"]["isError"].as_bool().unwrap()
+    };
+    ops::maintain_self_mcp(&env, &exe);
+    assert!(!file.exists() && !claude.exists());
+    assert!(ops::get_graph(&env).unwrap().packages.is_empty());
+    assert!(!invoke(Some("codex")));
+    assert!(ops::bind_self_mcp(&env, &exe, "missing").is_err());
+    ops::bind_self_mcp(&env, &exe, "codex").unwrap();
+    assert!(!claude.exists());
+    assert!(!invoke(None));
+    assert!(!invoke(Some("claude-code")));
+    assert!(invoke(Some("codex")));
+    let saved = fs::read(&file).unwrap();
+    fs::write(&file, "# removed by client\n").unwrap();
+    ops::maintain_self_mcp(&env, &exe);
+    assert!(!invoke(Some("codex")));
+    assert_eq!(fs::read_to_string(&file).unwrap(), "# removed by client\n");
+    fs::write(&file, saved).unwrap();
+    ops::set_config_enabled(&env, "icydog", false).unwrap();
+    assert!(!invoke(Some("codex")));
+    ops::set_config_enabled(&env, "icydog", true).unwrap();
+    ops::bind_self_mcp(&env, &exe, "claude-code").unwrap();
+    ops::unbind_agent_config(&env, "codex:global", "icydog").unwrap();
+    ops::maintain_self_mcp(&env, &exe);
+    assert!(!invoke(Some("codex")));
+    assert!(invoke(Some("claude-code")));
+    ops::prepare_uninstall(&env).unwrap();
+    assert!(!invoke(Some("claude-code")));
+}
+
+#[test]
+fn discovery_helper_refuses_unsandboxed_targets() {
+    let (_tmp, mut env) = make_env();
+    env.sandbox = None;
+    assert!(ops::refresh_agents_with(&env, &offline).is_err());
+    assert!(!env.paths.state_file().exists());
+}
+
+#[test]
+fn upgrade_scopes_only_existing_owned_global_registrations() {
+    let (_tmp, env) = make_env();
+    fs::create_dir_all(env.real_home.join(".claude")).unwrap();
+    let exe = std::env::current_exe().unwrap();
+    ops::bind_self_mcp(&env, &exe, "claude-code").unwrap();
+    let file = env.home.join(".claude.json");
+    let mut doc: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    doc["mcpServers"]["icydog"]["args"] = serde_json::json!(["mcp"]);
+    fs::write(&file, doc.to_string()).unwrap();
+    fs::create_dir_all(env.real_home.join(".codex")).unwrap();
+    ops::maintain_self_mcp(&env, &exe);
+    assert!(!env.home.join(".codex/config.toml").exists());
+    assert!(fs::read_to_string(&file).unwrap().contains("--agent"));
+    doc["mcpServers"]["icydog"]["args"] = serde_json::json!(["mcp", "custom"]);
+    fs::write(&file, doc.to_string()).unwrap();
+    ops::maintain_self_mcp(&env, &exe);
+    assert!(ops::bind_self_mcp(&env, &exe, "claude-code").is_err());
+    assert_eq!(fs::read_to_string(&file).unwrap(), doc.to_string());
 }
 
 #[test]
@@ -2739,7 +2874,7 @@ fn register_self_mcp_writes_native_formats_for_new_clients() {
     assert_eq!(opencode["mcp"]["icydog"]["type"], "local");
     assert_eq!(
         opencode["mcp"]["icydog"]["command"],
-        serde_json::json!(["C:/Program Files/icydog/icydog-desktop.exe", "mcp"])
+        serde_json::json!(["C:/Program Files/icydog/icydog-desktop.exe", "mcp", "--agent", "opencode"])
     );
 
     let hermes: serde_yaml::Value = serde_yaml::from_str(
@@ -3551,7 +3686,7 @@ fn upgrade_retires_v4_icedog_from_five_clients_once() {
     };
     state::save_state_to(&env.paths, &v4).unwrap();
     let exe = tmp.path().join("icydog/icydog-desktop.exe");
-    ops::auto_register_self_mcp(&env, &exe);
+    ops::maintain_self_mcp(&env, &exe);
     let graph = ops::get_graph(&env).unwrap();
     assert!(!graph.packages.iter().any(|p| p.name == "icedog"));
     assert!(!graph.configs.iter().any(|c| c.name == "icedog"));
@@ -3559,7 +3694,7 @@ fn upgrade_retires_v4_icedog_from_five_clients_once() {
         let path = adapters::global_mcp_config_path(&env, client).unwrap();
         let raw = fs::read_to_string(path).unwrap();
         assert!(!raw.contains("icedog"), "{client}: {raw}");
-        assert!(raw.contains("icydog-desktop.exe"));
+        assert!(!raw.contains("icydog-desktop.exe"));
     }
     ops::refresh_agents_with(&env, &offline).unwrap();
     ops::prepare_uninstall(&env).unwrap();
@@ -3600,7 +3735,7 @@ fn uninstall_restores_originals_cleans_distributions_and_stays_clean() {
     );
     fs::write(&profile, &trust).unwrap();
     let exe = tmp.path().join("icydog-desktop.exe");
-    ops::auto_register_self_mcp(&env, &exe);
+    ops::ensure_self_mcp_package(&env, &exe).unwrap();
     ops::refresh_agents_with(&env, &offline).unwrap();
     assert!(fs::read_to_string(&file).unwrap().contains("icydog-local"));
     let src = tmp.path().join("added");
@@ -3644,7 +3779,7 @@ fn uninstall_restores_originals_cleans_distributions_and_stays_clean() {
     assert!(after.packages.is_empty() && after.configs.is_empty() && after.agents.is_empty());
     assert!(!env.paths.store_dir().exists());
     ops::prepare_uninstall(&env).unwrap();
-    ops::auto_register_self_mcp(&env, &exe);
+    ops::maintain_self_mcp(&env, &exe);
     let graph = ops::get_graph(&env).unwrap();
     assert!(graph.packages.is_empty() && graph.configs.is_empty());
     assert_eq!(
@@ -3681,7 +3816,7 @@ fn uninstall_conflict_leaves_recovery_data_and_manual_edits_for_retry() {
     doc["mcpServers"]["local"] = serde_json::json!({"command":"user"});
     fs::write(&file, doc.to_string()).unwrap();
     assert!(ops::prepare_uninstall(&env).is_err());
-    ops::auto_register_self_mcp(&env, &env.home.join("icydog-desktop.exe"));
+    ops::maintain_self_mcp(&env, &env.home.join("icydog-desktop.exe"));
     assert_eq!(fs::read_to_string(&file).unwrap(), doc.to_string());
     let state = ops::get_state(&env).unwrap();
     assert!(state.uninstall_prepared && !state.adopted_mcps.is_empty());

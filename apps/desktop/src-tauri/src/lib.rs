@@ -85,12 +85,12 @@ async fn open_agent_dir(app: tauri::AppHandle, agent_id: String) -> Result<(), S
     .map_err(|err| err.to_string())?
 }
 
-// Setup and the first webview request race. Share one registration, and
+// Setup and the first webview request race. Share one startup check, and
 // never wait for a client file or another process's state lock on the UI thread.
 fn initialize_desktop() {
     static START: std::sync::Once = std::sync::Once::new();
     START.call_once(|| match std::env::current_exe() {
-        Ok(exe) => ops::auto_register_self_mcp(&AdapterEnv::current(), &exe),
+        Ok(exe) => ops::maintain_self_mcp(&AdapterEnv::current(), &exe),
         Err(err) => tracing::warn!("self mcp registration skipped: {err}"),
     });
 }
@@ -119,11 +119,6 @@ async fn set_agent_plugin_enabled(
         ops::set_agent_plugin_enabled(&AdapterEnv::current(), &agent_id, &plugin_id, enabled)
     })
     .await
-}
-
-#[tauri::command]
-async fn refresh_agents() -> Result<GraphSnapshot, String> {
-    run_blocking(|| ops::refresh_agents(&AdapterEnv::current())).await
 }
 
 #[tauri::command]
@@ -262,13 +257,6 @@ async fn read_logs(max_lines: Option<usize>) -> Result<Vec<String>, String> {
 }
 
 #[tauri::command]
-fn self_mcp_command() -> Result<String, String> {
-    std::env::current_exe()
-        .map(|path| icydog_core::store::path_string(&path))
-        .map_err(|err| err.to_string())
-}
-
-#[tauri::command]
 async fn self_mcp_status() -> Result<Vec<icydog_core::adapters::SelfMcpStatus>, String> {
     run_blocking(|| {
         let exe = std::env::current_exe()?;
@@ -278,10 +266,10 @@ async fn self_mcp_status() -> Result<Vec<icydog_core::adapters::SelfMcpStatus>, 
 }
 
 #[tauri::command]
-async fn register_self_mcp() -> Result<Vec<icydog_core::adapters::SelfMcpStatus>, String> {
-    run_blocking(|| {
+async fn register_self_mcp(client: String) -> Result<Vec<icydog_core::adapters::SelfMcpStatus>, String> {
+    run_blocking(move || {
         let exe = std::env::current_exe()?;
-        Ok(ops::register_self_mcp(&AdapterEnv::current(), &exe))
+        ops::bind_self_mcp(&AdapterEnv::current(), &exe, &client)
     })
     .await
 }
@@ -648,7 +636,6 @@ pub fn run() {
             get_graph,
             agent_plugins,
             set_agent_plugin_enabled,
-            refresh_agents,
             import_package,
             check_package_update,
             create_config,
@@ -669,7 +656,6 @@ pub fn run() {
             load_layout,
             save_layout,
             read_logs,
-            self_mcp_command,
             self_mcp_status,
             register_self_mcp,
         ])
