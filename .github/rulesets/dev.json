@@ -1,5 +1,5 @@
 {
-  "name": "icedog dev protection",
+  "name": "icydog dev protection",
   "target": "branch",
   "enforcement": "active",
   "bypass_actors": [],

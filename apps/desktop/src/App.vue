@@ -224,18 +224,18 @@ const helpSections = computed<{ id: string; title: string; group?: string; block
         label: t("help.invokeCliLabel"),
         collapsible: true,
         items: [
-          { name: "icedog add <source>", desc: t("help.cliAdd") },
-          { name: "icedog package list | delete", desc: t("help.cliPackage") },
-          { name: "icedog config create | enable | disable", desc: t("help.cliConfig1") },
-          { name: "icedog config rename | skill | delete", desc: t("help.cliConfig2") },
-          { name: "icedog agent list | add | bind | unbind", desc: t("help.cliAgent") },
-          { name: "icedog agent delete", desc: t("help.cliAgentDelete") },
-          { name: "icedog apply", desc: t("help.cliApply") },
-          { name: "icedog status", desc: t("help.cliStatus") },
-          { name: "icedog doctor", desc: t("help.cliDoctor") },
-          { name: "icedog refresh", desc: t("help.cliRefresh") },
-          { name: "icedog ui", desc: t("help.cliUi") },
-          { name: "icedog mcp", desc: t("help.cliMcp") },
+          { name: "icydog add <source>", desc: t("help.cliAdd") },
+          { name: "icydog package list | delete", desc: t("help.cliPackage") },
+          { name: "icydog config create | enable | disable", desc: t("help.cliConfig1") },
+          { name: "icydog config rename | skill | delete", desc: t("help.cliConfig2") },
+          { name: "icydog agent list | add | bind | unbind", desc: t("help.cliAgent") },
+          { name: "icydog agent delete", desc: t("help.cliAgentDelete") },
+          { name: "icydog apply", desc: t("help.cliApply") },
+          { name: "icydog status", desc: t("help.cliStatus") },
+          { name: "icydog doctor", desc: t("help.cliDoctor") },
+          { name: "icydog refresh", desc: t("help.cliRefresh") },
+          { name: "icydog ui", desc: t("help.cliUi") },
+          { name: "icydog mcp", desc: t("help.cliMcp") },
         ],
       },
     ],
@@ -244,7 +244,7 @@ const helpSections = computed<{ id: string; title: string; group?: string; block
 const mcpLoading = ref(false);
 const restoreConfirmOpen = ref(false);
 const restoring = ref(false);
-const mcpCommand = ref("icedog-desktop");
+const mcpCommand = ref("icydog-desktop");
 const expandedMcpGuide = ref<string | null>(null);
 const storePath = computed(() => {
   const dir = store.stateDir;
@@ -376,8 +376,8 @@ function syncEdgeHighlight() {
       ? []
       : edges.value.filter((e) => e.source === id || e.target === id).map((e) => e.id),
   );
-  root.querySelectorAll<SVGElement>(".vue-flow__edge.icedog-edge").forEach((el) => {
-    el.classList.toggle("icedog-edge-active", connected.has(el.dataset.id ?? ""));
+  root.querySelectorAll<SVGElement>(".vue-flow__edge.icydog-edge").forEach((el) => {
+    el.classList.toggle("icydog-edge-active", connected.has(el.dataset.id ?? ""));
   });
 }
 
@@ -396,7 +396,7 @@ onMounted(async () => {
         // ignore when not running inside Tauri
       }
     });
-    // 外部进程（CLI / icedog mcp）改动 state.toml 后重新拉取快照；结构变化会重排并适配视口。
+    // 外部进程（CLI / icydog mcp）改动 state.toml 后重新拉取快照；结构变化会重排并适配视口。
     unlistenState = await listen("state-changed", async () => {
       if (await store.refresh()) fitCanvasView();
     });
@@ -589,7 +589,7 @@ function focusAgentNode(nodeId: string) {
 
 function onNodeClick(payload: { event: Event; node: { id: string } }) {
   const target = payload.event.target as HTMLElement | null;
-  if (target?.closest(".icedog-tail-handle")) return;
+  if (target?.closest(".icydog-tail-handle")) return;
   store.selectNode(payload.node.id);
 }
 
@@ -824,7 +824,7 @@ const mcpGuides = computed<
   const quoted = JSON.stringify(cmd);
   const mcpServers = `{
   "mcpServers": {
-    "icedog": {
+    "icydog": {
       "command": ${quoted},
       "args": ["mcp"]
     }
@@ -832,7 +832,7 @@ const mcpGuides = computed<
 }`;
   const enabledServers = `{
   "mcpServers": {
-    "icedog": {
+    "icydog": {
       "type": "stdio",
       "command": ${quoted},
       "args": ["mcp"],
@@ -842,7 +842,7 @@ const mcpGuides = computed<
 }`;
   const antigravity = `{
   "mcpServers": {
-    "icedog": {
+    "icydog": {
       "type": "stdio",
       "command": ${quoted},
       "args": ["mcp"],
@@ -852,7 +852,7 @@ const mcpGuides = computed<
 }`;
   const opencode = `{
   "mcp": {
-    "icedog": {
+    "icydog": {
       "type": "local",
       "command": [${quoted}, "mcp"],
       "enabled": true
@@ -860,16 +860,16 @@ const mcpGuides = computed<
   }
 }`;
   const hermes = `mcp_servers:
-  icedog:
+  icydog:
     command: ${quoted}
     args:
       - mcp
     enabled: true`;
   const dsh = `- insert:
-    - id: icedog-mcp-icedog
+    - id: icydog-mcp-icydog
       name: "@deepseek-ai/dsh-mcp-client"
       config:
-        serverName: icedog
+        serverName: icydog
         transport: stdio
         command: ${quoted}
         args:
@@ -877,7 +877,7 @@ const mcpGuides = computed<
   const zcode = `{
   "mcp": {
     "servers": {
-      "icedog": {
+      "icydog": {
         "type": "stdio",
         "command": ${quoted},
         "args": ["mcp"],
@@ -886,7 +886,7 @@ const mcpGuides = computed<
     }
   }
 }`;
-  const codex = `[mcp_servers.icedog]
+  const codex = `[mcp_servers.icydog]
 command = ${quoted}
 args = ["mcp"]`;
   return [
@@ -894,7 +894,7 @@ args = ["mcp"]`;
       id: "claude-code",
       name: "Claude Code",
       hint: t("settings.mcpGuides.claudeCode"),
-      cli: `claude mcp add icedog -- "${cmd}" mcp`,
+      cli: `claude mcp add icydog -- "${cmd}" mcp`,
       code: mcpServers,
     },
     { id: "kimi-code", name: "Kimi Code", hint: t("settings.mcpGuides.kimiCode"), code: mcpServers },
@@ -902,14 +902,14 @@ args = ["mcp"]`;
       id: "codex",
       name: "Codex CLI",
       hint: t("settings.mcpGuides.codex"),
-      cli: `codex mcp add icedog -- "${cmd}" mcp`,
+      cli: `codex mcp add icydog -- "${cmd}" mcp`,
       code: codex,
     },
     {
       id: "gemini-cli",
       name: "Gemini CLI",
       hint: t("settings.mcpGuides.geminiCli"),
-      cli: `gemini mcp add --scope user icedog "${cmd}" mcp`,
+      cli: `gemini mcp add --scope user icydog "${cmd}" mcp`,
       code: mcpServers,
     },
     { id: "grok-build", name: "Grok Build", hint: t("settings.mcpGuides.grokBuild"), code: codex },
@@ -945,7 +945,7 @@ async function submitRegisterSelfMcp() {
   try {
     const statuses = await registerSelfMcp();
     mcpStatuses.value = statuses;
-    // 注册会新增/更新 icedog 包与绑定，立即刷新画布而不是等 800ms 的 state 轮询。
+    // 注册会新增/更新 icydog 包与绑定，立即刷新画布而不是等 800ms 的 state 轮询。
     if (await store.refresh()) fitCanvasView();
     const failed = statuses.filter(
       (item) => item.state === "conflict" || item.state === "error",
@@ -1096,7 +1096,7 @@ async function checkDoctor() {
       <div class="pointer-events-none flex min-w-0 items-center gap-2.5">
         <span class="flex items-center gap-1.5 text-sm font-semibold tracking-tight">
           <img :src="logoUrl" alt="" class="size-5 shrink-0 rounded-[4px] object-cover" />
-          icedog
+          icydog
         </span>
         <div v-if="store.stateDir" class="pointer-events-auto flex min-w-0 items-center gap-1">
           <HintTooltip :content="store.stateDir" side="bottom">
@@ -2054,7 +2054,7 @@ async function checkDoctor() {
 .vue-flow__nodesselection-rect {
   cursor: default;
 }
-.vue-flow__node .vue-flow__handle:not(.icedog-tail-handle) {
+.vue-flow__node .vue-flow__handle:not(.icydog-tail-handle) {
   cursor: default;
 }
 .vue-flow__minimap,
@@ -2064,30 +2064,30 @@ async function checkDoctor() {
 .vue-flow__edge.cursor-pointer {
   cursor: pointer;
 }
-.vue-flow__edge.icedog-edge:hover .vue-flow__edge-path,
-.vue-flow__edge.icedog-edge.icedog-edge-active .vue-flow__edge-path {
-  stroke: var(--icedog-edge-active) !important;
+.vue-flow__edge.icydog-edge:hover .vue-flow__edge-path,
+.vue-flow__edge.icydog-edge.icydog-edge-active .vue-flow__edge-path {
+  stroke: var(--icydog-edge-active) !important;
   stroke-width: 3px !important;
-  filter: var(--icedog-edge-glow);
+  filter: var(--icydog-edge-glow);
 }
 :root {
-  --icedog-edge-active: #2dd4bf;
-  --icedog-edge-glow:
+  --icydog-edge-active: #2dd4bf;
+  --icydog-edge-glow:
     drop-shadow(0 0 2px #5eead4) drop-shadow(0 0 6px #5eead4)
     drop-shadow(0 0 14px rgb(153 246 228 / 0.75));
 }
 html.dark {
-  --icedog-edge-active: #14b8a6;
-  --icedog-edge-glow: drop-shadow(0 0 5px #14b8a6);
+  --icydog-edge-active: #14b8a6;
+  --icydog-edge-glow: drop-shadow(0 0 5px #14b8a6);
 }
-.vue-flow__handle.icedog-tail-handle {
+.vue-flow__handle.icydog-tail-handle {
   width: 20px;
   height: 20px;
   border: none;
   background: transparent;
   cursor: pointer;
 }
-.vue-flow__handle.icedog-tail-handle::after {
+.vue-flow__handle.icydog-tail-handle::after {
   content: "";
   position: absolute;
   inset: 4px;
@@ -2096,22 +2096,22 @@ html.dark {
   background: var(--muted-foreground);
   transition: inset 120ms ease, background-color 120ms ease;
 }
-.vue-flow__handle.icedog-tail-handle:hover::after,
-.vue-flow__handle.icedog-tail-handle.connectingfrom::after {
+.vue-flow__handle.icydog-tail-handle:hover::after,
+.vue-flow__handle.icydog-tail-handle.connectingfrom::after {
   inset: 2px;
   background: var(--foreground);
 }
-.icedog-node {
+.icydog-node {
   transition: border-color 150ms ease, box-shadow 150ms ease;
 }
-.icedog-node:hover:not(.ring-2),
-.icedog-node.is-action-active:not(.ring-2) {
+.icydog-node:hover:not(.ring-2),
+.icydog-node.is-action-active:not(.ring-2) {
   border-color: color-mix(in oklab, var(--foreground) 30%, var(--border));
   box-shadow:
     0 0 0 1px color-mix(in oklab, var(--foreground) 12%, transparent),
     0 0 16px color-mix(in oklab, var(--foreground) 14%, transparent);
 }
-.vue-flow__handle.icedog-tail-handle:hover {
+.vue-flow__handle.icydog-tail-handle:hover {
   cursor: pointer;
 }
 .vue-flow__controls-button svg,

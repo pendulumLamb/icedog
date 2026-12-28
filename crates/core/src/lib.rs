@@ -1,4 +1,4 @@
-//! icedog core: state, store, routing, adapters and graph snapshot.
+//! icydog core: state, store, routing, adapters and graph snapshot.
 
 pub mod adapters;
 pub mod classify;
@@ -15,27 +15,27 @@ pub mod store;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
-pub const APP_NAME: &str = "icedog";
+pub const APP_NAME: &str = "icydog";
 
-/// Resolve the icedog home directory.
+/// Resolve the icydog home directory.
 ///
-/// Priority: non-empty `ICEDOG_HOME` override, then `~/.icedog-dev` for debug
-/// builds and `~/.icedog` for release builds.
+/// Priority: non-empty `ICYDOG_HOME` override, then `~/.icydog-dev` for debug
+/// builds and `~/.icydog` for release builds.
 pub fn resolve_state_dir(home: &Path, is_debug: bool, override_dir: Option<&OsStr>) -> PathBuf {
     match override_dir.filter(|value| !value.is_empty()) {
         Some(dir) => PathBuf::from(dir),
-        None => home.join(if is_debug { ".icedog-dev" } else { ".icedog" }),
+        None => home.join(if is_debug { ".icydog-dev" } else { ".icydog" }),
     }
 }
 
 pub fn state_dir() -> PathBuf {
-    let override_dir = std::env::var_os("ICEDOG_HOME");
+    let override_dir = std::env::var_os("ICYDOG_HOME");
     let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
     resolve_state_dir(&home, cfg!(debug_assertions), override_dir.as_deref())
 }
 
 /// debug 构建默认把全局 Agent 目标沙箱到 `<state_dir>/targets`，只有显式设置
-/// `ICEDOG_ALLOW_REAL_TARGETS=1` 才碰真实配置；release 构建直接使用真实目录。
+/// `ICYDOG_ALLOW_REAL_TARGETS=1` 才碰真实配置；release 构建直接使用真实目录。
 /// 所有适配器路径解析都必须经过 `AdapterEnv`，不能自行拼接 home。
 pub fn resolve_target_sandbox(
     state_dir: &Path,
@@ -46,7 +46,7 @@ pub fn resolve_target_sandbox(
 }
 
 pub fn target_sandbox_dir() -> Option<PathBuf> {
-    let allow_real = std::env::var("ICEDOG_ALLOW_REAL_TARGETS").is_ok_and(|value| value == "1");
+    let allow_real = std::env::var("ICYDOG_ALLOW_REAL_TARGETS").is_ok_and(|value| value == "1");
     resolve_target_sandbox(&state_dir(), cfg!(debug_assertions), allow_real)
 }
 
@@ -65,19 +65,19 @@ mod tests {
     fn empty_override_is_ignored() {
         let home = Path::new("/home/user");
         let result = resolve_state_dir(home, true, Some(OsStr::new("")));
-        assert_eq!(result, home.join(".icedog-dev"));
+        assert_eq!(result, home.join(".icydog-dev"));
     }
 
     #[test]
     fn debug_and_release_use_separate_dirs() {
         let home = Path::new("/home/user");
-        assert_eq!(resolve_state_dir(home, true, None), home.join(".icedog-dev"));
-        assert_eq!(resolve_state_dir(home, false, None), home.join(".icedog"));
+        assert_eq!(resolve_state_dir(home, true, None), home.join(".icydog-dev"));
+        assert_eq!(resolve_state_dir(home, false, None), home.join(".icydog"));
     }
 
     #[test]
     fn debug_builds_sandbox_agent_targets_by_default() {
-        let state = Path::new("/home/user/.icedog-dev");
+        let state = Path::new("/home/user/.icydog-dev");
         assert_eq!(
             resolve_target_sandbox(state, true, false),
             Some(state.join("targets"))
@@ -86,7 +86,7 @@ mod tests {
 
     #[test]
     fn release_or_explicit_opt_in_uses_real_targets() {
-        let state = Path::new("/home/user/.icedog");
+        let state = Path::new("/home/user/.icydog");
         assert_eq!(resolve_target_sandbox(state, false, false), None);
         assert_eq!(resolve_target_sandbox(state, true, true), None);
     }

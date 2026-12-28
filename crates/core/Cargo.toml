@@ -1,9 +1,9 @@
 [package]
-name = "icedog-core"
+name = "icydog-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Core business logic for icedog"
+description = "Core business logic for icydog"
 
 [dependencies]
 dirs = "7.0.0"

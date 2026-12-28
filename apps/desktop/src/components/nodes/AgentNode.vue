@@ -53,7 +53,7 @@ const statusLabel = computed(() => {
 
 <template>
   <div
-    class="icedog-node w-[224px] rounded-lg border border-border bg-card px-3 py-2.5 text-card-foreground shadow-sm"
+    class="icydog-node w-[224px] rounded-lg border border-border bg-card px-3 py-2.5 text-card-foreground shadow-sm"
     :class="
       cn(
         active && 'is-action-active',

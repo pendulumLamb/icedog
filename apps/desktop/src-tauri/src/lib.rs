@@ -1,7 +1,7 @@
-use icedog_core::adapters::AdapterEnv;
-use icedog_core::error::CoreError;
-use icedog_core::model::GraphSnapshot;
-use icedog_core::ops::{self, ApplyReport, DoctorReport, ImportOutcome, RestoreReport, UpdateOutcome};
+use icydog_core::adapters::AdapterEnv;
+use icydog_core::error::CoreError;
+use icydog_core::model::GraphSnapshot;
+use icydog_core::ops::{self, ApplyReport, DoctorReport, ImportOutcome, RestoreReport, UpdateOutcome};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
@@ -29,14 +29,14 @@ where
 
 #[tauri::command]
 fn get_state_dir() -> String {
-    icedog_core::state_dir().to_string_lossy().into_owned()
+    icydog_core::state_dir().to_string_lossy().into_owned()
 }
 
 #[tauri::command]
 async fn open_state_dir(app: tauri::AppHandle) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         use tauri_plugin_opener::OpenerExt;
-        let dir = icedog_core::state_dir();
+        let dir = icydog_core::state_dir();
         std::fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
         app.opener()
             .open_path(dir.to_string_lossy().into_owned(), None::<String>)
@@ -50,7 +50,7 @@ async fn open_state_dir(app: tauri::AppHandle) -> Result<(), String> {
 async fn open_store_dir(app: tauri::AppHandle) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         use tauri_plugin_opener::OpenerExt;
-        let dir = icedog_core::state_dir().join("store");
+        let dir = icydog_core::state_dir().join("store");
         std::fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
         app.opener()
             .open_path(dir.to_string_lossy().into_owned(), None::<String>)
@@ -81,7 +81,7 @@ async fn get_graph() -> Result<GraphSnapshot, String> {
 }
 
 #[tauri::command]
-async fn agent_plugins(agent_id: String) -> Result<icedog_core::plugins::AgentPlugins, String> {
+async fn agent_plugins(agent_id: String) -> Result<icydog_core::plugins::AgentPlugins, String> {
     run_blocking(move || ops::agent_plugins(&AdapterEnv::current(), &agent_id)).await
 }
 
@@ -90,7 +90,7 @@ async fn set_agent_plugin_enabled(
     agent_id: String,
     plugin_id: String,
     enabled: bool,
-) -> Result<icedog_core::plugins::AgentPlugins, String> {
+) -> Result<icydog_core::plugins::AgentPlugins, String> {
     run_blocking(move || {
         ops::set_agent_plugin_enabled(&AdapterEnv::current(), &agent_id, &plugin_id, enabled)
     })
@@ -213,7 +213,7 @@ async fn save_layout(value: serde_json::Value) -> Result<(), String> {
 async fn read_logs(max_lines: Option<usize>) -> Result<Vec<String>, String> {
     let max_lines = max_lines.unwrap_or(500).min(2000);
     run_blocking(move || {
-        Ok(icedog_core::logging::read_recent(
+        Ok(icydog_core::logging::read_recent(
             &AdapterEnv::current().paths,
             max_lines,
         ))
@@ -224,12 +224,12 @@ async fn read_logs(max_lines: Option<usize>) -> Result<Vec<String>, String> {
 #[tauri::command]
 fn self_mcp_command() -> Result<String, String> {
     std::env::current_exe()
-        .map(|path| icedog_core::store::path_string(&path))
+        .map(|path| icydog_core::store::path_string(&path))
         .map_err(|err| err.to_string())
 }
 
 #[tauri::command]
-async fn self_mcp_status() -> Result<Vec<icedog_core::adapters::SelfMcpStatus>, String> {
+async fn self_mcp_status() -> Result<Vec<icydog_core::adapters::SelfMcpStatus>, String> {
     run_blocking(|| {
         let exe = std::env::current_exe()?;
         Ok(ops::self_mcp_status(&AdapterEnv::current(), &exe))
@@ -238,7 +238,7 @@ async fn self_mcp_status() -> Result<Vec<icedog_core::adapters::SelfMcpStatus>, 
 }
 
 #[tauri::command]
-async fn register_self_mcp() -> Result<Vec<icedog_core::adapters::SelfMcpStatus>, String> {
+async fn register_self_mcp() -> Result<Vec<icydog_core::adapters::SelfMcpStatus>, String> {
     run_blocking(|| {
         let exe = std::env::current_exe()?;
         Ok(ops::register_self_mcp(&AdapterEnv::current(), &exe))
@@ -246,7 +246,7 @@ async fn register_self_mcp() -> Result<Vec<icedog_core::adapters::SelfMcpStatus>
     .await
 }
 
-/// 轮询 `state.toml` 的修改时间与大小；CLI 或 `icedog mcp` 等其他进程改动状态后
+/// 轮询 `state.toml` 的修改时间与大小；CLI 或 `icydog mcp` 等其他进程改动状态后
 /// 通知前端重新拉取快照。
 fn spawn_state_watcher(app: tauri::AppHandle) {
     use tauri::Emitter;
@@ -463,7 +463,7 @@ fn set_round_window_region(_window: &tauri::WebviewWindow, _width: f64, _height:
 #[cfg(target_os = "macos")]
 fn setup_macos_menu(app: &mut tauri::App) -> tauri::Result<()> {
     use tauri::menu::{MenuBuilder, SubmenuBuilder};
-    let app_menu = SubmenuBuilder::new(app, "icedog")
+    let app_menu = SubmenuBuilder::new(app, "icydog")
         .about(None)
         .separator()
         .hide()
@@ -502,7 +502,7 @@ fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
         "tray",
         WebviewUrl::App("index.html?view=tray".into()),
     )
-    .title("icedog")
+    .title("icydog")
     .inner_size(TRAY_WIDTH, 300.0)
     .decorations(false)
     .transparent(true)
@@ -529,7 +529,7 @@ fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
         .expect("default window icon");
     TrayIconBuilder::with_id("main")
         .icon(icon)
-        .tooltip("icedog")
+        .tooltip("icydog")
         .show_menu_on_left_click(false)
         .on_tray_icon_event(|tray, event| {
             if let TrayIconEvent::Click {
@@ -560,15 +560,15 @@ fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let env = AdapterEnv::current();
-    icedog_core::logging::clear(&env.paths);
-    icedog_core::logging::init(&env.paths);
-    tracing::info!("icedog desktop started");
+    icydog_core::logging::clear(&env.paths);
+    icydog_core::logging::init(&env.paths);
+    tracing::info!("icydog desktop started");
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
-            // 启动时同步完成自身 MCP 注册：保证前端首次拉取画布时已包含 icedog 包；
-            // 只读写托管键，遇到用户手工写入的不同 icedog 条目会按冲突跳过。
+            // 启动时同步完成自身 MCP 注册：保证前端首次拉取画布时已包含 icydog 包；
+            // 只读写托管键，遇到用户手工写入的不同 icydog 条目会按冲突跳过。
             match std::env::current_exe() {
                 Ok(exe) => {
                     ops::register_self_mcp(&AdapterEnv::current(), &exe);

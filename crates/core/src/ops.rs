@@ -3,7 +3,7 @@ use crate::classify;
 use crate::error::{CoreError, Result};
 use crate::model::*;
 use crate::plugins;
-use crate::state::{self, IcedogPaths};
+use crate::state::{self, IcydogPaths};
 use crate::store;
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -50,7 +50,7 @@ pub struct UpdateOutcome {
 
 /// 把当前机器上探测到的全局 Agent 同步进 state：
 /// - 移除已下线客户端（含旧版项目级 Agent）的节点，避免永久 apply 报错；
-/// - 只绑定了自动内容（空或 icedog 自身 MCP）且已探测不到的全局 Agent 会被清理；
+/// - 只绑定了自动内容（空或 icydog 自身 MCP）且已探测不到的全局 Agent 会被清理；
 /// - 新探测到的客户端自动加入（除非用户曾删除并记入 ignored_agents）。
 fn ensure_detected_agents(env: &AdapterEnv, state: &mut State) {
     let removed: Vec<String> = state
@@ -68,7 +68,7 @@ fn ensure_detected_agents(env: &AdapterEnv, state: &mut State) {
     }
     let detected = adapters::detect_global_clients(env);
     // Drop global agents that are no longer detected and only hold bindings
-    // created automatically (none or icedog's own MCP), e.g. after a client
+    // created automatically (none or icydog's own MCP), e.g. after a client
     // directory turned out to be a skills-only stub.
     let stale: Vec<String> = state
         .agents
@@ -162,7 +162,7 @@ pub fn agent_write_dir(env: &AdapterEnv, agent_id: &str) -> Result<String> {
 }
 
 /// Plugins installed for an agent's client, read live from the client's own
-/// registry (not from icedog state).
+/// registry (not from icydog state).
 pub fn agent_plugins(env: &AdapterEnv, agent_id: &str) -> Result<plugins::AgentPlugins> {
     let state = load_detected(env)?;
     let agent = state
@@ -173,7 +173,7 @@ pub fn agent_plugins(env: &AdapterEnv, agent_id: &str) -> Result<plugins::AgentP
 }
 
 /// Toggle a plugin in the agent's own config files, same effect as doing it
-/// inside the agent. Does not touch icedog state.
+/// inside the agent. Does not touch icydog state.
 pub fn set_agent_plugin_enabled(
     env: &AdapterEnv,
     agent_id: &str,
@@ -193,7 +193,7 @@ pub fn set_agent_plugin_enabled(
 /// Re-scan the machine for installed global agents and adopt what is already
 /// configured there: deleted global agents are restored, unmanaged skill
 /// directories are moved into the store and linked back, and unmanaged MCP
-/// entries are rewritten under their `icedog-` keys. Skills and MCP servers are
+/// entries are rewritten under their `icydog-` keys. Skills and MCP servers are
 /// matched to their original repositories (see `classify`) so packages keep a
 /// GitHub source. A second run is a no-op.
 pub fn refresh_agents(env: &AdapterEnv) -> Result<GraphSnapshot> {
@@ -435,7 +435,7 @@ fn adopt_existing_mcp_for_client(
     if let Err(err) = state::save_state_to(&env.paths, state) {
         tracing::warn!("adopt mcp {name} on {agent_id}: failed to save state: {err}");
     }
-    tracing::info!("adopted mcp {name} on {agent_id} into existing package (key icedog-{name})");
+    tracing::info!("adopted mcp {name} on {agent_id} into existing package (key icydog-{name})");
     Ok(())
 }
 
@@ -537,7 +537,7 @@ fn adopt_new_mcp(
     adopt_binding(state, agent_id, name, &config_name);
     // 立刻持久化，确保后续客户端出错时不会丢掉已从用户配置移除的条目。
     state::save_state_to(&env.paths, state)?;
-    tracing::info!("adopted mcp {name} into package on {agent_id} (key icedog-{name})");
+    tracing::info!("adopted mcp {name} into package on {agent_id} (key icydog-{name})");
     Ok(())
 }
 
@@ -860,7 +860,7 @@ pub fn import_package(
     if package_name == adapters::SELF_MCP_PACKAGE {
         staged.discard();
         return Err(CoreError::msg(
-            "package name icedog is reserved for icedog's own MCP server",
+            "package name icydog is reserved for icydog's own MCP server",
         ));
     }
     let kind = staged.kind;
@@ -1218,7 +1218,7 @@ pub fn delete_agent(env: &AdapterEnv, agent_id: &str) -> Result<GraphSnapshot> {
             (AgentScope::Global, _) => true,
         };
         if can_clean {
-            // 裸 `icedog` 键（自身 MCP）不在 `icedog-` 前缀清理范围内，需先单独移除。
+            // 裸 `icydog` 键（自身 MCP）不在 `icydog-` 前缀清理范围内，需先单独移除。
             let bound_self = agent.configs.iter().any(|name| {
                 state
                     .configs
@@ -1471,15 +1471,15 @@ pub fn save_layout(env: &AdapterEnv, value: &serde_json::Value) -> Result<()> {
     state::save_layout(&env.paths, value)
 }
 
-/// Read-only check whether each detected global agent has icedog's own MCP
-/// entry (`icedog mcp`) pointing at `command`.
+/// Read-only check whether each detected global agent has icydog's own MCP
+/// entry (`icydog mcp`) pointing at `command`.
 pub fn self_mcp_status(env: &AdapterEnv, command: &Path) -> Vec<adapters::SelfMcpStatus> {
     adapters::self_mcp_status(env, command)
 }
 
-/// Ensure icedog's own MCP server (`command mcp`) exists as a managed MCP
-/// package (`icedog`) with a config bound to every detected global agent.
-/// Idempotent; agents that have an unmanaged `icedog` entry with a different
+/// Ensure icydog's own MCP server (`command mcp`) exists as a managed MCP
+/// package (`icydog`) with a config bound to every detected global agent.
+/// Idempotent; agents that have an unmanaged `icydog` entry with a different
 /// command are left untouched and reported as conflicts.
 pub fn ensure_self_mcp_package(env: &AdapterEnv, command: &Path) -> Result<()> {
     let command_str = store::path_string(command);
@@ -1581,7 +1581,7 @@ pub fn ensure_self_mcp_package(env: &AdapterEnv, command: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Ensure icedog's own MCP package is created and bound, then report each
+/// Ensure icydog's own MCP package is created and bound, then report each
 /// detected global agent's entry status. Conflicting unmanaged entries are
 /// left untouched and reported as conflicts.
 pub fn register_self_mcp(env: &AdapterEnv, command: &Path) -> Vec<adapters::SelfMcpStatus> {
@@ -1604,9 +1604,9 @@ pub fn register_self_mcp(env: &AdapterEnv, command: &Path) -> Vec<adapters::Self
     statuses
 }
 
-/// 还原所有 Agent 配置（建议在卸载 icedog 前执行）：
+/// 还原所有 Agent 配置（建议在卸载 icydog 前执行）：
 /// - 把客户端 skills 目录里所有指向 store 的托管链接复制回实体目录并删除链接；
-/// - 删除各客户端 MCP 配置里 icedog 写入的 `icedog-*` 与自身 `icedog` 条目，保留用户条目；
+/// - 删除各客户端 MCP 配置里 icydog 写入的 `icydog-*` 与自身 `icydog` 条目，保留用户条目；
 /// - 清理项目 `.git/info/exclude` 中的托管路径；
 /// - 清空 state 里的所有绑定（包、配置与 store 快照保留，方便日后重新绑定）；
 /// 不会在还原后自动 apply，避免又把链接和 MCP 条目写回去。
@@ -1662,6 +1662,6 @@ pub fn restore_all(env: &AdapterEnv) -> Result<RestoreReport> {
     })
 }
 
-pub fn paths_for(env: &AdapterEnv) -> &IcedogPaths {
+pub fn paths_for(env: &AdapterEnv) -> &IcydogPaths {
     &env.paths
 }

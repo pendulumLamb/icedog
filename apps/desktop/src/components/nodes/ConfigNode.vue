@@ -32,7 +32,7 @@ const bindingCounts = computed(() => {
 
 <template>
   <div
-    class="icedog-node w-[236px] rounded-lg border border-border bg-card px-3 py-2.5 text-card-foreground shadow-sm"
+    class="icydog-node w-[236px] rounded-lg border border-border bg-card px-3 py-2.5 text-card-foreground shadow-sm"
     :class="
       cn(
         active && 'is-action-active',
@@ -76,6 +76,6 @@ const bindingCounts = computed(() => {
         </div>
       </div>
     </div>
-    <Handle id="out" type="source" :position="Position.Right" class="icedog-tail-handle" />
+    <Handle id="out" type="source" :position="Position.Right" class="icydog-tail-handle" />
   </div>
 </template>

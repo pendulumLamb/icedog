@@ -1,16 +1,16 @@
 [package]
-name = "icedog-cli"
+name = "icydog-cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "CLI for icedog"
+description = "CLI for icydog"
 
 [[bin]]
-name = "icedog"
+name = "icydog"
 path = "src/main.rs"
 
 [dependencies]
-icedog-core.workspace = true
+icydog-core.workspace = true
 serde_json.workspace = true
 clap = { version = "4", features = ["derive"] }
 tracing = "0.1"
