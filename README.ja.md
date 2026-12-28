@@ -44,10 +44,10 @@ skill はディレクトリリンクで配布し、MCP は各クライアント�
 - **原子的な設定** — 1 つの設定は 1 つのパッケージにのみ対応し、有効 / 無効を切り替えられ、複数の Agent にバインドできます。skill 設定では個別 skill を ON/OFF でき、MCP パッケージにはパッケージ名と同じ単一の設定があります。
 - **ビジュアルコントロールプレーン** — Tauri v2 + Vue 3 のデスクトップアプリがパッケージ、設定、Agent をノードグラフで表示。ノードのハンドルからドラッグしてバインドし、サイドパネルで状態を確認でき、apply 後の成果物の変化をその場で確認できます。外部で `state.toml` が変更されるとキャンバスが自動更新されます。
 - **13 の Agent に対応** — Claude Code、Kimi Code、Codex、Gemini CLI、Grok Build、OpenCode、Hermes Agent、Pi、MiniMax Code、DeepSeek Harness、Antigravity、Oh My Pi、ZCode。JSON、JSONC、TOML、YAML、DeepSeek Harness profile の各ネイティブ形式で書き込みます。
-- **既存設定の引き継ぎ** — 更新を押すとインストール済みのグローバル Agent を再検出し、既存のグローバル skill と MCP エントリをパッケージ / 設定として取り込みます。skill は `.skill-lock.json`、GitHub リポジトリの内容、または共通の名前プレフィックスで分類し、MCP は npm / PyPI のメタデータから元リポジトリを特定します。Git のメタデータ、リンク、読み取れない項目を含む skill は元の場所に残ります。
+- **既存設定の引き継ぎ** — 接続した Agent に `refresh` を依頼すると検出済みのグローバル Agent をすべて調べ、既存のグローバル skill と MCP エントリをパッケージ / 設定として取り込みます。skill は `.skill-lock.json`、GitHub リポジトリの内容、または共通の名前プレフィックスで分類し、MCP は npm / PyPI のメタデータから元リポジトリを特定します。Git のメタデータ、リンク、読み取れない項目を含む skill は元の場所に残ります。
 - **プロジェクト単位の Agent** — 設定のバインドはプロジェクトごとに一度で済みます。Claude Code と Kimi Code では各クライアントで開いたことのあるフォルダーに、Codex ではユーザーが明示的に信頼したプロジェクトに設定を適用します。
 - **管理対象だけを変更** — 同名の未管理エントリは決して上書きせず、`conflict` として報告します。apply は冪等で、古い管理対象成果物を削除し、変更がない場合は設定ファイルを書き換えません。未管理のエントリやコメント、その他のフィールドはそのまま保持されます。
-- **組み込み MCP サーバー** — 既定では起動時に icydog 自身を予約済みの `icydog` MCP パッケージとして登録するため、Agent から MCP 経由で状態確認、パッケージのインポート、バインド管理、更新、apply、診断を実行できます。環境変数の追加など、`icydog` エントリへの手動の変更は保持し、競合として通知します。
+- **組み込み MCP サーバー** — 「Agent guide」で選択した Agent にだけ icydog MCP を登録します。手動で変更された同名の設定は保持し、競合を表示します。
 - **CLI と同等の機能** — すべての操作は `crates/core` に一度だけ実装され、デスクトップアプリ、`icydog` CLI、MCP サーバーが同じロジックとファイルロックを共有します。
 - **プラグインの切り替えと設定の復元** — Agent ドロワーで対応するプラグインを切り替えられます。設定の **Restore all configs** は配布済みのスキルを実ディレクトリとして残し、管理対象の MCP エントリを削除します。**Uninstall cleanup** は取り込み前の設定とプラグインの有効・無効の状態を元のクライアントに復元し、後から配布した設定を削除します。
 
@@ -81,10 +81,10 @@ Codex の信頼状態はユーザー設定ファイル `$CODEX_HOME/config.toml`
 
 | プラットフォーム | アーキテクチャ | インストーラー |
 | --- | --- | --- |
-| Windows | x64 | [`icydog_0.1.5_x64-setup.exe`](https://icydog.wylong.uno/download/v0.1.5/icydog_0.1.5_x64-setup.exe) |
-| macOS | Universal（Apple Silicon + Intel） | [`icydog_0.1.5_universal.dmg`](https://icydog.wylong.uno/download/v0.1.5/icydog_0.1.5_universal.dmg) |
+| Windows | x64 | [`icydog_0.1.6_x64-setup.exe`](https://icydog.wylong.uno/download/v0.1.6/icydog_0.1.6_x64-setup.exe) |
+| macOS | Universal（Apple Silicon + Intel） | [`icydog_0.1.6_universal.dmg`](https://icydog.wylong.uno/download/v0.1.6/icydog_0.1.6_universal.dmg) |
 
-SHA-256 チェックサム：[`SHA256SUMS.txt`](https://icydog.wylong.uno/download/v0.1.5/SHA256SUMS.txt)。
+SHA-256 チェックサム：[`SHA256SUMS.txt`](https://icydog.wylong.uno/download/v0.1.6/SHA256SUMS.txt)。
 
 > 現在のインストーラーは未署名です。Windows で SmartScreen が表示された場合は「詳細情報 → 実行」を選択してください。macOS ではアプリを右クリックして「開く」を選ぶか、`xattr -dr com.apple.quarantine /Applications/icydog.app` を実行してください。
 
@@ -120,14 +120,16 @@ cd apps/desktop && pnpm build
 | Windows | `%USERPROFILE%\.icydog` | エクスプローラー | PowerShell |
 | macOS | `~/.icydog` | Finder | ターミナル |
 
-1. **icydog を起動** — ローカルのグローバル Agent を検出し、自身を `icydog` MCP サーバーとして登録します。
-2. **パッケージを追加** — キャンバスを右クリックしてローカルフォルダ、GitHub リポジトリ、または起動コマンドをインポート。内容は `~/.icydog/store/` に一括保存されます。
-3. **設定を作成して接続** — 原子的な設定を作成し、設定ノードからグローバル Agent またはプロジェクトへドラッグして `apply` リレーションを作成します。
-4. **更新して既存内容を引き継ぐ** — 更新を押すと、グローバル Agent の既存 skill / MCP をパッケージと設定として取り込みます。既存の管理対象成果物は冪等的に調整されます。
+1. **Agent を接続**。「Agent guide」で対象のグローバル Agent の「Connect」を選びます。初回の接続後やアップグレード後は、クライアントを完全に終了して開き直してください。
+2. **「Copy prompt」で指示をコピー**し、接続した Agent に送信します。「icydog の `refresh` を使って、検出したすべてのグローバル Agent のスキルと MCP を整理し、追加項目と競合を報告してください」。グラフは自動で更新されます。「Apply」は既存の接続を同期します。
+3. **パッケージを追加** — キャンバスを右クリックしてローカルフォルダ、GitHub リポジトリ、または起動コマンドをインポート。内容は `~/.icydog/store/` に一括保存されます。
+4. **設定を作成して接続** — 原子的な設定を作成し、設定ノードからグローバル Agent またはプロジェクトへドラッグして `apply` リレーションを作成します。
+
+Codex は `~/.agents/skills/` と `$CODEX_HOME/skills/`（既定は `~/.codex/skills/`）を調べ、元の場所にリンクを作成します。組み込み項目、隠しディレクトリ、リンク、両方にある同名項目は除外します。
 
 Windows のインストール完了画面で起動オプションを選択して「完了」を押すと icydog が開きます。インポートや更新に使うコマンドはバックグラウンドで動作します。「Update package」はリポジトリや独立したローカルフォルダーから最新の内容を取得し、連携中の Agent に同期します。「Diagnose」は確認のみ行います。「Reapply and recheck」を押すと、有効な設定を同期して残った問題を表示します。
 
-更新時にノードの重なりや逆向きの接続を修正します。「Arrange nodes」で 3 列に戻せます。MCP 設定を無効にすると、バインドを保持してクライアントの設定ファイルから管理対象の項目を削除します。古いツールが残る場合は MCP を再接続するかクライアントを再起動してください。更新時には Codex デスクトップ版に付属の `node_repl` を取り込みません。旧版で自動的に取り込まれたことを確認でき、未変更で Codex のみに紐付いた項目は Codex に戻します。
+整理時にノードの重なりや逆向きの接続を修正します。「Arrange nodes」で 3 列に戻せます。MCP 設定を無効にすると、バインドを保持してクライアントの設定ファイルから管理対象の項目を削除します。古いツールが残る場合は MCP を再接続するかクライアントを再起動してください。整理時には Codex デスクトップ版に付属の `node_repl` を取り込みません。旧版で自動的に取り込まれたことを確認でき、未変更で Codex のみに紐付いた項目は Codex に戻します。
 
 ## icydog のアンインストール
 
@@ -136,15 +138,15 @@ Windows のインストール完了画面で起動オプションを選択して
 - **Windows** — Windows の「設定 → アプリ → インストールされているアプリ」から icydog をアンインストールします。確認後、設定のクリーンアップが完了するとアプリが削除されます。上書き更新や再インストールではクリーンアップをスキップします。
 - **macOS** — icydog で **Settings → Uninstall cleanup → Review uninstall cleanup** を開き、**Clean up and quit** を選択します。アプリが終了したら、Finder の「アプリケーション」から `icydog.app` をゴミ箱に移してください。ゴミ箱に移すだけではクリーンアップは実行されません。
 
-クリーンアップでは、更新時に取り込んだスキルと MCP エントリを元のクライアントのグローバル設定に戻し、バインドを解除します。各クライアントとプロジェクトから管理対象のスキルリンク、MCP エントリ（icydog 自身の登録を含む）、マーカー付きの Git 除外ルールを削除します。
+クリーンアップでは、整理時に取り込んだスキルと MCP エントリを元のクライアントのグローバル設定に戻し、バインドを解除します。各クライアントとプロジェクトから管理対象のスキルリンク、MCP エントリ（icydog 自身の登録を含む）、マーカー付きの Git 除外ルールを削除します。
 
 icydog v0.1.3 以降で有効・無効を変更したネイティブプラグインは、最初の変更前の状態に戻ります。すでに削除されているものや元の状態に戻っているものはスキップします。プラグイン自体は削除しません。
 
-DeepSeek Harness のクリーンアップでは各プロファイルを個別に確認します。同名サーバーの設定が異なる場合や、一部に登録がない場合、更新時にそのサーバーを管理対象に加えず、元の設定を残します。
+DeepSeek Harness のクリーンアップでは各プロファイルを個別に確認します。同名サーバーの設定が異なる場合や、一部に登録がない場合、整理時にそのサーバーを管理対象に加えず、元の設定を残します。
 
 **icydog で追加したスキルや MCP サーバーをアンインストール後も使う場合は、各クライアントで手動設定してください。**
 
-クリーンアップが完了すると、icydog の設定ディレクトリ内の `uninstalled-<タイムスタンプ>/` にローカルバックアップが残ります。再インストールしても、以前のパッケージ、設定、プロジェクト、バインドはキャンバスに自動で戻りません。MCP の自動登録も停止したままです。再び icydog を使うときは、設定から MCP を手動で登録し、必要な設定をやり直してください。
+クリーンアップ後の `uninstalled-<タイムスタンプ>/` バックアップは自動で読み込まれません。「Agent guide」で Agent を再接続し、設定し直してください。
 
 旧バージョンでは取り込み時の記録が不足している場合があり、元の場所を特定できた項目のみ復元できます。名前の競合や書き込みエラーが発生した場合は、問題を解決してからクリーンアップを再試行してください。
 
@@ -183,11 +185,10 @@ icydog agent list | add --project <path> | bind <agent-id> <config> | unbind <ag
 icydog apply [--agent <agent-id>]
 icydog status [--json]
 icydog doctor [--fix] [--json]
-icydog refresh
 icydog mcp
 ```
 
-`icydog mcp`（および `icydog-desktop mcp`）は stdio MCP エンドポイントを提供し、状態確認、更新、パッケージのインポート、設定管理、バインド、apply、診断のツールを備えています。すべての操作はデスクトップアプリと同じ状態ロックを共有します。
+`icydog mcp` は stdio サーバーを起動します。`refresh` は接続が有効で登録内容が一致するグローバル Agent からのみ呼び出せます。CLI から直接整理するコマンドはありません。
 
 ## ドキュメント
 

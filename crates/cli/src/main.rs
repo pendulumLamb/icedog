@@ -55,8 +55,6 @@ enum Commands {
     },
     /// Launch the desktop app
     Ui,
-    /// Re-detect global agents and adopt unmanaged skills / MCP entries (classified via their source repos)
-    Refresh,
     /// Run as a stdio MCP server so agents can inspect and organize icydog
     Mcp,
 }
@@ -348,10 +346,6 @@ fn run() -> Result<(), Box<dyn Error>> {
             }
         }
         Commands::Ui => launch_ui()?,
-        Commands::Refresh => {
-            let snapshot = ops::refresh_agents(&env)?;
-            print_snapshot(&snapshot);
-        }
         Commands::Mcp => icydog_core::mcp::serve(&env)?,
     }
     Ok(())

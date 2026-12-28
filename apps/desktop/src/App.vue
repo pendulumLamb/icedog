@@ -14,7 +14,6 @@ import {
   BotMessageSquare,
   ChevronDown,
   CircleHelp,
-  Copy,
   Eye,
   FolderOpen,
   FolderPlus,
@@ -45,18 +44,13 @@ import {
   openStoreDir,
   prepareUninstall,
   readLogs,
-  refreshAgents,
-  registerSelfMcp,
   restoreAll,
   runDoctor,
-  selfMcpCommand,
-  selfMcpStatus,
   type DoctorReport,
-  type SelfMcpStatus,
 } from "@/api";
 import { useGraphStore } from "@/stores/graph";
 import { agentDisplayLabel, localizeError, openFolderLabel, t } from "@/lib/i18n";
-import { isMac, nativeWindow, platform, shellArgument, shortcut } from "@/lib/platform";
+import { isMac, nativeWindow, platform, shortcut } from "@/lib/platform";
 import {
   locale,
   setLocale,
@@ -97,6 +91,7 @@ import logoUrl from "@/assets/logo.webp";
 import PackageNode from "@/components/nodes/PackageNode.vue";
 import ConfigNode from "@/components/nodes/ConfigNode.vue";
 import AgentNode from "@/components/nodes/AgentNode.vue";
+import AgentSetup from "@/components/AgentSetup.vue";
 import AgentLogo from "@/components/AgentLogo.vue";
 
 const store = useGraphStore();
@@ -141,15 +136,11 @@ const logEntries = computed(() =>
     return { time, rest: match[2] };
   }),
 );
-const mcpStatuses = ref<SelfMcpStatus[]>([]);
-const executable = ref("");
-const mcpCommand = computed(() => executable.value || (
-  isMac.value ? "/Applications/icydog.app/Contents/MacOS/icydog-desktop" : "icydog-desktop.exe"
-));
-async function loadExecutable() {
-  const os = platform.value;
-  const value = await selfMcpCommand().catch(() => "");
-  if (os === platform.value) executable.value = value || "";
+const setupOpen = ref(false);
+
+function openAgentSetup() {
+  settingsOpen.value = false;
+  void nextTick(() => { setupOpen.value = true; });
 }
 
 type HelpBlock =
@@ -166,11 +157,6 @@ const helpSections = computed<{ id: string; title: string; group?: string; block
     title: t("help.installTitle"),
     blocks: [
       { kind: "p", text: t("help.install1") },
-      {
-        kind: "code",
-        label: t("help.installLabel"),
-        text: JSON.stringify({ icydog: { command: mcpCommand.value, args: ["mcp"] } }, null, 2),
-      },
       { kind: "p", text: t("help.install2") },
       { kind: "p", text: t(isMac.value ? "help.windowMac" : "help.window") },
       {
@@ -249,13 +235,6 @@ const helpSections = computed<{ id: string; title: string; group?: string; block
     blocks: [
       { kind: "p", text: t("help.invoke1") },
       {
-        kind: "code",
-        label: isMac.value ? "zsh" : "PowerShell",
-        text: t("help.invokeCommands", {
-          command: (isMac.value ? "" : "& ") + shellArgument(mcpCommand.value),
-        }),
-      },
-      {
         kind: "kv",
         label: t("help.invokeToolsLabel"),
         collapsible: true,
@@ -288,7 +267,6 @@ const helpSections = computed<{ id: string; title: string; group?: string; block
           { name: "icydog apply", desc: t("help.cliApply") },
           { name: "icydog status", desc: t("help.cliStatus") },
           { name: "icydog doctor", desc: t("help.cliDoctor") },
-          { name: "icydog refresh", desc: t("help.cliRefresh") },
           { name: "icydog ui", desc: t("help.cliUi") },
           { name: "icydog mcp", desc: t("help.cliMcp") },
         ],
@@ -296,7 +274,6 @@ const helpSections = computed<{ id: string; title: string; group?: string; block
     ],
   },
 ]);
-const mcpLoading = ref(false);
 const restoreConfirmOpen = ref(false);
 const restoring = ref(false);
 const uninstallConfirmOpen = ref(false);
@@ -305,7 +282,6 @@ const uninstallError = ref("");
 const uninstallSteps = computed(() =>
   t(isMac.value ? "settings.uninstallMac" : "settings.uninstallWindows"),
 );
-const expandedMcpGuide = ref<string | null>(null);
 const storePath = computed(() => {
   const dir = store.stateDir;
   if (!dir) return t("status.unavailable");
@@ -464,7 +440,6 @@ watch(() => store.busy || store.loading, (blocked) => {
 });
 
 onMounted(async () => {
-  void loadExecutable();
   window.addEventListener("pointerdown", closeMenus);
   window.addEventListener("pointerup", stopConnecting);
   window.addEventListener("keydown", onKeydown);
@@ -491,10 +466,7 @@ onMounted(async () => {
 // Preview IPC returns platform-specific paths, including those in graph nodes.
 // In a native window the selected platform never changes.
 watch(platform, () => {
-  executable.value = "";
-  void loadExecutable();
   void store.init();
-  if (settingsOpen.value) void loadSelfMcpStatus();
   if (logsOpen.value) void loadLogs();
 });
 
@@ -880,33 +852,16 @@ function openConnectAgent(configName: string) {
   }
 }
 
-async function refreshLocalAgents(detectOnly = false) {
-  if (!store.beginAction(t(detectOnly ? "agentConnect.refresh" : "actions.refreshing"))) return;
+async function detectLocalAgents() {
+  if (!store.beginAction(t("agentConnect.refresh"))) return;
   refreshingAgents.value = true;
   try {
-    if (detectOnly) {
-      if (await store.refresh() === null) return;
-      const candidates = agentConnectCandidates.value;
-      if (!candidates.some((agent) => agent.id === agentConnectTarget.value)) {
-        agentConnectTarget.value = candidates.length === 1 ? candidates[0].id : "";
-      }
-      toast.info(t("agentConnect.detected", { count: candidates.length }));
-      return;
+    if (await store.refresh() === null) return;
+    const candidates = agentConnectCandidates.value;
+    if (!candidates.some((agent) => agent.id === agentConnectTarget.value)) {
+      agentConnectTarget.value = candidates.length === 1 ? candidates[0].id : "";
     }
-    const previous = store.snapshot;
-    const next = await refreshAgents();
-    const known = new Set(previous?.packages.map((pkg) => pkg.id));
-    const added = next.packages.filter((pkg) => !known.has(pkg.id)).length;
-    const returnedRepl = known.has("pkg:node_repl") && !next.packages.some((pkg) => pkg.id === "pkg:node_repl");
-    const arranged = store.applySnapshot(next);
-    if (arranged || added || next.agents.length !== previous?.agents.length ||
-        next.configs.length !== previous?.configs.length) fitCanvasView();
-    if (!next.applyErrors?.length) {
-      toast.success(t("toast.refreshed", {
-        count: next.agents.filter((agent) => agent.scope === "global").length,
-        added,
-      }), { description: returnedRepl ? t("toast.replRestored") : undefined });
-    }
+    toast.info(t("agentConnect.detected", { count: candidates.length }));
   } catch (err) {
     toast.error(localizeError(err));
   } finally {
@@ -931,191 +886,8 @@ function openLogs() {
   void loadLogs();
 }
 
-async function loadSelfMcpStatus() {
-  mcpLoading.value = true;
-  try {
-    mcpStatuses.value = await selfMcpStatus();
-  } catch (err) {
-    toast.error(localizeError(err));
-  } finally {
-    mcpLoading.value = false;
-  }
-}
-
-function toggleMcpGuide(id: string) {
-  expandedMcpGuide.value = expandedMcpGuide.value === id ? null : id;
-}
-
-async function copyMcpSnippet(text: string) {
-  try {
-    await navigator.clipboard.writeText(text);
-    toast.success(t("settings.mcpCopied"));
-  } catch {
-    toast.error(t("settings.mcpCopyFailed"));
-  }
-}
-
-const selfMcpPaused = computed(() =>
-  store.snapshot?.configs.some((config) => config.package === "icydog" && !config.enabled),
-);
-
-const allSelfMcpRegistered = computed(
-  () =>
-    mcpStatuses.value.length > 0 &&
-    mcpStatuses.value.every((item) => item.state === "ok"),
-);
-
-const mcpGuides = computed<
-  { id: string; name: string; hint: string; cli?: string; code: string }[]
->(() => {
-  const cmd = mcpCommand.value;
-  const quoted = JSON.stringify(cmd);
-  const mcpServers = `{
-  "mcpServers": {
-    "icydog": {
-      "command": ${quoted},
-      "args": ["mcp"]
-    }
-  }
-}`;
-  const enabledServers = `{
-  "mcpServers": {
-    "icydog": {
-      "type": "stdio",
-      "command": ${quoted},
-      "args": ["mcp"],
-      "enabled": true
-    }
-  }
-}`;
-  const antigravity = `{
-  "mcpServers": {
-    "icydog": {
-      "type": "stdio",
-      "command": ${quoted},
-      "args": ["mcp"],
-      "disabled": false
-    }
-  }
-}`;
-  const opencode = `{
-  "mcp": {
-    "icydog": {
-      "type": "local",
-      "command": [${quoted}, "mcp"],
-      "enabled": true
-    }
-  }
-}`;
-  const hermes = `mcp_servers:
-  icydog:
-    command: ${quoted}
-    args:
-      - mcp
-    enabled: true`;
-  const dsh = `- insert:
-    - id: icydog-mcp-icydog
-      name: "@deepseek-ai/dsh-mcp-client"
-      config:
-        serverName: icydog
-        transport: stdio
-        command: ${quoted}
-        args:
-          - mcp`;
-  const zcode = `{
-  "mcp": {
-    "servers": {
-      "icydog": {
-        "type": "stdio",
-        "command": ${quoted},
-        "args": ["mcp"],
-        "enabled": true
-      }
-    }
-  }
-}`;
-  const codex = `[mcp_servers.icydog]
-command = ${quoted}
-args = ["mcp"]`;
-  return [
-    {
-      id: "claude-code",
-      name: "Claude Code",
-      hint: t("settings.mcpGuides.claudeCode"),
-      cli: `claude mcp add icydog -- ${shellArgument(cmd)} mcp`,
-      code: mcpServers,
-    },
-    { id: "kimi-code", name: "Kimi Code", hint: t("settings.mcpGuides.kimiCode"), code: mcpServers },
-    {
-      id: "codex",
-      name: "Codex CLI",
-      hint: t("settings.mcpGuides.codex"),
-      cli: `codex mcp add icydog -- ${shellArgument(cmd)} mcp`,
-      code: codex,
-    },
-    {
-      id: "gemini-cli",
-      name: "Gemini CLI",
-      hint: t("settings.mcpGuides.geminiCli"),
-      cli: `gemini mcp add --scope user icydog ${shellArgument(cmd)} mcp`,
-      code: mcpServers,
-    },
-    { id: "grok-build", name: "Grok Build", hint: t("settings.mcpGuides.grokBuild"), code: codex },
-    { id: "opencode", name: "OpenCode", hint: t("settings.mcpGuides.opencode"), code: opencode },
-    { id: "hermes", name: "Hermes Agent", hint: t("settings.mcpGuides.hermes"), code: hermes },
-    { id: "pi", name: "Pi", hint: t("settings.mcpGuides.pi"), code: enabledServers },
-    {
-      id: "minimax-code",
-      name: "MiniMax Code",
-      hint: t("settings.mcpGuides.minimaxCode"),
-      code: enabledServers,
-    },
-    {
-      id: "deepseek-harness",
-      name: "DeepSeek Harness",
-      hint: t("settings.mcpGuides.deepseekHarness"),
-      code: dsh,
-    },
-    {
-      id: "antigravity",
-      name: "Antigravity",
-      hint: t("settings.mcpGuides.antigravity"),
-      code: antigravity,
-    },
-    { id: "oh-my-pi", name: "Oh My Pi", hint: t("settings.mcpGuides.ohMyPi"), code: enabledServers },
-    { id: "zcode", name: "ZCode", hint: t("settings.mcpGuides.zcode"), code: zcode },
-    { id: "cursor", name: "Cursor", hint: t("settings.mcpGuides.cursor"), code: mcpServers },
-  ];
-});
-
-async function submitRegisterSelfMcp() {
-  if (mcpLoading.value || !store.beginAction()) return;
-  mcpLoading.value = true;
-  try {
-    const statuses = await registerSelfMcp();
-    mcpStatuses.value = statuses;
-    // 注册会新增/更新 icydog 包与绑定，立即刷新画布而不是等 800ms 的 state 轮询。
-    if (await store.refresh() === null) return;
-    const failed = statuses.filter((item) => item.state !== "ok").length;
-    if (statuses.length === 0) {
-      toast.info(t("settings.mcpNoAgents"));
-    } else if (failed > 0) {
-      toast.error(t("settings.mcpRegisterConflict", { count: failed }));
-    } else {
-      toast.success(t("settings.mcpRegistered", { count: statuses.length }), {
-        description: t("config.mcpReload"),
-      });
-    }
-  } catch (err) {
-    toast.error(localizeError(err));
-  } finally {
-    mcpLoading.value = false;
-    store.endAction();
-  }
-}
-
 async function confirmUninstallCleanup() {
-  if (preparingUninstall.value || restoring.value || mcpLoading.value || !nativeWindow) return;
+  if (preparingUninstall.value || restoring.value || !nativeWindow) return;
   if (!store.beginAction()) return;
   preparingUninstall.value = true;
   uninstallError.value = "";
@@ -1127,7 +899,6 @@ async function confirmUninstallCleanup() {
     uninstallError.value = localizeError(err);
     preparingUninstall.value = false;
     await store.refresh();
-    await loadSelfMcpStatus();
     store.endAction();
   }
 }
@@ -1138,7 +909,6 @@ async function confirmRestoreAll() {
   try {
     const report = await restoreAll();
     store.applySnapshot(report.snapshot);
-    await loadSelfMcpStatus();
     restoreConfirmOpen.value = false;
     if (report.errors.length > 0) {
       toast.error(t("settings.restorePartial", { count: report.errors.length }));
@@ -1155,24 +925,6 @@ async function confirmRestoreAll() {
     store.endAction();
   }
 }
-
-function mcpStateLabel(item: SelfMcpStatus) {
-  switch (item.state) {
-    case "ok":
-      return t("settings.mcpStateOk");
-    case "missing":
-      return t(selfMcpPaused.value ? "status.disabled" : "settings.mcpStateMissing");
-    case "conflict":
-      return t("settings.mcpStateConflict");
-    default:
-      return t("settings.mcpStateError");
-  }
-}
-
-watch(settingsOpen, (open) => {
-  if (open) void loadSelfMcpStatus();
-  else expandedMcpGuide.value = null;
-});
 
 async function submitConnectAgent() {
   const configName = agentConnectConfig.value;
@@ -1350,14 +1102,10 @@ async function checkDoctor(fix = false) {
             variant="ghost"
             size="sm"
             :disabled="store.busy || store.loading"
-            :title="t('actions.refreshHint')"
-            @click="refreshLocalAgents()"
+            @click="openAgentSetup"
           >
-            <RefreshCw
-              class="size-3.5"
-              :class="(store.loading || refreshingAgents) && 'animate-spin'"
-            />
-            {{ t("actions.refresh") }}
+            <BotMessageSquare class="size-3.5" />
+            {{ t("setup.action") }}
           </Button>
           <Button variant="ghost" size="sm" :disabled="store.busy || store.loading" @click="checkDoctor()">
             <Stethoscope class="size-3.5" /> {{ t("actions.doctor") }}
@@ -1531,8 +1279,14 @@ async function checkDoctor(fix = false) {
         v-if="store.snapshot && store.snapshot.packages.length === 0"
         class="pointer-events-none absolute inset-0 flex items-center justify-center bg-muted/40"
       >
-        <div class="text-base font-medium text-foreground/85">
-          {{ t(isMac ? "canvas.emptyHintMac" : "canvas.emptyHint") }}
+        <div class="pointer-events-auto flex max-w-sm flex-col items-center gap-3 rounded-2xl border bg-background p-7 text-center shadow-sm">
+          <BotMessageSquare class="size-7" />
+          <h2 class="text-lg font-semibold">{{ t("setup.title") }}</h2>
+          <p class="text-sm leading-relaxed text-muted-foreground">{{ t("setup.intro") }}</p>
+          <Button class="mt-1" :disabled="store.busy || store.loading" @click="openAgentSetup">
+            <Link2 class="size-4" /> {{ t("setup.start") }}
+          </Button>
+          <p class="text-xs text-muted-foreground">{{ t(isMac ? "canvas.emptyHintMac" : "canvas.emptyHint") }}</p>
         </div>
       </div>
     </main>
@@ -1788,7 +1542,7 @@ async function checkDoctor(fix = false) {
                 :aria-label="t('agentConnect.refresh')"
                 :disabled="store.busy || store.loading"
                 class="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
-                @click="refreshLocalAgents(true)"
+                @click="detectLocalAgents()"
               >
                 <RefreshCw class="size-3.5" :class="refreshingAgents && 'animate-spin'" />
               </button>
@@ -1855,6 +1609,8 @@ async function checkDoctor(fix = false) {
         </DialogFooter>
       </DialogContent>
     </Dialog>
+
+    <AgentSetup v-model:open="setupOpen" />
 
     <Sheet v-model:open="settingsOpen">
       <SheetContent side="right" class="w-[420px] gap-0 p-0 sm:max-w-[420px]">
@@ -1930,154 +1686,9 @@ async function checkDoctor(fix = false) {
                 {{ t("settings.mcpDescription") }}
               </p>
             </div>
-            <div class="flex items-center justify-between gap-2">
-              <span class="text-xs font-medium text-foreground">{{ t("settings.mcpStatus") }}</span>
-              <Button
-                variant="outline"
-                size="sm"
-                class="h-7 px-2.5 text-xs"
-                :disabled="mcpLoading || store.busy || store.loading"
-                @click="submitRegisterSelfMcp"
-              >
-                <RefreshCw v-if="mcpLoading" class="size-3 animate-spin" />
-                {{ t(selfMcpPaused ? "settings.mcpResume" :
-                  allSelfMcpRegistered ? "settings.mcpReRegister" : "settings.mcpRegister") }}
-              </Button>
-            </div>
-            <ul
-              v-if="mcpStatuses.length > 0"
-              class="divide-y divide-border overflow-hidden rounded-md border border-border bg-muted/20"
-            >
-              <li
-                v-for="item in mcpStatuses"
-                :key="item.client"
-                class="px-3 py-2 text-xs"
-              >
-                <div class="flex items-center justify-between gap-2">
-                  <span class="flex min-w-0 items-center gap-1.5">
-                    <AgentLogo :client="item.client" class="size-3.5 shrink-0" />
-                    <span class="truncate font-medium">{{ item.clientLabel }}</span>
-                  </span>
-                  <span
-                    class="flex shrink-0 items-center gap-1.5 text-[11px]"
-                    :class="
-                      item.state === 'ok'
-                        ? 'text-foreground'
-                        : item.state === 'missing'
-                          ? 'text-amber-600 dark:text-amber-400'
-                          : 'text-destructive'
-                    "
-                  >
-                    <span
-                      class="size-1.5 rounded-full"
-                      :class="
-                        item.state === 'ok'
-                          ? 'bg-green-500'
-                          : item.state === 'missing'
-                            ? 'bg-amber-500'
-                            : 'bg-destructive'
-                      "
-                    />
-                    {{ mcpStateLabel(item) }}
-                  </span>
-                </div>
-                <div class="mt-0.5 truncate font-mono text-[10px] text-muted-foreground" :title="item.path">
-                  {{ item.path }}
-                </div>
-                <div v-if="item.message" class="mt-0.5 break-all text-[10px] text-muted-foreground">
-                  {{ localizeError(item.message) }}
-                </div>
-              </li>
-            </ul>
-            <p
-              v-else-if="mcpLoading"
-              class="rounded-md border border-dashed border-border px-3 py-2.5 text-xs text-muted-foreground"
-            >
-              {{ t("settings.mcpLoading") }}
-            </p>
-            <p
-              v-else
-              class="rounded-md border border-dashed border-border px-3 py-2.5 text-xs text-muted-foreground"
-            >
-              {{ t("settings.mcpNoAgents") }}
-            </p>
-            <details class="group overflow-hidden rounded-md border border-border">
-              <summary
-                class="flex cursor-pointer list-none items-center justify-between bg-muted/20 px-3 py-2 text-xs font-medium text-foreground transition-colors select-none hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden"
-              >
-                <span>{{ t("settings.mcpManual", { count: mcpGuides.length }) }}</span>
-                <ChevronDown
-                  class="size-3.5 shrink-0 text-muted-foreground transition-transform group-open:rotate-180"
-                />
-              </summary>
-              <div class="divide-y divide-border border-t border-border">
-                <div v-for="guide in mcpGuides" :key="guide.id">
-                  <button
-                    type="button"
-                    class="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left text-xs font-medium transition-colors hover:bg-accent"
-                    :aria-expanded="expandedMcpGuide === guide.id"
-                    @click="toggleMcpGuide(guide.id)"
-                  >
-                    <span class="flex min-w-0 items-center gap-2">
-                      <AgentLogo :client="guide.id" class="size-4 shrink-0" />
-                      <span>{{ guide.name }}</span>
-                    </span>
-                    <ChevronDown
-                      class="size-3.5 shrink-0 text-muted-foreground transition-transform"
-                      :class="expandedMcpGuide === guide.id && 'rotate-180'"
-                    />
-                  </button>
-                  <div
-                    v-if="expandedMcpGuide === guide.id"
-                    class="space-y-2 border-t border-border bg-muted/20 px-3 py-2.5"
-                  >
-                    <p class="text-[11px] leading-relaxed text-muted-foreground">{{ guide.hint }}</p>
-                    <div v-if="guide.cli" class="space-y-1">
-                      <div class="flex items-center justify-between gap-2">
-                        <span class="text-[10px] font-medium text-muted-foreground">
-                          {{ t("settings.mcpCli") }} · {{ isMac ? "zsh" : "PowerShell" }}
-                        </span>
-                        <button
-                          type="button"
-                          class="inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                          @click="copyMcpSnippet(guide.cli!)"
-                        >
-                          <Copy class="size-3" />
-                          {{ t("settings.mcpCopy") }}
-                        </button>
-                      </div>
-                      <pre
-                        class="overflow-x-auto rounded-md border border-border bg-muted/40 px-2.5 py-2 font-mono text-[10px] leading-relaxed"
-                      >{{ guide.cli }}</pre>
-                    </div>
-                    <div class="space-y-1">
-                      <div class="flex items-center justify-between gap-2">
-                        <span class="text-[10px] font-medium text-muted-foreground">
-                          {{ t("settings.mcpConfig") }}
-                        </span>
-                        <button
-                          type="button"
-                          class="inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                          @click="copyMcpSnippet(guide.code)"
-                        >
-                          <Copy class="size-3" />
-                          {{ t("settings.mcpCopy") }}
-                        </button>
-                      </div>
-                      <pre
-                        class="overflow-x-auto rounded-md border border-border bg-muted/40 px-2.5 py-2 font-mono text-[10px] leading-relaxed"
-                      >{{ guide.code }}</pre>
-                    </div>
-                  </div>
-                </div>
-              </div>
-              <p class="border-t border-border bg-muted/20 px-3 py-2 text-[11px] leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">
-                {{ t("settings.mcpNote", { dir: stateDirLabel }) }}
-              </p>
-            </details>
-            <p class="text-[11px] leading-relaxed text-muted-foreground">
-              {{ t("settings.mcpManualHint") }}
-            </p>
+            <Button variant="outline" size="sm" :disabled="store.busy || store.loading" @click="openAgentSetup">
+              <Link2 class="size-3.5" /> {{ t("setup.start") }}
+            </Button>
           </section>
 
           <section class="space-y-2.5 border-t border-border pt-5">
@@ -2119,7 +1730,7 @@ async function checkDoctor(fix = false) {
               variant="outline"
               size="sm"
               class="w-full"
-              :disabled="mcpLoading || restoring || preparingUninstall"
+              :disabled="restoring || preparingUninstall"
               @click="uninstallError = ''; uninstallConfirmOpen = true"
             >
               <Power class="size-3.5" />
@@ -2200,7 +1811,7 @@ async function checkDoctor(fix = false) {
             type="button"
             variant="destructive"
             size="sm"
-            :disabled="!nativeWindow || preparingUninstall || mcpLoading || restoring"
+            :disabled="!nativeWindow || preparingUninstall || restoring"
             @click="confirmUninstallCleanup"
           >
             {{ t(preparingUninstall ? "settings.uninstallBusy" : "settings.uninstallConfirm") }}
