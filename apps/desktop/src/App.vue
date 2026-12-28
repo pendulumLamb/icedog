@@ -19,6 +19,7 @@ import {
   FolderOpen,
   FolderPlus,
   Link2,
+  LayoutGrid,
   Minus,
   Play,
   Plus,
@@ -50,7 +51,6 @@ import {
   runDoctor,
   selfMcpCommand,
   selfMcpStatus,
-  setConfigEnabled,
   type DoctorReport,
   type SelfMcpStatus,
 } from "@/api";
@@ -103,6 +103,9 @@ const store = useGraphStore();
 // Keep the overview clear of project nodes at the default 1280 × 800 size.
 const { height: windowHeight } = useWindowSize();
 const minimapWidth = computed(() => Math.min(200, Math.round(windowHeight.value * 0.18)));
+const fitOptions = computed(() => ({
+  padding: { left: "88px", right: `${minimapWidth.value + 40}px`, y: "5%" },
+} as const));
 const stateDirLabel = computed(() => store.stateDir || t("status.unavailable"));
 const stateDirDetails = computed(() => {
   const info = store.stateInfo;
@@ -575,7 +578,7 @@ function zoomOutCanvas() {
 }
 
 function fitCanvasView() {
-  flowRef.value?.fitView();
+  void nextTick(() => flowRef.value?.fitView(fitOptions.value));
 }
 
 function closeMenus() {
@@ -863,12 +866,7 @@ async function menuToggleConfig() {
   const data = actionNodeData.value;
   if (!data || data.kind !== "config") return;
   closeMenus();
-  await store.runAction(
-    () => setConfigEnabled(data.item.name, !data.item.enabled),
-    t(!data.item.enabled ? "config.enabledToast" : "config.disabledToast", {
-      name: data.item.name,
-    }),
-  );
+  await store.toggleConfig(data.item, !data.item.enabled);
 }
 
 function openConnectAgent(configName: string) {
@@ -899,14 +897,15 @@ async function refreshLocalAgents(detectOnly = false) {
     const next = await refreshAgents();
     const known = new Set(previous?.packages.map((pkg) => pkg.id));
     const added = next.packages.filter((pkg) => !known.has(pkg.id)).length;
-    store.applySnapshot(next);
-    if (added || next.agents.length !== previous?.agents.length ||
+    const returnedRepl = known.has("pkg:node_repl") && !next.packages.some((pkg) => pkg.id === "pkg:node_repl");
+    const arranged = store.applySnapshot(next);
+    if (arranged || added || next.agents.length !== previous?.agents.length ||
         next.configs.length !== previous?.configs.length) fitCanvasView();
     if (!next.applyErrors?.length) {
       toast.success(t("toast.refreshed", {
         count: next.agents.filter((agent) => agent.scope === "global").length,
         added,
-      }));
+      }), { description: returnedRepl ? t("toast.replRestored") : undefined });
     }
   } catch (err) {
     toast.error(localizeError(err));
@@ -955,6 +954,10 @@ async function copyMcpSnippet(text: string) {
     toast.error(t("settings.mcpCopyFailed"));
   }
 }
+
+const selfMcpPaused = computed(() =>
+  store.snapshot?.configs.some((config) => config.package === "icydog" && !config.enabled),
+);
 
 const allSelfMcpRegistered = computed(
   () =>
@@ -1099,7 +1102,9 @@ async function submitRegisterSelfMcp() {
     } else if (failed > 0) {
       toast.error(t("settings.mcpRegisterConflict", { count: failed }));
     } else {
-      toast.success(t("settings.mcpRegistered", { count: statuses.length }));
+      toast.success(t("settings.mcpRegistered", { count: statuses.length }), {
+        description: t("config.mcpReload"),
+      });
     }
   } catch (err) {
     toast.error(localizeError(err));
@@ -1156,7 +1161,7 @@ function mcpStateLabel(item: SelfMcpStatus) {
     case "ok":
       return t("settings.mcpStateOk");
     case "missing":
-      return t("settings.mcpStateMissing");
+      return t(selfMcpPaused.value ? "status.disabled" : "settings.mcpStateMissing");
     case "conflict":
       return t("settings.mcpStateConflict");
     default:
@@ -1431,6 +1436,7 @@ async function checkDoctor(fix = false) {
         :min-zoom="0.25"
         :max-zoom="2"
         :fit-view="true"
+        :fit-view-options="fitOptions"
         @viewport-change="store.setViewport"
         @connect-start="startConnecting"
         @connect-end="onConnectEnd"
@@ -1487,6 +1493,17 @@ async function checkDoctor(fix = false) {
                 @click="zoomOutCanvas"
               >
                 <Minus />
+              </button>
+            </HintTooltip>
+            <HintTooltip :content="t('tooltip.arrange')" side="right">
+              <button
+                type="button"
+                class="vue-flow__controls-button"
+                :aria-label="t('tooltip.arrange')"
+                :disabled="store.busy || store.loading || !nodes.length"
+                @click="store.arrange(); fitCanvasView()"
+              >
+                <LayoutGrid />
               </button>
             </HintTooltip>
             <HintTooltip :content="t('tooltip.fitView') + '  ' + shortcut('0')" side="right">
@@ -1923,7 +1940,8 @@ async function checkDoctor(fix = false) {
                 @click="submitRegisterSelfMcp"
               >
                 <RefreshCw v-if="mcpLoading" class="size-3 animate-spin" />
-                {{ t(allSelfMcpRegistered ? "settings.mcpReRegister" : "settings.mcpRegister") }}
+                {{ t(selfMcpPaused ? "settings.mcpResume" :
+                  allSelfMcpRegistered ? "settings.mcpReRegister" : "settings.mcpRegister") }}
               </Button>
             </div>
             <ul

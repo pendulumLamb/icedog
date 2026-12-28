@@ -40,6 +40,10 @@ pub fn serve_io<R: BufRead, W: Write>(
         if let Some(response) = response {
             writeln!(writer, "{response}")?;
             writer.flush()?;
+            // Record discovery without logging tool inputs, client data or responses.
+            if let Some(tools) = response.pointer("/result/tools").and_then(Value::as_array) {
+                tracing::info!("MCP tools/list: returned {} tools", tools.len());
+            }
         }
     }
     Ok(())

@@ -860,6 +860,157 @@ fn register_self_mcp_leaves_conflicting_entry_unmanaged() {
 }
 
 #[test]
+fn codex_self_mcp_respects_pause_until_explicit_registration() {
+    let (_tmp, env) = make_env();
+    fs::create_dir_all(env.real_home.join(".codex")).unwrap();
+    fs::create_dir_all(env.home.join(".codex")).unwrap();
+    let file = env.home.join(".codex/config.toml");
+    let exe = env.home.join("app space/icydog-desktop.exe");
+    fs::write(&file, "# custom\n[mcp_servers.other]\ncommand = 'other'\n").unwrap();
+    let installed = || {
+        let parsed: toml::Value = toml::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(
+            parsed["mcp_servers"]["other"]["command"].as_str(),
+            Some("other")
+        );
+        parsed["mcp_servers"].get("icydog").is_some()
+    };
+    ops::auto_register_self_mcp(&env, &exe);
+    assert!(installed());
+    for enabled in [false, true, false] {
+        let snapshot = ops::set_config_enabled(&env, "icydog", enabled).unwrap();
+        assert!(snapshot.apply_errors.is_empty());
+        assert_eq!(installed(), enabled);
+        assert_eq!(snapshot.configs[0].enabled, enabled);
+        assert_eq!(snapshot.configs[0].agent_count, 1);
+    }
+    ops::auto_register_self_mcp(&env, &exe);
+    assert!(!installed());
+    assert_eq!(ops::self_mcp_status(&env, &exe)[0].state, "missing");
+    assert_eq!(ops::register_self_mcp(&env, &exe)[0].state, "ok");
+    assert!(installed());
+    assert!(ops::get_graph(&env).unwrap().configs[0].enabled);
+    // A protected user edit is kept and must not be reported as removed.
+    let custom = "[mcp_servers.icydog]\ncommand = 'custom'\n";
+    fs::write(&file, custom).unwrap();
+    let paused = ops::set_config_enabled(&env, "icydog", false).unwrap();
+    assert!(
+        paused
+            .apply_errors
+            .iter()
+            .any(|e| e.contains("codex:global"))
+    );
+    assert_eq!(fs::read_to_string(file).unwrap(), custom);
+}
+
+#[test]
+fn refresh_preserves_codex_bundled_node_repl_but_adopts_custom_namesakes() {
+    for (exe, protected) in [
+        (
+            r"C:\Program Files\WindowsApps\OpenAI.Codex_12\app\resources\cua_node\bin\node_repl.exe",
+            true,
+        ),
+        (
+            "/Applications/Codex.app/Contents/Resources/cua_node/bin/node_repl",
+            true,
+        ),
+        ("/opt/user/bin/node_repl", false),
+    ] {
+        let (_tmp, env) = make_env();
+        fs::create_dir_all(env.real_home.join(".codex")).unwrap();
+        fs::create_dir_all(env.home.join(".codex")).unwrap();
+        let file = env.home.join(".codex/config.toml");
+        let original = format!("# user\n[mcp_servers.node_repl]\ncommand = '{exe}'\nargs = []\n");
+        fs::write(&file, &original).unwrap();
+        for _ in 0..2 {
+            let graph = ops::refresh_agents_with(&env, &offline).unwrap();
+            assert_eq!(
+                graph.packages.iter().any(|p| p.name == "node_repl"),
+                !protected
+            );
+            let text = fs::read_to_string(&file).unwrap();
+            if protected {
+                assert_eq!(text, original);
+                assert!(!env.paths.store_dir().join("node_repl").exists());
+            } else {
+                assert!(text.contains("[mcp_servers.icydog-node_repl]"));
+            }
+        }
+    }
+}
+
+// Recreate the previous release's auto-adoption using a synthetic command,
+// then substitute a bundled path in all three records under the test lock.
+fn previous_codex_repl(env: &AdapterEnv) -> std::path::PathBuf {
+    use icydog_core::{state, store};
+    fs::create_dir_all(env.real_home.join(".codex")).unwrap();
+    fs::create_dir_all(env.home.join(".codex")).unwrap();
+    let file = env.home.join(".codex/config.toml");
+    fs::write(&file, "# keep\nmodel = 'custom'\n[mcp_servers.node_repl]\ncommand = 'sample'\nargs = []\n[mcp_servers.node_repl.env]\nEXAMPLE = 'keep'\n").unwrap();
+    ops::refresh_agents_with(env, &offline).unwrap();
+    let path = "/Applications/Codex.app/Contents/Resources/cua_node/bin/node_repl";
+    state::with_state_lock(&env.paths, |state| {
+        let dir = env.paths.store_dir().join("node_repl");
+        for f in [&file, &dir.join("mcp.toml")] {
+            fs::write(f, fs::read_to_string(f)?.replace("sample", path))?;
+        }
+        state.packages.get_mut("node_repl").unwrap().digest = store::digest_dir(&dir)?;
+        let originals = state.adopted_mcps.get_mut("codex").unwrap();
+        let saved = originals.get_mut("node_repl").unwrap();
+        *saved = saved.replace("sample", path);
+        state::save_state_to(&env.paths, state)
+    })
+    .unwrap();
+    file
+}
+
+#[test]
+fn refresh_releases_only_proven_codex_repl_and_keeps_newer_native_entry() {
+    for newer in [false, true] {
+        let (_tmp, env) = make_env();
+        let file = previous_codex_repl(&env);
+        let mut raw = fs::read_to_string(&file).unwrap();
+        if newer {
+            raw.push_str("\n[mcp_servers.node_repl]\ncommand = '/Applications/Codex.app/Contents/Resources/cua_node/bin/node_repl'\nargs = ['newer']\n");
+            fs::write(&file, raw).unwrap();
+        }
+        for _ in 0..2 {
+            let graph = ops::refresh_agents_with(&env, &offline).unwrap();
+            assert!(graph.apply_errors.is_empty(), "{:?}", graph.apply_errors);
+            assert!(
+                graph.packages.is_empty() && graph.configs.is_empty() && graph.edges.is_empty()
+            );
+            let text = fs::read_to_string(&file).unwrap();
+            assert!(text.contains("# keep"));
+            let doc: toml::Value = toml::from_str(&text).unwrap();
+            assert!(doc["mcp_servers"].get("icydog-node_repl").is_none());
+            let node = &doc["mcp_servers"]["node_repl"];
+            if newer {
+                assert_eq!(node["args"][0].as_str(), Some("newer"));
+            } else {
+                assert_eq!(node["env"]["EXAMPLE"].as_str(), Some("keep"));
+            }
+            let state = icydog_core::state::load_state_from(&env.paths).unwrap();
+            assert!(state.adopted_mcps.is_empty());
+        }
+    }
+}
+
+#[test]
+fn refresh_never_replaces_a_user_edited_codex_repl_alias() {
+    let (_tmp, env) = make_env();
+    let file = previous_codex_repl(&env);
+    let changed = fs::read_to_string(&file)
+        .unwrap()
+        .replace("EXAMPLE", "EDITED");
+    fs::write(&file, &changed).unwrap();
+    let graph = ops::refresh_agents_with(&env, &offline).unwrap();
+    assert!(!graph.apply_errors.is_empty());
+    assert_eq!(graph.packages.len(), 1);
+    assert_eq!(fs::read_to_string(file).unwrap(), changed);
+}
+
+#[test]
 fn self_mcp_entry_follows_config_lifecycle() {
     let (_tmp, env) = make_env();
     fs::create_dir_all(env.real_home.join(".claude")).unwrap();

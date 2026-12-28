@@ -261,6 +261,7 @@ pub fn refresh_agents(env: &AdapterEnv) -> Result<GraphSnapshot> {
 pub fn refresh_agents_with(env: &AdapterEnv, fetch: classify::Fetch) -> Result<GraphSnapshot> {
     let state = state::with_state_lock(&env.paths, |state| {
         legacy::retire(env, state)?;
+        let release_error = crate::codex_repl::release_on_refresh(env, state).err();
         let packages_before = state.packages.len();
         for client in adapters::detect_global_clients(env) {
             state.ignored_agents.remove(&format!("{client}:global"));
@@ -271,6 +272,10 @@ pub fn refresh_agents_with(env: &AdapterEnv, fetch: classify::Fetch) -> Result<G
         adopt_existing_skills(env, state, fetch);
         adopt_existing_mcps(env, state, fetch);
         save_and_apply(env, state, true)?;
+        if let Some(err) = release_error {
+            tracing::warn!("refresh: {err}");
+            state.apply_errors.push(err.to_string());
+        }
         tracing::info!(
             "refresh: {} packages ({} adopted), {} configs",
             state.packages.len(),
@@ -1201,6 +1206,22 @@ pub fn create_config(env: &AdapterEnv, name: &str, package: &str) -> Result<Grap
     build_graph(env, &state)
 }
 
+fn verify_global_mcp(env: &AdapterEnv, client: &str, package: &str, enabled: bool) -> Result<()> {
+    let target = adapters::global_mcp_target(env, client)?;
+    let entries = mcp_config::read_entries(&target)?.unwrap_or_default();
+    let key = adapters::mcp_key_for(package);
+    let expected = if enabled {
+        let manifest = store::mcp_manifest(&env.paths.store_dir().join(package))?;
+        Some(mcp_config::render_entry(target.style, &key, &manifest)?)
+    } else {
+        None
+    };
+    if entries.get(&key) != expected.as_ref() {
+        return Err(CoreError::msg(format!("MCP configuration not synchronized: {key}")));
+    }
+    Ok(())
+}
+
 pub fn set_config_enabled(env: &AdapterEnv, name: &str, enabled: bool) -> Result<GraphSnapshot> {
     let state = state::with_state_lock(&env.paths, |state| {
         ensure_detected_agents(env, state);
@@ -1209,7 +1230,24 @@ pub fn set_config_enabled(env: &AdapterEnv, name: &str, enabled: bool) -> Result
             .get_mut(name)
             .ok_or_else(|| CoreError::msg(format!("config not found: {name}")))?;
         config.enabled = enabled;
+        let package = config.package.clone();
         save_and_apply(env, state, true)?;
+        if state.packages.get(&package).is_some_and(|p| p.kind == PackageKind::Mcp) {
+            // Saving the requested state alone does not prove the client file
+            // changed. A same-name entry edited outside icydog must stay intact.
+            for (id, agent) in &state.agents {
+                if agent.scope != AgentScope::Global
+                    || !agent.configs.iter().any(|c| c == name)
+                    || state.apply_errors.iter().any(|e| e.starts_with(&format!("{id}: ")))
+                {
+                    continue;
+                }
+                if let Err(err) = verify_global_mcp(env, &agent.client, &package, enabled) {
+                    tracing::warn!("MCP readback on {id}: {err}");
+                    state.apply_errors.push(format!("{id}: {err}"));
+                }
+            }
+        }
         Ok(state.clone())
     })?;
     tracing::info!("config {name} enabled={enabled}");
@@ -1696,7 +1734,13 @@ fn ensure_self_mcp_package_inner(env: &AdapterEnv, command: &Path, automatic: bo
                 },
             );
         }
-        if !state.configs.contains_key(&config_name) {
+        // Explicit "Enable and register" must resume a paused configuration.
+        // Launching the desktop must never undo the user's pause.
+        if let Some(config) = state.configs.get_mut(&config_name) {
+            if !automatic {
+                config.enabled = true;
+            }
+        } else {
             state.configs.insert(
                 config_name.clone(),
                 Config {

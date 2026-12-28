@@ -24,7 +24,6 @@ import {
   openAgentDir,
   renameConfig,
   setAgentPluginEnabled,
-  setConfigEnabled,
   setConfigSkillEnabled,
   unbindAgentConfig,
   type AgentNode,
@@ -291,10 +290,7 @@ async function confirmDeletion() {
 async function toggleSelectedConfig(enabled: boolean) {
   const data = nodeData.value;
   if (!data || data.kind !== "config") return;
-  await store.runAction(
-    () => setConfigEnabled(data.item.name, enabled),
-    t(enabled ? "config.enabledToast" : "config.disabledToast", { name: data.item.name }),
-  );
+  await store.toggleConfig(data.item, enabled);
 }
 
 async function toggleConfigSkill(skill: string, enabled: boolean) {
@@ -517,10 +513,14 @@ async function removeApplyEdge() {
               </div>
               <Switch
                 :model-value="nodeData.item.enabled"
+                :disabled="store.busy || store.loading"
                 @update:model-value="toggleSelectedConfig"
               />
             </div>
 
+            <p v-if="nodeData.item.packageKind === 'mcp'" class="text-xs leading-relaxed text-muted-foreground">
+              {{ t("config.mcpReload") }}
+            </p>
             <div v-if="configSkills.length > 0" class="space-y-2">
               <div class="flex items-center justify-between">
                 <div class="text-xs font-medium text-muted-foreground">{{ t("inspector.skills") }}</div>

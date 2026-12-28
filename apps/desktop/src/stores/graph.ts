@@ -7,6 +7,8 @@ import {
   getStateInfo,
   loadLayout,
   saveLayout,
+  setConfigEnabled,
+  type ConfigNode,
   type GraphEdge,
   type GraphSnapshot,
   type LayoutData,
@@ -108,7 +110,7 @@ export const useGraphStore = defineStore("graph", () => {
         }
         clearSelection();
       }
-      return;
+      return false;
     }
     const activeIds = new Set<string>();
     for (const item of snapshot.value.packages) activeIds.add(item.id);
@@ -162,6 +164,11 @@ export const useGraphStore = defineStore("graph", () => {
     ) {
       clearSelection();
     }
+    return flow.arranged;
+  }
+
+  function arrange() {
+    rebuild(true);
   }
 
   function setViewport(next: { x: number; y: number; zoom: number }) {
@@ -206,7 +213,7 @@ export const useGraphStore = defineStore("graph", () => {
         if (changed) layout.value = { ...layout.value, nodes };
       }
     }
-    rebuild(options.relayout === true);
+    return rebuild(options.relayout === true);
   }
 
   async function refresh(options: { relayout?: boolean } = {}): Promise<boolean | null> {
@@ -221,9 +228,7 @@ export const useGraphStore = defineStore("graph", () => {
         pendingAnchor === null &&
         !busy.value &&
         structureSignature(prev) !== structureSignature(next);
-      const relayouted = options.relayout === true || structureChanged;
-      applySnapshot(next, { relayout: relayouted });
-      return relayouted;
+      return applySnapshot(next, { relayout: options.relayout === true || structureChanged });
     } catch (err) {
       if (version === readVersion) toast.error(t("toast.loadFailed", { message: localizeError(err) }));
       return null;
@@ -274,6 +279,38 @@ export const useGraphStore = defineStore("graph", () => {
     }
   }
 
+  async function toggleConfig(config: ConfigNode, enabled: boolean) {
+    const name = config.name;
+    const ok = await runAction(() => setConfigEnabled(name, enabled));
+    const next = snapshot.value;
+    if (!ok || !next || next.applyErrors?.length) return;
+    const title = t(enabled ? "config.enabledToast" : "config.disabledToast", { name });
+    if (config.packageKind !== "mcp") {
+      toast.success(title);
+      return;
+    }
+    const targets = next.agents.filter((agent) => agent.configs.includes(name));
+    const pending = targets.filter((agent) => agent.status === "pending").length;
+    if (pending) {
+      toast.warning(t("project.applyPending", { count: pending }), {
+        description: t("project.activationHint"),
+      });
+    } else if (!targets.length) {
+      toast.info(title, { description: t("config.noTargets") });
+    } else if (targets.some((agent) => agent.status !== "ok")) {
+      toast.warning(t("toast.unresolved", {
+        count: targets.filter((agent) => agent.status !== "ok").length,
+      }));
+    } else {
+      toast.success(title, {
+        description: t(enabled ? "config.mcpWritten" : "config.mcpRemoved", {
+          count: targets.length,
+        }),
+        duration: 7000,
+      });
+    }
+  }
+
   function selectNode(id: string) {
     selectedType.value = "node";
     selectedId.value = id;
@@ -320,7 +357,9 @@ export const useGraphStore = defineStore("graph", () => {
     init,
     refresh,
     applySnapshot,
+    arrange,
     runAction,
+    toggleConfig,
     selectNode,
     selectEdge,
     clearSelection,

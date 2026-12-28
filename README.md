@@ -81,10 +81,10 @@ Global agents are detected automatically. See [docs/development.md](docs/develop
 
 | Platform | Architecture | Installer |
 | --- | --- | --- |
-| Windows | x64 | [`icydog_0.1.4_x64-setup.exe`](https://icydog.wylong.uno/download/v0.1.4/icydog_0.1.4_x64-setup.exe) |
-| macOS | Universal (Apple Silicon + Intel) | [`icydog_0.1.4_universal.dmg`](https://icydog.wylong.uno/download/v0.1.4/icydog_0.1.4_universal.dmg) |
+| Windows | x64 | [`icydog_0.1.5_x64-setup.exe`](https://icydog.wylong.uno/download/v0.1.5/icydog_0.1.5_x64-setup.exe) |
+| macOS | Universal (Apple Silicon + Intel) | [`icydog_0.1.5_universal.dmg`](https://icydog.wylong.uno/download/v0.1.5/icydog_0.1.5_universal.dmg) |
 
-SHA-256 checksums: [`SHA256SUMS.txt`](https://icydog.wylong.uno/download/v0.1.4/SHA256SUMS.txt).
+SHA-256 checksums: [`SHA256SUMS.txt`](https://icydog.wylong.uno/download/v0.1.5/SHA256SUMS.txt).
 
 > The installers are currently unsigned. On Windows, choose “More info → Run anyway” if SmartScreen appears. On macOS, right-click the app and choose “Open”, or run `xattr -dr com.apple.quarantine /Applications/icydog.app`.
 
@@ -126,6 +126,8 @@ The desktop app follows the host OS for window controls, shortcuts and path exam
 4. **Refresh to adopt existing content.** Click refresh to import skills and MCP servers already installed in your global agent directories. Existing managed artifacts are reconciled idempotently.
 
 On Windows, leave the launch option selected and choose Finish to open icydog. Import, update and refresh run helper commands in the background. **Update package** fetches the latest content and syncs bound agents. This action is available for repositories and independent local source folders. **Diagnose** checks without writing. Select **Reapply and recheck** to sync enabled configurations and review remaining issues.
+
+Refresh repairs overlapping or reversed connections. Use **Arrange nodes** to reset the three columns. A paused MCP configuration keeps its bindings and removes managed entries from client files. If an open client still lists its old tools, reconnect MCP or restart the client. Refresh leaves Codex Desktop’s bundled `node_repl` alone. An unchanged, verified automatic takeover from a previous release is returned to Codex on refresh.
 
 ## Uninstalling icydog
 
