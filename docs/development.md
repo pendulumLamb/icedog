@@ -50,7 +50,9 @@
 ```
 ~/.icydog/ 或 ~/.icydog-dev/ 或 $ICYDOG_HOME
   store/<package>/              # 包内容快照（每个包唯一一份）
-  state.toml                    # 包、配置、Agent 的声明
+  original-skills/<client>/<skill>/  # 接管时保留的 Skill 原目录
+  uninstalled-<timestamp>/          # 卸载清理成功后的本地备份，不自动加载
+  state.toml                    # 包、配置、Agent 声明及接管与清理记录
   ui-layout.json                # 节点坐标与视口，可删除重建
   .lock                         # 写操作文件锁
   cache/                        # 可丢弃缓存（扫码仓库缓存、临时目录）
@@ -74,12 +76,13 @@
 - 同时存在 `SKILL.md` 与 `mcp.toml`，或都不满足以上任一条件时，导入失败。
 - 重新导入同名包：类型必须一致，先生成新快照再原子替换 store 目录与 state 中的 digest/commit，并自动 apply 到已绑定的 Agent。
 - MCP 包导入（含同名更新）后若还没有任何配置引用它，会自动创建一个与包同名的配置（MCP 包只允许这一条配置），可直接绑定；skill 包仍需手动新建配置。
-- 旧版 `state.toml` 加载时会自动迁移并写回当前 `schema_version = 4`：带 `versions` 字段的四层模型会选择一个版本目录提升为 `store/<package>/` 并去掉配置里的 `version` 字段；v2 中按客户端区分的项目 Agent（`<client>:project:<target>`）会合并为单个项目 Agent（`*:project:<target>`），绑定配置去重合并（同一包绑定了不同配置时保留两者并在图中显示冲突，需手动解绑其一）；v3 中 MCP 包的多个或 `<package>-default` 配置会合并重命名为与包同名的单一配置，Agent 绑定同步合并去重。
+- 旧版 `state.toml` 加载时会自动迁移并写回当前 `schema_version = 5`。带 `versions` 字段的四层模型会选择一个版本目录提升为 `store/<package>/` 并去掉配置里的 `version` 字段；v2 中按客户端区分的项目 Agent（`<client>:project:<target>`）会合并为单个项目 Agent（`*:project:<target>`），绑定配置去重合并（同一包绑定了不同配置时保留两者并在图中显示冲突，需手动解绑其一）；v3 中 MCP 包的多个或 `<package>-default` 配置会合并重命名为与包同名的单一配置，Agent 绑定同步合并去重。迁移到 v5 时，既有包名会记入 `legacy_packages`，用于判断缺少接管记录时可以恢复哪些内容。
 
 ### 3.2 `state.toml`
 
 ```toml
-schema_version = 4
+schema_version = 5
+uninstall_prepared = false
 
 [packages.ponytail]
 kind = "skill"
@@ -126,6 +129,12 @@ configs = ["ponytail-default"]
 - `configs.<name>`：`package`（必须是已存在的包）、`enabled`（默认 `true`）与可选 `disabled_skills`（该配置停用的 skill 名列表，默认空即全部启用）。`enabled` 为 `false` 时保留配置与绑定，但不写入 Agent 并清理已写入的托管产物；`disabled_skills` 中的 skill 同样不写入并被清理。
 - `agents.<id>` 保存 `client`、`scope`、项目作用域的 `target` 和 `configs` 列表（同一包不可重复）。项目 Agent 的 id 为 `*:project:<target>`、`client = "*"`。同一目录共用一个节点，Claude Code、Kimi Code 和 Codex 各自判断是否可用。图快照的 `projectClients` 从客户端记录推导，不写入 `state.toml`。全局 Agent 仍按客户端区分（`claude-code:global`、`kimi-code:global`、`codex:global` 等）。
 - `ignored_agents`（可选）：不再自动探测显示的全局 Agent id 列表。
+- `adopted_skills` 按客户端与 Skill 名记录接管的包名。`adopted_mcps` 按客户端与原始键名保存接管前的条目值，以 JSON 字符串记录原生选项。条目可能含密钥或环境变量，勿将状态文件及备份提交到仓库或打印到日志。
+- DeepSeek Harness 的接管记录按 `deepseek-harness:<profile>` 分开保存。只有所有写入目标中的原始条目一致且能无损重建，才接管该服务。分发先检查全部目标的冲突。清理旧版注册与卸载均独立检查每个 profile 的原生值。
+- `original_plugins` 按全局客户端与插件 ID 保存首次通过 icydog 切换前的启停状态。写入原生注册表前先保存初值。用户通过 icydog 切换回原状态后删除对应记录。
+- `created_paths` 记录新建的目标文件和目录。`created_sections` 记录由 icydog 在已有配置文件中添加的 MCP 区段。若 ZCode 已有 `mcp` 对象，则只记录新增的 `mcp.servers`。
+- `uninstall_prepared` 为真时跳过启动时的 MCP 自动注册，手动注册可解除。
+- `pending_archive` 仅在卸载归档期间记录备份目录的时间戳。若移动文件时中断，下次获取状态锁时会继续归档，完成后清除此字段。
 
 ### 3.3 `ui-layout.json`
 
@@ -223,11 +232,12 @@ docs/development.md
 - `state`：`state.toml` 读写、旧版迁移、文件锁（std `File::lock`）+ 原子写。
 - `store`：包导入、digest 计算、快照写入/替换、git 仓库最新 tag 解析。
 - `ops`：所有写操作与引用/冲突校验。
+- `uninstall` 按接管记录恢复原件并移除后续分发的配置。`artifacts` 记录并回收新建的空文件和空目录。`legacy` 识别旧版 icedog 失效的自注册条目。
 - `classify`：刷新接管时识别 skill / MCP 的原仓库（skill-lock 文件、GitHub 搜索与文件树、npm / PyPI 元数据、名称前缀兜底）。
 - `logging`：`tracing` 日志写入 `<state_dir>/logs/icydog.log.<日期>`（按天滚动，默认 `info`，`RUST_LOG` 可覆盖），只写文件不占 stdout/stderr，不影响 CLI JSON 与 MCP stdio；`read_recent` 读取最近的日志行。CLI 与桌面端启动时各初始化一次；桌面端启动时会先清空已有日志文件并写入一条启动记录，保证每次启动看到的是本次会话的日志。
 - `adapters` 负责 13 种受支持客户端的路径解析、全局探测、项目客户端检测、链接、MCP 配置合并和状态检查。
 - `mcp_config`：各客户端原生 MCP 配置文件的读写（JSON / JSONC / TOML / YAML / DSH profile patch）与条目格式投影（`render_entry` / `parse_entry`）。
-- `plugins`：读取并直接改写 Agent 自身插件注册表，不在 icydog state 里建模（`ops::agent_plugins` / `ops::set_agent_plugin_enabled`，Tauri 命令 `agent_plugins` / `set_agent_plugin_enabled`）。已支持全局客户端：
+- `plugins` 直接读写 Agent 的原生插件注册表。启停时在状态文件中记录插件原有的启停状态，插件本身仍由客户端管理（`ops::agent_plugins` / `ops::set_agent_plugin_enabled`，Tauri 命令 `agent_plugins` / `set_agent_plugin_enabled`）。已支持全局客户端：
   - `claude-code`：读 `~/.claude/plugins/installed_plugins.json`，启停写 `~/.claude/settings.json` 的 `enabledPlugins[id]`。
   - `kimi-code`：读 `~/.kimi-code/plugins/installed.json` 的 `plugins[]`，启停写同级 `enabled`。
   - `opencode`：读 `~/.config/opencode/opencode.json(c)` 的 `plugins` 数组，按官方顺序语义计算启停：字符串是指令（`-` 前缀禁用，支持 `*` 与 `.*` 通配，后者覆盖前者），对象条目（`{package, options}`）视为启用声明且保留 `options`；启停时移除该插件的显式指令并在末尾追加启用/禁用指令（压过前面的通配指令），通配指令本身不列成插件（`shortcut:` JSONC 写回按纯 JSON 输出，不保留注释）。
@@ -264,11 +274,13 @@ icydog ui
 icydog mcp
 ```
 
-`icydog refresh` 与桌面端的刷新按钮、`icydog mcp` 的 `refresh` 工具、Tauri 命令 `refresh_agents` 是同一操作（`ops::refresh_agents`）。接管按客户端/条目容错并每接管一项立即保存 state：某个客户端的配置损坏只记日志并体现在 apply 错误里，不会中断其他客户端，也不会让已经移入 store 的 skill 或已重写的 MCP 条目丢失。
+`icydog refresh` 与桌面端的刷新按钮、`icydog mcp` 的 `refresh` 工具、Tauri 命令 `refresh_agents` 是同一操作（`ops::refresh_agents`）。接管按客户端/条目容错并每接管一项立即保存 state：某个客户端的配置损坏只记日志并体现在 apply 错误里，不会中断其他客户端，也不会让已经接管的 Skill 或已重写的 MCP 条目丢失。
+
+接管只处理全局客户端。Skill 导入 `store` 后，先保存接管记录，再把原目录移至 `original-skills/<client>/<skill>/`。原目录无法移动时保留原件。MCP 则按客户端分别保存原始键名与条目值，确认条目仍与读取时一致后才替换。即使多个客户端复用同一个包，每个客户端仍有独立的恢复记录。
 
 `icydog mcp` 以 stdio 方式运行 MCP 服务（换行分隔的 JSON-RPC 2.0），让 Agent（Claude Code / Kimi Code 等）直接连接 icydog 帮用户整理配置；桌面端可执行文件同样支持 `icydog-desktop mcp` 子命令（逻辑在 `crates/core/src/mcp.rs`，不打开窗口），因此只安装桌面端的用户也能使用。工具：`get_status`、`refresh`、`import_package`、`create_config`、`set_config_enabled`、`bind_config`、`unbind_config`、`connect_config_to_project`、`delete_config`、`delete_package`、`apply`、`doctor`，全部薄封装 `ops` 并共用同一状态目录与文件锁。
 
-**自动注册**：桌面端每次启动（`setup`）都会调用 `ops::register_self_mcp(当前 exe 路径)` → `ensure_self_mcp_package`：把 icydog 自身的 MCP 作为托管 MCP 包 `icydog` 写入 `store/icydog/mcp.toml`（`command = <exe 绝对路径>`、`args = ["mcp"]`，来源记为 `cmd: <exe> mcp`），自动创建与包同名的 `icydog` 配置并绑定到所有已检测到的全局 Agent，再由 apply 按各客户端原生格式写入 `icydog` 条目（Claude `~/.claude.json`、Kimi `~/.kimi-code/mcp.json`、Codex `~/.codex/config.toml`、Gemini `~/.gemini/settings.json`、OpenCode `~/.config/opencode/opencode.json`、Hermes `config.yaml` 等；debug 构建写沙箱 `targets/`）。整个过程幂等：已有相同条目不重写文件，exe 路径变化时只迁移完整匹配旧清单的条目。自注册配置名冲突时不会写入快照，state 丢失时可以复用快照重建包。手工修改过的 `icydog` 条目（包括额外环境变量）会保留并在设置面板提示冲突；包名 `icydog` 保留，导入同名包会被拒绝。该条目随配置生命周期管理：停用配置或解绑时删除托管条目，重新启用或再次注册时恢复；刷新接管时仍跳过裸 `icydog` 条目（不会被当成未托管 MCP 导入），但绑定了 `icydog` 配置的 Agent 在刷新后仍由 apply 维护该条目。设置面板「MCP」分区可查看每个 Agent 的注册状态并手动重新注册（Tauri 命令 `self_mcp_status` / `register_self_mcp`）。手动接入方式（与桌面端使用同一构建与 `ICYDOG_HOME`，否则状态目录不同）：
+桌面端启动时由 `setup` 调用 `ops::auto_register_self_mcp`。若设置了 `uninstall_prepared`，则跳过自动注册。通常由 `ensure_self_mcp_package` 把 icydog 自身的 MCP 作为托管 MCP 包 `icydog` 写入 `store/icydog/mcp.toml`（`command = <exe 绝对路径>`、`args = ["mcp"]`，来源记为 `cmd: <exe> mcp`），自动创建与包同名的 `icydog` 配置并绑定到所有已检测到的全局 Agent，再由 apply 按各客户端原生格式写入 `icydog` 条目（Claude `~/.claude.json`、Kimi `~/.kimi-code/mcp.json`、Codex `~/.codex/config.toml`、Gemini `~/.gemini/settings.json`、OpenCode `~/.config/opencode/opencode.json`、Hermes `config.yaml` 等；debug 构建写沙箱 `targets/`）。整个过程幂等：已有相同条目不重写文件，exe 路径变化时只迁移完整匹配旧清单的条目。自注册配置名冲突时不会写入快照，state 丢失时可以复用快照重建包。手工修改过的 `icydog` 条目（包括额外环境变量）会保留并在设置面板提示冲突；包名 `icydog` 保留，导入同名包会被拒绝。该条目随配置生命周期管理：停用配置或解绑时删除托管条目，重新启用或再次注册时恢复；刷新接管时仍跳过裸 `icydog` 条目（不会被当成未托管 MCP 导入），但绑定了 `icydog` 配置的 Agent 在刷新后仍由 apply 维护该条目。设置面板「MCP」分区可查看每个 Agent 的注册状态并手动重新注册（Tauri 命令 `self_mcp_status` / `register_self_mcp`）。手动接入方式（与桌面端使用同一构建与 `ICYDOG_HOME`，否则状态目录不同）：
 
 ```json
 {
@@ -287,9 +299,28 @@ Claude Code 可用 `claude mcp add icydog -- icydog mcp`。Windows 开发构建�
 - 常驻托盘：关闭主窗口（包括标题栏关闭按钮）只隐藏窗口不退出；Windows 上托盘图标左键恢复主窗口、右键打开面板；macOS 上菜单栏图标左键和右键都打开面板，点击 Dock 图标通过 `RunEvent::Reopen` 恢复主窗口；macOS 启用 `app.macOSPrivateApi`（`tauri` 的 `macos-private-api` 特性）以支持透明托盘窗口，并注册最小 app / Edit 菜单让 Cmd+C/V/X/A/Z/Q 在 WebView 内生效。右键不弹原生菜单，而是弹出独立的面板窗口 `tray`（`index.html?view=tray`，无边框、透明画布、无系统阴影、置顶、不进任务栏，前端 `TrayPanel.vue` 渲染，样式参考 cc-switch：卡片实色 `#ebebed`/`#242428` + 1px 内描边，12px 圆角）。弹出流程：点击事件记录托盘图标物理矩形并通知前端 `tray-shown`，前端刷新 `get_graph` 并回报内容高度（`tray_resize`），Rust 按图标所在显示器的工作区和图标矩形居中定位到图标正上方（6px 间距，向上/向下及左右均做边界钳制），Windows 用 `SetWindowRgn` 把窗口裁剪成与卡片一致的圆角区域（macOS 依赖透明窗口 + CSS 圆角）后再显示并聚焦，避免出现未裁剪的透明画布或闪烁；内容变化时只更新尺寸和区域。失焦或 Esc 自动隐藏；350ms 内的失焦隐藏后的右键抬起视为关闭（右键开/关切换）。点击某个 Agent 调用 `tray_open_agent`：隐藏面板、恢复主窗口并发出 `open-agent` 事件，前端选中该节点、居中画布并展开检查抽屉。主题和语言通过 localStorage 的 storage 事件在主窗口与面板窗口间同步。
 - 涉及文件系统、锁等待或 git 的命令统一使用 `async` + `spawn_blocking`，避免阻塞主线程/WebView。
 - 生产与开发 CSP 在 `tauri.conf.json` 的 `app.security` 中配置：仅允许自身脚本/样式（`style-src` 含 `unsafe-inline` 以支持 Vue Flow 与动态样式）、本地字体、`data:` 光标图片，以及 Tauri IPC（`ipc: http://ipc.localhost`）与 Vite HMR 连接。
-- 卸载前还原：设置抽屉最底部「还原所有配置」调用 `ops::restore_all`（Tauri 命令 `restore_all`，前端 `api.ts` 的 `restoreAll`），遍历所有受支持全局客户端和 state 中的项目级 Agent：把 `skills/` 下所有指向 store 的托管链接先复制成真实目录再删链接（失败保留原链接并报错），按托管规则移除 `icydog-*` 与与当前托管清单完整匹配的裸 `icydog` MCP 条目（保留用户条目与其余字段），清理项目 `.git/info/exclude` 中的托管路径，最后只清空还原成功的 Agent 的绑定，保留失败项的绑定以便重试并保存（包、配置与 store 快照保留）；不会自动 apply，避免把链接与 MCP 条目重新写回。设置抽屉在警告提示中提醒用户在卸载 icydog 前执行该操作。
-- 命令：`get_graph`、`get_state_dir`、`open_state_dir`、`open_store_dir`、`open_agent_dir`、`import_package`、`check_package_update`、`create_config`、`rename_config`、`set_config_enabled`、`set_config_skill_enabled`、`delete_config`、`delete_package`、`delete_agent`、`bind_agent_config`、`unbind_agent_config`、`add_project_agent`、`connect_config_to_project`、`apply_all`、`doctor`、`restore_all`、`load_layout`、`save_layout`、`refresh_agents`、`read_logs`、`self_mcp_status`、`register_self_mcp`。
-- 每个写命令在持有状态文件锁期间完成保存与 apply，再返回最新图快照，前端直接替换 store；避免并发进程交叉覆盖。
+- 「还原所有配置」调用 `ops::restore_all`，将已分发的 Skill 链接替换为本地实体目录，移除托管的 MCP 条目和项目的 Git 排除标记。每个成功还原的 Agent 都会清空绑定，失败项保留绑定供重试。此操作适用于想继续使用已分发 Skill 的用户。卸载流程使用下节的独立命令。
+- 命令：`get_graph`、`get_state_dir`、`open_state_dir`、`open_store_dir`、`open_agent_dir`、`import_package`、`check_package_update`、`create_config`、`rename_config`、`set_config_enabled`、`set_config_skill_enabled`、`delete_config`、`delete_package`、`delete_agent`、`bind_agent_config`、`unbind_agent_config`、`add_project_agent`、`connect_config_to_project`、`apply_all`、`doctor`、`restore_all`、`prepare_uninstall`、`load_layout`、`save_layout`、`refresh_agents`、`read_logs`、`self_mcp_status`、`register_self_mcp`。
+- 写命令在状态文件锁内更新状态并按需执行 apply。还原和卸载清理均跳过后续 apply，避免重新写入刚刚移除的内容。
+
+### 5.5 卸载前清理（v0.1.3）
+
+先退出各 Agent。使用自定义 `ICYDOG_HOME` 或客户端目录时，需在原用户和相同环境下运行清理。卸载后，用户需要在各客户端自行配置通过 icydog 新增的 Skill 和 MCP。
+
+- **Windows** 在系统设置中卸载时，NSIS 的 `NSIS_HOOK_PREUNINSTALL` 在用户确认后调用桌面程序的 `--prepare-uninstall`。该入口在 Tauri 启动前执行。静默或被动卸载也执行清理。启动失败或清理返回非零退出码时中止卸载，保留程序以供重试。就地更新和安装程序触发的重装跳过清理。
+- **macOS** 在 icydog 中打开「设置 → 卸载前清理 → 查看卸载前清理选项」，选择「清理并退出」。成功退出后再将 `icydog.app` 移到废纸篓。直接拖到废纸篓不会触发清理。Windows 也可先在设置里执行这一步。
+
+两种入口共用 `ops::prepare_uninstall`。没有状态文件时直接返回，避免猜测哪些配置属于 icydog。有状态文件时按以下顺序处理。
+
+1. 在状态锁内先保存 `uninstall_prepared = true`，避免失败后重启又触发自注册。调用 `legacy::retire` 识别已失效的旧版自注册条目。仅在旧程序路径、启动参数和原生条目符合旧版注册特征且程序已经不存在时清理 `icedog`。处理 `icydog-icedog` 还需匹配旧包的接管证据。同名自定义条目保留。
+2. `uninstall::restore` 遍历所有支持的全局客户端。对于每个客户端，先根据 `original_plugins` 恢复自 v0.1.3 起通过 icydog 切换过的原生插件。只恢复启停状态，跳过已移除或已恢复原状态的插件。清理不会安装或删除插件，旧版没有记录的开关保持现状。
+3. 在每个全局客户端恢复该客户端接管前的 Skill 目录和 MCP 原始键名与选项。若用户通过托管链接直接修改了 Skill，可通过快照摘要识别的编辑会保留。从所有全局客户端和仍存在的已登记项目中移除指向 store 的托管链接、与包清单匹配的托管 MCP 条目（包括自身注册）以及带标记的 Git 排除规则。即使项目已不再受信任，也会处理先前写入的内容。
+4. `artifacts::cleanup` 只回收记录在案、仍属有效目标的空目录和仅含空配置结构的文件。对已有文件，仅移除 icydog 新增且已清空的 MCP 区段，保留原有区段和用户内容。
+5. 清理完成后，将原有的 `state.toml`、`store/`、`original-skills/` 和 `ui-layout.json`（如存在）备份到配置中心的 `uninstalled-<timestamp>/` 目录。新状态仅保留暂停自动注册的标记。重新启动或安装后不会自动加载这些备份，旧包、配置、项目和绑定不会重新出现在画布上。若决定继续使用 icydog，可手动注册 MCP 并重新配置。
+
+遇到同名冲突、原件缺失或写入失败时应先处理错误再重试。已完成的文件操作不会整体回滚，重复清理可以识别已经恢复的原件。
+
+v0.1.2 及更早版本缺少完整接管记录。对于 `legacy_packages`，可以根据本地来源路径判断原客户端。若来源已转为 GitHub 且没有提交记录，仅在恰有一个全局绑定时尝试从现有快照恢复。原生选项和来源可能已丢失，不能将所有后续绑定都当成原件。
 
 ## 6. 前端
 
@@ -305,7 +336,7 @@ Claude Code 可用 `claude mcp add icydog -- icydog mcp`。Windows 开发构建�
 
 ### 6.2 页面结构与交互
 
-- 顶部工具栏右侧只保留 **刷新、体检、日志、设置、应用** 五个按钮，前四个为 ghost 文字按钮、应用为主按钮（日志按钮打开运行日志面板，显示最近 500 行并可按需刷新；设置按钮打开设置面板）。刷新会重新检测本机全局 Agent（恢复此前删除的全局 Agent），并把本机全局目录里已有、尚未托管的 skill 与 MCP 接管进来：`<client>/skills/<name>` 的真实目录（含 `SKILL.md`，跳过含 `.git`、链接、特殊文件或无法遍历的目录）移入 store，生成包和 `<name>-default` 配置并绑定到该 Agent，由 apply 在原位置创建指向 store 的链接；全局 MCP 文件里不带 `icydog-` 前缀的条目写成 `store/<name>/mcp.toml`，从原文件删除原 key 后由 apply 以 `icydog-<name>` 写回（注意 key 会改名，其他工具若引用旧 key 需同步更新，日志会记录每次接管的改名）；不同客户端同时配置了同名同内容的 MCP（含 Codex TOML、Gemini JSON、OpenCode local 等原生格式）时，后扫描的客户端会复用已有的包和配置并绑定到自己的全局 Agent，内容不同则跳过保留原条目；包名/配置名/技能名冲突或名称不合法的条目跳过。重复刷新是幂等的。
+- 顶部工具栏右侧只保留 **刷新、诊断、日志、设置、应用** 五个按钮，前四个为 ghost 文字按钮、应用为主按钮（日志按钮打开运行日志面板，显示最近 500 行并可按需刷新；设置按钮打开设置面板）。刷新会重新检测本机全局 Agent（恢复此前删除的全局 Agent），并把本机全局目录里已有、尚未托管的 skill 与 MCP 接管进来：`<client>/skills/<name>` 的真实目录（含 `SKILL.md`，跳过含 `.git`、链接、特殊文件或无法遍历的目录）导入 store 并另存原目录，生成包和 `<name>-default` 配置并绑定到该 Agent，由 apply 在原位置创建指向 store 的链接；全局 MCP 文件里不带 `icydog-` 前缀的条目写成 `store/<name>/mcp.toml`，从原文件删除原 key 后由 apply 以 `icydog-<name>` 写回（注意 key 会改名，其他工具若引用旧 key 需同步更新，日志会记录每次接管的改名）；不同客户端同时配置了同名同内容的 MCP（含 Codex TOML、Gemini JSON、OpenCode local 等原生格式）时，后扫描的客户端会复用已有的包和配置并绑定到自己的全局 Agent，内容不同则跳过保留原条目；包名/配置名/技能名冲突或名称不合法的条目跳过。重复刷新是幂等的。
 - 刷新时的来源分类（`crates/core/src/classify.rs`，通过系统 `curl` 查询，可用 `GITHUB_TOKEN` 提高限额）：
   - skill 先看 `~/.agents/.skill-lock.json`：`github`/`git` 条目按仓库合并（单 skill 包取 skill 名与 `skillPath` 所在目录，多 skill 包取仓库名与共同父目录），`well-known` 条目按站点合并（包名取共同名称前缀，否则取域名），来源记为本地。
   - 其余 skill 在 GitHub 搜索仓库（按名称独特性从高到低，取前 3 个），读取仓库文件树，找出包含 `*/<skill>/SKILL.md`（或根 `SKILL.md` 且与仓库同名）的仓库，选覆盖最多待分类 skill 的父目录作为 `github: <repo>/<path>` 来源，并把该仓库覆盖的其他 skill 一并归入同一多 skill 包（包名取仓库名）。
@@ -359,6 +390,7 @@ pnpm build
 - core 单元测试：目录/沙箱解析、junction 往返、非托管目录识别。
 - 项目客户端检测应覆盖 Claude Code 和 Kimi Code 的打开记录、Codex 的用户级显式信任与项目内声明无效、`pending` 之后重新应用、`projectClients` 列表、未打开客户端的遗留配置与空目录清理，以及检测记录损坏时保留托管内容。
 - 集成测试（临时目录）：本地 skill/MCP 完整流程（导入、建配置、项目 Agent、绑定、写入、停用清理、重新启用、冲突、引用保护）、按相对引用自动合并多 skill 包并多链接写入、同名包重导更新、删除 Agent 清理并隐藏全局 Agent（含自身 `icydog` MCP 条目移除）、还原所有配置（托管链接还原为实体目录、托管 MCP 条目移除、项目 exclude 清理、绑定清空、幂等）、单客户端配置损坏时刷新仍保留已接管的 skill、已下线客户端 Agent 从 state 清理、旧版四层 state 迁移、原生插件的列出与启停（Claude Code、Kimi Code、OpenCode 含通配与对象选项、Gemini CLI、Pi、Hermes、Oh My Pi、ZCode，保留配置文件其余字段）、不支持客户端的 `supported = false`。
+- 卸载测试使用 `AdapterEnv::for_test` 和临时目录，覆盖原件恢复、跨客户端分发、项目清理、插件开关复原与已移除插件跳过、仅移除新增的空 MCP 区段、保留用户改动、冲突后重试与旧版迁移。Windows 安装包验证应在隔离环境分别检查普通卸载、静默卸载、清理失败、更新和同版本重装。
 - 前端：`pnpm build`（vue-tsc + vite build）验证类型与打包。
 
 ## 9. 已知限制 / 后续

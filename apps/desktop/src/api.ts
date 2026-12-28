@@ -229,6 +229,10 @@ export function restoreAll(): Promise<RestoreReport> {
   return invoke<RestoreReport>("restore_all");
 }
 
+export function prepareUninstall(): Promise<void> {
+  return invoke<void>("prepare_uninstall");
+}
+
 export function loadLayout(): Promise<LayoutData> {
   return invoke<LayoutData>("load_layout");
 }

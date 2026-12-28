@@ -645,7 +645,7 @@ async function removeApplyEdge() {
               <div>
                 <div class="text-sm font-medium">{{ t("inspector.status") }}</div>
                 <div v-if="nodeData.item.message && nodeData.item.status !== 'pending'" class="text-xs text-muted-foreground">
-                  {{ nodeData.item.message }}
+                  {{ localizeError(nodeData.item.message) }}
                 </div>
               </div>
               <Badge
