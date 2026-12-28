@@ -1,4 +1,25 @@
-﻿; Tauri 2.13 invokes the old uninstaller in place (_?=) for maintenance,
+﻿; MUI calls this function only when Run is checked. The per-user installer
+; already has the correct user context. Keep elevated install modes on Tauri's
+; RunAsUser path. Neither the checkbox nor this callback runs in silent mode.
+!macro NSIS_HOOK_PREFINISHPAGE
+  !if "${INSTALLMODE}" == "currentUser"
+    !define /redef MUI_FINISHPAGE_RUN_FUNCTION IcydogRunAfterInstall
+    Function IcydogRunAfterInstall
+      SetOutPath "$INSTDIR"
+      ClearErrors
+      Exec '"$INSTDIR\${MAINBINARYNAME}.exe"'
+      IfErrors 0 icydog_launch_done
+      ${If} $LANGUAGE = 2052
+        MessageBox MB_OK|MB_ICONEXCLAMATION "icydog 已安装，但无法启动。请从开始菜单打开，或检查以下程序是否可用。$\r$\n$INSTDIR\${MAINBINARYNAME}.exe"
+      ${Else}
+        MessageBox MB_OK|MB_ICONEXCLAMATION "icydog was installed but could not start. Open it from Start or check the application file below.$\r$\n$INSTDIR\${MAINBINARYNAME}.exe"
+      ${EndIf}
+      icydog_launch_done:
+    FunctionEnd
+  !endif
+!macroend
+
+; Tauri 2.13 invokes the old uninstaller in place (_?=) for maintenance,
 ; including a same-version reinstall without /UPDATE. NSIS strips _?= from
 ; the arguments. Standalone uninstallers run from an NSIS temporary folder.
 !macro NSIS_HOOK_PREUNINSTALL

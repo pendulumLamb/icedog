@@ -192,6 +192,7 @@ pub struct PackageNode {
     pub name: String,
     pub kind: PackageKind,
     pub source_label: String,
+    pub can_update: bool,
     pub digest: String,
     pub commit: Option<String>,
     pub skill_names: Vec<String>,

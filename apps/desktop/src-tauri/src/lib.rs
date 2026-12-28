@@ -85,9 +85,23 @@ async fn open_agent_dir(app: tauri::AppHandle, agent_id: String) -> Result<(), S
     .map_err(|err| err.to_string())?
 }
 
+// Setup and the first webview request race. Share one registration, and
+// never wait for a client file or another process's state lock on the UI thread.
+fn initialize_desktop() {
+    static START: std::sync::Once = std::sync::Once::new();
+    START.call_once(|| match std::env::current_exe() {
+        Ok(exe) => ops::auto_register_self_mcp(&AdapterEnv::current(), &exe),
+        Err(err) => tracing::warn!("self mcp registration skipped: {err}"),
+    });
+}
+
 #[tauri::command]
 async fn get_graph() -> Result<GraphSnapshot, String> {
-    run_blocking(|| ops::get_graph(&AdapterEnv::current())).await
+    run_blocking(|| {
+        initialize_desktop();
+        ops::get_graph(&AdapterEnv::current())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -523,16 +537,6 @@ fn setup_macos_menu(app: &mut tauri::App) -> tauri::Result<()> {
 
 fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
     let window = app.get_webview_window("main").expect("main window");
-    let hide_on_close = window.clone();
-    window.on_window_event(move |event| {
-        if let WindowEvent::CloseRequested { api, .. } = event {
-            api.prevent_close();
-            if !PREPARING_UNINSTALL.load(Ordering::Acquire) {
-                let _ = hide_on_close.hide();
-            }
-        }
-    });
-
     let tray_window = WebviewWindowBuilder::new(
         // 托盘面板复用同一个前端入口，通过 query 参数挂载 TrayPanel。
         app,
@@ -591,6 +595,17 @@ fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
             }
         })
         .build(app)?;
+
+    // Only hide on close when a tray actually exists to reopen the window.
+    let hide_on_close = window.clone();
+    window.on_window_event(move |event| {
+        if let WindowEvent::CloseRequested { api, .. } = event {
+            api.prevent_close();
+            if !PREPARING_UNINSTALL.load(Ordering::Acquire) {
+                let _ = hide_on_close.hide();
+            }
+        }
+    });
     Ok(())
 }
 
@@ -604,17 +619,17 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
-            // A completed uninstall cleanup suppresses automatic registration.
-            // The explicit Register button still opts back in.
-            match std::env::current_exe() {
-                Ok(exe) => {
-                    ops::auto_register_self_mcp(&AdapterEnv::current(), &exe);
-                }
-                Err(err) => tracing::warn!("self mcp registration skipped: {err}"),
-            }
             #[cfg(target_os = "macos")]
             setup_macos_menu(app)?;
-            setup_tray(app)?;
+            #[cfg(windows)]
+            show_main_window(app.handle());
+            if let Err(err) = setup_tray(app) {
+                tracing::warn!("tray unavailable: {err}");
+                if let Some(tray) = app.get_webview_window("tray") {
+                    let _ = tray.destroy();
+                }
+            }
+            tauri::async_runtime::spawn_blocking(initialize_desktop);
             spawn_state_watcher(app.handle().clone());
             Ok(())
         })

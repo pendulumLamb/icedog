@@ -942,7 +942,7 @@ pub fn stage_git_package(
     let subpath = source.subpath();
     let temp = unique_temp_dir(cache_dir, "stage")?;
     let clone_dir = temp.join("repo");
-    let mut clone = Command::new("git");
+    let mut clone = crate::process::git();
     clone.arg("clone").arg("--depth").arg("1");
     if let Some(git_ref) = git_ref {
         clone.arg("--branch").arg(git_ref);
@@ -954,7 +954,7 @@ pub fn stage_git_package(
     }
     let commit = run_command(
         {
-            let mut cmd = Command::new("git");
+            let mut cmd = crate::process::git();
             cmd.arg("-C").arg(&clone_dir).arg("rev-parse").arg("HEAD");
             cmd
         },
@@ -1004,7 +1004,7 @@ pub fn latest_remote_tag(source: &PackageSource, cache_dir: &Path) -> Result<Opt
     fs::create_dir_all(&repos_dir)?;
     let repo_dir = repos_dir.join(hash_text(&url));
     if !repo_dir.exists() {
-        let mut clone = Command::new("git");
+        let mut clone = crate::process::git();
         clone
             .arg("clone")
             .arg("--bare")
@@ -1017,7 +1017,7 @@ pub fn latest_remote_tag(source: &PackageSource, cache_dir: &Path) -> Result<Opt
             return Err(err);
         }
     } else {
-        let mut fetch = Command::new("git");
+        let mut fetch = crate::process::git();
         fetch
             .arg("-C")
             .arg(&repo_dir)
@@ -1029,7 +1029,7 @@ pub fn latest_remote_tag(source: &PackageSource, cache_dir: &Path) -> Result<Opt
         run_command(fetch, "git fetch --tags")?;
     }
 
-    let mut list = Command::new("git");
+    let mut list = crate::process::git();
     list.arg("-C")
         .arg(&repo_dir)
         .arg("for-each-ref")
