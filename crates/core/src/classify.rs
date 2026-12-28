@@ -29,7 +29,7 @@ pub struct SkillGroup {
 /// 用系统 curl 只读查询 GitHub / npm / PyPI；缺少 curl 或网络失败时返回 Err，
 /// 调用方会把失败当作“查不到来源”，不会中断接管。
 pub fn curl_get(url: &str) -> Result<String> {
-    let mut cmd = std::process::Command::new("curl");
+    let mut cmd = crate::process::background("curl");
     cmd.arg("-fsSL")
         .arg("-m")
         .arg("15")
@@ -68,7 +68,8 @@ fn github_token() -> Option<String> {
     static GH_TOKEN: OnceLock<Option<String>> = OnceLock::new();
     GH_TOKEN
         .get_or_init(|| {
-            let output = std::process::Command::new("gh")
+            let output = crate::process::background("gh")
+                .env("GH_PROMPT_DISABLED", "1")
                 .args(["auth", "token"])
                 .output()
                 .ok()?;

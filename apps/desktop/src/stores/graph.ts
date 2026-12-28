@@ -48,7 +48,25 @@ export const useGraphStore = defineStore("graph", () => {
   const stateDir = computed(() => stateInfo.value?.path || "");
   const viewport = ref({ x: 0, y: 0, zoom: 1 });
   let pendingAnchor: NewNodeAnchor | null = null;
-  let actionDepth = 0;
+  const busy = ref(false);
+  const operation = ref("");
+  let readVersion = 0;
+
+  function beginAction(message = t("actions.saving")) {
+    if (busy.value || loading.value) {
+      toast.info(operation.value || t("actions.loading"));
+      return false;
+    }
+    busy.value = true;
+    operation.value = message;
+    return true;
+  }
+
+  function endAction() {
+    pendingAnchor = null;
+    busy.value = false;
+    operation.value = "";
+  }
 
   function structureSignature(snapshot: GraphSnapshot): string {
     const nodes = [
@@ -151,10 +169,16 @@ export const useGraphStore = defineStore("graph", () => {
   }
 
   function applySnapshot(next: GraphSnapshot, options: { relayout?: boolean } = {}) {
+    // A late read from the file watcher must never replace a newer result.
+    readVersion += 1;
+    loading.value = false;
     const prev = snapshot.value;
     snapshot.value = next;
     if (next.applyErrors?.length) {
-      toast.warning(t("toast.writeFailed", { count: next.applyErrors.length }));
+      toast.warning(t("toast.writeFailed", { count: next.applyErrors.length }), {
+        description: localizeError(next.applyErrors[0]),
+        duration: 8000,
+      });
     }
     if (pendingAnchor && prev && layout.value.nodes) {
       const kind = pendingAnchor.kind;
@@ -185,38 +209,31 @@ export const useGraphStore = defineStore("graph", () => {
     rebuild(options.relayout === true);
   }
 
-  /**
-   * Recompute every node position with dagre and persist it. Used after an
-   * explicit refresh and whenever an external state change (e.g. an agent
-   * running icydog's refresh tool) adds or removes nodes or edges.
-   */
-  function relayout() {
-    if (!snapshot.value) return;
-    rebuild(true);
-  }
-
   async function refresh(options: { relayout?: boolean } = {}): Promise<boolean | null> {
+    const version = ++readVersion;
     loading.value = true;
     try {
       const next = await fetchGraph();
+      if (version !== readVersion) return null;
       const prev = snapshot.value;
       const structureChanged =
         prev !== null &&
         pendingAnchor === null &&
-        actionDepth === 0 &&
+        !busy.value &&
         structureSignature(prev) !== structureSignature(next);
       const relayouted = options.relayout === true || structureChanged;
       applySnapshot(next, { relayout: relayouted });
       return relayouted;
     } catch (err) {
-      toast.error(t("toast.loadFailed", { message: localizeError(err) }));
+      if (version === readVersion) toast.error(t("toast.loadFailed", { message: localizeError(err) }));
       return null;
     } finally {
-      loading.value = false;
+      if (version === readVersion) loading.value = false;
     }
   }
 
   async function init() {
+    loading.value = true;
     try {
       layout.value = await loadLayout();
     } catch {
@@ -235,7 +252,7 @@ export const useGraphStore = defineStore("graph", () => {
     successMessage?: string,
     binding?: BindingTarget,
   ): Promise<boolean> {
-    actionDepth += 1;
+    if (!beginAction()) return false;
     try {
       const before = snapshot.value;
       const next = await action();
@@ -253,7 +270,7 @@ export const useGraphStore = defineStore("graph", () => {
       toast.error(localizeError(err));
       return false;
     } finally {
-      actionDepth -= 1;
+      endAction();
     }
   }
 
@@ -291,6 +308,10 @@ export const useGraphStore = defineStore("graph", () => {
     selectedNode,
     selectedEdge,
     loading,
+    busy,
+    operation,
+    beginAction,
+    endAction,
     stateDir,
     stateInfo,
     viewport,
@@ -298,7 +319,6 @@ export const useGraphStore = defineStore("graph", () => {
     setPendingAnchor,
     init,
     refresh,
-    relayout,
     applySnapshot,
     runAction,
     selectNode,

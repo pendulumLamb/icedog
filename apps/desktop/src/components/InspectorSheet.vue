@@ -341,7 +341,7 @@ watch(
 
 async function toggleAgentPlugin(plugin: AgentPlugin, enabled: boolean) {
   const agentId = selectedAgentId.value;
-  if (!agentId || togglingPlugin.value !== null) return;
+  if (!agentId || togglingPlugin.value !== null || !store.beginAction()) return;
   togglingPlugin.value = plugin.id;
   try {
     const result = await setAgentPluginEnabled(agentId, plugin.id, enabled);
@@ -356,6 +356,7 @@ async function toggleAgentPlugin(plugin: AgentPlugin, enabled: boolean) {
     toast.error(localizeError(err));
   } finally {
     togglingPlugin.value = null;
+    store.endAction();
   }
 }
 
@@ -363,6 +364,7 @@ async function checkPackageUpdateAction() {
   const data = nodeData.value;
   if (!data || data.kind !== "package" || checkingUpdate.value) return;
   const name = data.item.name;
+  if (data.item.canUpdate === false || !store.beginAction(t("package.updating", { name }))) return;
   checkingUpdate.value = true;
   try {
     const outcome = await checkPackageUpdate(name);
@@ -377,6 +379,7 @@ async function checkPackageUpdateAction() {
     toast.error(localizeError(err));
   } finally {
     checkingUpdate.value = false;
+    store.endAction();
   }
 }
 
@@ -465,7 +468,8 @@ async function removeApplyEdge() {
               <Button
                 size="xs"
                 variant="outline"
-                :disabled="checkingUpdate"
+                v-if="nodeData.item.canUpdate !== false"
+                :disabled="checkingUpdate || store.busy || store.loading"
                 @click="checkPackageUpdateAction"
               >
                 <RefreshCw class="size-3" :class="checkingUpdate && 'animate-spin'" />
@@ -498,7 +502,7 @@ async function removeApplyEdge() {
               </div>
             </div>
             <p class="text-xs leading-relaxed text-muted-foreground">
-              {{ t("package.updateHint") }}
+              {{ t(nodeData.item.canUpdate === false ? "package.noUpdate" : "package.updateHint") }}
             </p>
           </template>
 

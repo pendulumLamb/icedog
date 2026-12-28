@@ -148,7 +148,7 @@ configs = ["ponytail-default"]
 }
 ```
 
-节点 ID 使用稳定格式：`pkg:<package>`、`cfg:<config>`、`agent:<agent-id>`。布局文件缺失或损坏时用 dagre 重新计算（左到右三层：包 → 配置 → Agent；无连线的孤立节点也按类型对齐到对应列）。点击刷新或外部状态变化（如 Agent 调用 MCP `refresh` 整理）导致节点/连线增删时，会用 dagre 重排全部节点并保存坐标、自动适配视口，避免新节点叠在一起。
+节点 ID 使用稳定格式：`pkg:<package>`、`cfg:<config>`、`agent:<agent-id>`。布局文件缺失或损坏时用 dagre 重新计算（左到右三层：包 → 配置 → Agent；无连线的孤立节点也按类型对齐到对应列）。外部状态变化（如 Agent 调用 MCP `refresh` 整理）导致节点/连线增删时，会用 dagre 重排全部节点并保存坐标、自动适配视口，避免新节点叠在一起。
 
 ## 4. 写入各 Agent 的规则
 
@@ -295,7 +295,7 @@ Claude Code 可用 `claude mcp add icydog -- icydog mcp`。Windows 开发构建�
 ### 5.4 Tauri 桌面端
 
 - 前端只通过 `invoke` 调用命令，不直接读写文件；目录选择用 `dialog` 插件，打开目录由 Rust 端 `opener` 插件完成。前端能力只授予 `dialog:allow-open` 与窗口控制权限（`core:default` 已含事件监听），不授予未在前端使用的 `opener:*` 权限。
-- 后台线程每 800ms 检查 `state.toml` 的修改时间与大小，变化时发出 `state-changed` 事件，前端收到后重新拉取快照；因此 CLI 或 `icydog mcp` 改动状态后画布自动刷新。若快照的节点或连线集合发生变化（例如 Agent 调用 MCP `refresh` 接管/整理了本机配置），前端会自动用 dagre 重新布局全部节点并适配视口；顶部刷新按钮每次都会重排并适配视口。
+- 后台线程每 800ms 检查 `state.toml` 的修改时间与大小，变化时发出 `state-changed` 事件，前端收到后重新拉取快照；因此 CLI 或 `icydog mcp` 改动状态后画布自动刷新。若快照的节点或连线集合发生变化（例如 Agent 调用 MCP `refresh` 接管/整理了本机配置），前端会自动用 dagre 重新布局全部节点并适配视口；顶部刷新保留手动布局，新增包或节点数量变化时适配视口。写入期间的文件事件合并到操作结束后处理。
 - 常驻托盘：关闭主窗口（包括标题栏关闭按钮）只隐藏窗口不退出；Windows 上托盘图标左键恢复主窗口、右键打开面板；macOS 上菜单栏图标左键和右键都打开面板，点击 Dock 图标通过 `RunEvent::Reopen` 恢复主窗口；macOS 启用 `app.macOSPrivateApi`（`tauri` 的 `macos-private-api` 特性）以支持透明托盘窗口，并注册最小 app / Edit 菜单让 Cmd+C/V/X/A/Z/Q 在 WebView 内生效。右键不弹原生菜单，而是弹出独立的面板窗口 `tray`（`index.html?view=tray`，无边框、透明画布、无系统阴影、置顶、不进任务栏，前端 `TrayPanel.vue` 渲染，样式参考 cc-switch：卡片实色 `#ebebed`/`#242428` + 1px 内描边，12px 圆角）。弹出流程：点击事件记录托盘图标物理矩形并通知前端 `tray-shown`，前端刷新 `get_graph` 并回报内容高度（`tray_resize`），Rust 按图标所在显示器的工作区和图标矩形居中定位到图标正上方（6px 间距，向上/向下及左右均做边界钳制），Windows 用 `SetWindowRgn` 把窗口裁剪成与卡片一致的圆角区域（macOS 依赖透明窗口 + CSS 圆角）后再显示并聚焦，避免出现未裁剪的透明画布或闪烁；内容变化时只更新尺寸和区域。失焦或 Esc 自动隐藏；350ms 内的失焦隐藏后的右键抬起视为关闭（右键开/关切换）。点击某个 Agent 调用 `tray_open_agent`：隐藏面板、恢复主窗口并发出 `open-agent` 事件，前端选中该节点、居中画布并展开检查抽屉。主题和语言通过 localStorage 的 storage 事件在主窗口与面板窗口间同步。
 - 涉及文件系统、锁等待或 git 的命令统一使用 `async` + `spawn_blocking`，避免阻塞主线程/WebView。
 - 生产与开发 CSP 在 `tauri.conf.json` 的 `app.security` 中配置：仅允许自身脚本/样式（`style-src` 含 `unsafe-inline` 以支持 Vue Flow 与动态样式）、本地字体、`data:` 光标图片，以及 Tauri IPC（`ipc: http://ipc.localhost`）与 Vite HMR 连接。
@@ -336,6 +336,8 @@ v0.1.2 及更早版本缺少完整接管记录。对于 `legacy_packages`，可�
 
 ### 6.2 页面结构与交互
 
+- v0.1.4 起，Windows 当前用户安装使用 NSIS 完成页的勾选回调启动应用，失败时显示启动路径。主窗口先显示，托盘失败时允许正常关闭。启动与首次读取共用一次后台 MCP 注册。核心层的 Git、gh 与 curl 统一走 `process::background`，Windows 使用 `CREATE_NO_WINDOW`，辅助命令从空设备读取 stdin。
+- 写操作通过 `beginAction` / `endAction` 防止重复提交。连接面板的重新检测只读取图快照。诊断默认传 `fix=false`，明确选择重新应用时才执行全量同步并复查。更新操作会替换快照并同步绑定，只有仓库与独立的本地目录提供更新入口，下载后在状态锁内复核来源和摘要。
 - 顶部工具栏右侧只保留 **刷新、诊断、日志、设置、应用** 五个按钮，前四个为 ghost 文字按钮、应用为主按钮（日志按钮打开运行日志面板，显示最近 500 行并可按需刷新；设置按钮打开设置面板）。刷新会重新检测本机全局 Agent（恢复此前删除的全局 Agent），并把本机全局目录里已有、尚未托管的 skill 与 MCP 接管进来：`<client>/skills/<name>` 的真实目录（含 `SKILL.md`，跳过含 `.git`、链接、特殊文件或无法遍历的目录）导入 store 并另存原目录，生成包和 `<name>-default` 配置并绑定到该 Agent，由 apply 在原位置创建指向 store 的链接；全局 MCP 文件里不带 `icydog-` 前缀的条目写成 `store/<name>/mcp.toml`，从原文件删除原 key 后由 apply 以 `icydog-<name>` 写回（注意 key 会改名，其他工具若引用旧 key 需同步更新，日志会记录每次接管的改名）；不同客户端同时配置了同名同内容的 MCP（含 Codex TOML、Gemini JSON、OpenCode local 等原生格式）时，后扫描的客户端会复用已有的包和配置并绑定到自己的全局 Agent，内容不同则跳过保留原条目；包名/配置名/技能名冲突或名称不合法的条目跳过。重复刷新是幂等的。
 - 刷新时的来源分类（`crates/core/src/classify.rs`，通过系统 `curl` 查询，可用 `GITHUB_TOKEN` 提高限额）：
   - skill 先看 `~/.agents/.skill-lock.json`：`github`/`git` 条目按仓库合并（单 skill 包取 skill 名与 `skillPath` 所在目录，多 skill 包取仓库名与共同父目录），`well-known` 条目按站点合并（包名取共同名称前缀，否则取域名），来源记为本地。
