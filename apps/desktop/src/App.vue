@@ -42,6 +42,7 @@ import {
   importPackage,
   openStateDir,
   openStoreDir,
+  prepareUninstall,
   readLogs,
   refreshAgents,
   registerSelfMcp,
@@ -294,6 +295,12 @@ const helpSections = computed<{ id: string; title: string; group?: string; block
 const mcpLoading = ref(false);
 const restoreConfirmOpen = ref(false);
 const restoring = ref(false);
+const uninstallConfirmOpen = ref(false);
+const preparingUninstall = ref(false);
+const uninstallError = ref("");
+const uninstallSteps = computed(() =>
+  t(isMac.value ? "settings.uninstallMac" : "settings.uninstallWindows"),
+);
 const expandedMcpGuide = ref<string | null>(null);
 const storePath = computed(() => {
   const dir = store.stateDir;
@@ -1071,6 +1078,22 @@ async function submitRegisterSelfMcp() {
   }
 }
 
+async function confirmUninstallCleanup() {
+  if (preparingUninstall.value || restoring.value || mcpLoading.value || !nativeWindow) return;
+  preparingUninstall.value = true;
+  uninstallError.value = "";
+  try {
+    // The backend exits the whole application, including the tray, on success.
+    // Keep the dialog locked until then so no further actions can write state.
+    await prepareUninstall();
+  } catch (err) {
+    uninstallError.value = localizeError(err);
+    preparingUninstall.value = false;
+    await store.refresh();
+    await loadSelfMcpStatus();
+  }
+}
+
 async function confirmRestoreAll() {
   if (restoring.value) return;
   restoring.value = true;
@@ -1191,7 +1214,7 @@ async function checkDoctor() {
     const report = await runDoctor(true);
     await store.refresh();
     for (const diag of report.diagnostics) {
-      toast.info(`[${diag.level}] ${diag.message}`);
+      toast.info(`[${diag.level}] ${localizeError(diag.message)}`);
     }
     if (report.errors.length > 0) {
       toast.error(localizeError(report.errors[0]));
@@ -1971,7 +1994,7 @@ async function checkDoctor() {
             <p
               class="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs leading-relaxed text-amber-700 dark:text-amber-300"
             >
-              {{ t("settings.restoreUninstallHint") }}
+              {{ t("settings.restoreKeepHint") }}
             </p>
             <Button
               type="button"
@@ -1983,6 +2006,28 @@ async function checkDoctor() {
             >
               <RotateCcw class="size-3.5" />
               {{ restoring ? t("settings.restoring") : t("settings.restoreButton") }}
+            </Button>
+          </section>
+
+          <section class="space-y-2.5 border-t border-border pt-5">
+            <h3 class="text-xs font-semibold tracking-wide text-foreground">
+              {{ t("settings.uninstall") }}
+            </h3>
+            <p class="text-xs leading-relaxed text-muted-foreground">{{ uninstallSteps }}</p>
+            <p class="text-xs leading-relaxed text-muted-foreground">
+              {{ t("settings.uninstallDescription") }}
+            </p>
+            <p class="text-xs font-medium leading-relaxed">{{ t("settings.uninstallWarning") }}</p>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              class="w-full"
+              :disabled="mcpLoading || restoring || preparingUninstall"
+              @click="uninstallError = ''; uninstallConfirmOpen = true"
+            >
+              <Power class="size-3.5" />
+              {{ t("settings.uninstallButton") }}
             </Button>
           </section>
         </div>
@@ -2017,6 +2062,52 @@ async function checkDoctor() {
             @click="confirmRestoreAll"
           >
             {{ restoring ? t("settings.restoring") : t("settings.restoreButton") }}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+
+    <Dialog
+      :open="uninstallConfirmOpen"
+      @update:open="(open: boolean) => { if (!open && !preparingUninstall) uninstallConfirmOpen = false }"
+    >
+      <DialogContent :show-close-button="!preparingUninstall" class="max-h-[90vh] overflow-y-auto sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>{{ t("settings.uninstallConfirmTitle") }}</DialogTitle>
+          <DialogDescription>{{ t("settings.uninstallDescription") }}</DialogDescription>
+        </DialogHeader>
+        <div class="space-y-3 text-sm leading-relaxed">
+          <p class="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-amber-800 dark:text-amber-300">
+            {{ t("settings.uninstallWarning") }}
+          </p>
+          <p>{{ uninstallSteps }}</p>
+          <p class="text-xs text-muted-foreground">
+            {{ t("settings.uninstallReopen") }}
+          </p>
+          <p v-if="!nativeWindow" class="text-xs text-muted-foreground">{{ t("settings.uninstallPreview") }}</p>
+          <div v-if="uninstallError" role="alert" class="space-y-1 text-destructive">
+            <p>{{ t("settings.uninstallFailed") }}</p>
+            <p class="max-h-24 select-text overflow-y-auto break-all text-xs">{{ uninstallError }}</p>
+          </div>
+        </div>
+        <DialogFooter>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            :disabled="preparingUninstall"
+            @click="uninstallConfirmOpen = false"
+          >
+            {{ t("inspector.cancel") }}
+          </Button>
+          <Button
+            type="button"
+            variant="destructive"
+            size="sm"
+            :disabled="!nativeWindow || preparingUninstall || mcpLoading || restoring"
+            @click="confirmUninstallCleanup"
+          >
+            {{ t(preparingUninstall ? "settings.uninstallBusy" : "settings.uninstallConfirm") }}
           </Button>
         </DialogFooter>
       </DialogContent>

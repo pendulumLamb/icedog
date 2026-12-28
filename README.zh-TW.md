@@ -47,9 +47,9 @@ skill 透過目錄連結分發到各用戶端；MCP 合併寫入各用戶端原�
 - **接管既有設定** — 按下重新整理會重新偵測本機全域 Agent，把既有的全域 skill 與 MCP 項目匯入為套件與設定，並依 `.skill-lock.json`、GitHub 倉庫內容或名稱前綴歸類 skill；MCP 項目透過 npm / PyPI 中繼資料反查來源倉庫。含 Git 中繼資料、連結或無法讀取內容的 skill 留在原處。
 - **專案層級 Agent** — 一個專案只需綁定一次設定。Claude Code 和 Kimi Code 需各自開啟過該目錄，Codex 則需你明確信任該專案。
 - **只動託管內容** — 既有的同名非託管項目絕不覆寫，記為 `conflict`。apply 具冪等性並會清理多餘的託管產物；託管內容沒有變化時不重寫設定檔，未託管項目、註解與其他欄位原樣保留。
-- **內建 MCP 服務** — 桌面端啟動後會自動把自身註冊為保留的 `icydog` MCP 套件，Agent 可透過 MCP 查詢狀態、匯入套件、管理綁定、重新整理、apply 與健檢；若手動修改過 `icydog` 項目（包括新增環境變數），則保留原項目並提示衝突。
+- **內建 MCP 服務** — 桌面端預設在啟動時把自身註冊為保留的 `icydog` MCP 套件，Agent 可透過 MCP 查詢狀態、匯入套件、管理綁定、重新整理、套用與診斷。若手動修改過 `icydog` 項目（包括新增環境變數），則保留原項目並提示衝突。
 - **CLI 能力一致** — 所有操作只在 `crates/core` 實作一次，桌面端、`icydog` CLI 與 MCP 工具共用同一份邏輯與檔案鎖。
-- **外掛快速開關與一鍵還原** — Agent 抽屜可列出並啟停受支援用戶端的原生外掛。解除安裝 icydog 前使用設定裡的「還原所有設定」，會把託管 skill 連結複製回實體目錄、移除託管 MCP 項目、僅清理專案 `.git/info/exclude` 中帶標記的規則。還原成功的 Agent 解除綁定，失敗的保留綁定以便重試。套件、設定與 store 快照均保留。
+- **外掛開關與設定還原** — 可在 Agent 抽屜中啟停支援的原生外掛。設定中的「還原所有設定」（Restore all configs）會將已分發的 Skill 保留為實體目錄，並移除託管的 MCP 項目。「解除安裝前清理」（Uninstall cleanup）會在原用戶端還原接管前的內容和外掛原本的啟用狀態，移除後來分發的設定。
 
 ## 支援的 Agent
 
@@ -81,10 +81,10 @@ icydog 只讀取 Codex 使用者層級設定檔 `$CODEX_HOME/config.toml`（預�
 
 | 平台 | 架構 | 安裝檔 |
 | --- | --- | --- |
-| Windows | x64 | [`icydog_0.1.2_x64-setup.exe`](https://icydog.wylong.uno/download/v0.1.2/icydog_0.1.2_x64-setup.exe) |
-| macOS | Universal（Apple Silicon + Intel） | [`icydog_0.1.2_universal.dmg`](https://icydog.wylong.uno/download/v0.1.2/icydog_0.1.2_universal.dmg) |
+| Windows | x64 | [`icydog_0.1.3_x64-setup.exe`](https://icydog.wylong.uno/download/v0.1.3/icydog_0.1.3_x64-setup.exe) |
+| macOS | Universal（Apple Silicon + Intel） | [`icydog_0.1.3_universal.dmg`](https://icydog.wylong.uno/download/v0.1.3/icydog_0.1.3_universal.dmg) |
 
-SHA-256 校驗碼：[`SHA256SUMS.txt`](https://icydog.wylong.uno/download/v0.1.2/SHA256SUMS.txt)。
+SHA-256 校驗碼：[`SHA256SUMS.txt`](https://icydog.wylong.uno/download/v0.1.3/SHA256SUMS.txt)。
 
 > 目前安裝檔未簽章。Windows 如遇 SmartScreen 提示請選擇「更多資訊 → 仍要執行」；macOS 請右鍵應用程式選擇「開啟」，或執行 `xattr -dr com.apple.quarantine /Applications/icydog.app`。
 
@@ -124,7 +124,25 @@ cd apps/desktop && pnpm build
 2. **加入套件**：右鍵畫布可匯入本機目錄、GitHub 倉庫或啟動命令；內容統一存到 `~/.icydog/store/`。
 3. **建立設定並連線**：建立原子設定，從設定節點拖線到全域 Agent 或專案目錄，建立 `apply` 關係。
 4. **重新整理接管既有內容**：按下重新整理，將全域 Agent 目錄裡既有的 skill / MCP 匯入為套件與設定；既有的託管產物會以冪等方式校正。
-5. **解除安裝前還原**：在設定中執行「還原所有設定」，把託管連結還原成實體目錄並移除託管 MCP 項目。
+
+## 解除安裝 icydog
+
+請先結束所有 Agent。v0.1.3 在設定中新增 **Uninstall cleanup**。如果自訂了 `ICYDOG_HOME` 或用戶端目錄，請在相同環境下執行清理。
+
+- **Windows** — 在系統「設定 → 應用程式 → 已安裝的應用程式」中解除安裝 icydog。確認後，解除安裝程式會先清理設定，再移除應用程式。就地更新或重新安裝會略過清理。
+- **macOS** — 在 icydog 中開啟 **Settings → Uninstall cleanup → Review uninstall cleanup**，選擇 **Clean up and quit**。等應用程式結束後，在 Finder 的「應用程式」中將 `icydog.app` 移到垃圾桶。直接拖到垃圾桶會略過清理。
+
+清理會將「重新整理」接管的 Skill 與 MCP 項目還原到原本的全域用戶端，清空綁定，並移除全域及專案中的託管 Skill 連結、MCP 項目（含 icydog 自身註冊）和帶標記的 Git 排除規則。
+
+從 v0.1.3 起，清理時會將透過 icydog 啟用或停用過的原生外掛還原為首次切換前的狀態。已移除或已還原的外掛會略過，清理不會刪除外掛。
+
+**解除安裝後若要繼續使用透過 icydog 新增的 Skill 與 MCP，請在各用戶端自行設定。**
+
+清理完成後，icydog 會在設定中心的 `uninstalled-<時間戳記>/` 子目錄中保留本機備份。重新安裝後，原有的套件、設定、專案和綁定不會自動回到畫布，MCP 自動註冊也會暫停。若要再次使用 icydog，請在設定中手動註冊 MCP 並重新設定。
+
+舊版可能缺少接管紀錄，僅能還原可確認來源的內容。如有同名衝突或寫入失敗，請先排除問題並重試清理，再移除應用程式。
+
+從 `icedog` 升級時，icydog 會檢查殘留的 `icedog` 和 `icydog-icedog` 自動註冊項目。僅清理符合舊版註冊內容且執行檔已不存在的項目。同名的自訂項目會保留。
 
 ## 運作原理
 

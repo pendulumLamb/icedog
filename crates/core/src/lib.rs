@@ -1,8 +1,10 @@
 //! icydog core: state, store, routing, adapters and graph snapshot.
 
 pub mod adapters;
+mod artifacts;
 pub mod classify;
 pub mod error;
+mod legacy;
 pub mod logging;
 pub mod mcp;
 pub mod mcp_config;
@@ -11,6 +13,7 @@ pub mod ops;
 pub mod plugins;
 pub mod state;
 pub mod store;
+mod uninstall;
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};

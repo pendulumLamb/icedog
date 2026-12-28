@@ -162,6 +162,149 @@ fn json_servers_of(doc: &Value, path: &Path) -> Result<Map<String, Value>> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SectionStatus {
+    Missing,
+    MissingServers,
+    Present,
+}
+
+/// Only valid documents are evidence of an absent section. Nulls, malformed
+/// objects and unreadable files must not turn into ownership records.
+pub(crate) fn section_status(path: &Path, kind: FileKind) -> Option<SectionStatus> {
+    use SectionStatus::*;
+    let present = |exists| if exists { Present } else { Missing };
+    match kind {
+        FileKind::JsonMcpServers | FileKind::OpenCodeJson | FileKind::ZCodeJson => {
+            let doc = if kind == FileKind::OpenCodeJson {
+                read_jsonc_value(path)
+            } else {
+                read_json_doc(path)
+            }
+            .ok()??;
+            let key = if kind == FileKind::JsonMcpServers {
+                "mcpServers"
+            } else {
+                "mcp"
+            };
+            let Some(mcp) = doc.get(key) else {
+                return Some(Missing);
+            };
+            let mcp = mcp.as_object()?;
+            if kind == FileKind::ZCodeJson {
+                let Some(servers) = mcp.get("servers") else {
+                    return Some(MissingServers);
+                };
+                servers.as_object()?;
+            }
+            Some(Present)
+        }
+        FileKind::TomlMcpServers => {
+            let text = read_text(path).ok()?;
+            let doc = toml_edit::Document::parse(&text).ok()?;
+            Some(present(doc.contains_key("mcp_servers")))
+        }
+        FileKind::HermesYaml => {
+            let text = read_text(path).ok()?;
+            if text.trim().is_empty() {
+                return Some(Missing);
+            }
+            let doc: serde_yaml::Value = serde_yaml::from_str(&text).ok()?;
+            Some(present(doc.as_mapping()?.contains_key("mcp_servers")))
+        }
+        FileKind::DshProfiles => None, // A sequence of patches, not a keyed section.
+    }
+}
+
+fn remove_empty_json_property(parent: &CstObject, key: &str) -> Option<()> {
+    let prop = parent.get(key)?;
+    if !prop.object_value()?.properties().is_empty() {
+        return None;
+    }
+    prop.remove();
+    // Reject duplicate keys instead of exposing a second value.
+    parent.get(key).is_none().then_some(())
+}
+
+fn without_empty_section(raw: &str, kind: FileKind, own_parent: bool) -> Option<String> {
+    match kind {
+        FileKind::JsonMcpServers | FileKind::OpenCodeJson | FileKind::ZCodeJson => {
+            let root = CstRootNode::parse(raw, &ParseOptions::default()).ok()?;
+            let obj = root.object_value()?;
+            if kind == FileKind::ZCodeJson {
+                let mcp = obj.object_value("mcp")?;
+                remove_empty_json_property(&mcp, "servers")?;
+                if own_parent && mcp.properties().is_empty() {
+                    remove_empty_json_property(&obj, "mcp")?;
+                }
+            } else {
+                let key = if kind == FileKind::JsonMcpServers {
+                    "mcpServers"
+                } else {
+                    "mcp"
+                };
+                remove_empty_json_property(&obj, key)?;
+            }
+            let out = root.to_string();
+            // CST removal can consume adjacent comments. An empty property
+            // and its separator contain no slash, so reject any such change.
+            if raw.matches('/').count() != out.matches('/').count() {
+                return None;
+            }
+            if kind != FileKind::OpenCodeJson {
+                serde_json::from_str::<Value>(&out).ok()?;
+            }
+            Some(out)
+        }
+        FileKind::TomlMcpServers => {
+            let doc = toml_edit::Document::parse(raw).ok()?;
+            let table = doc.get("mcp_servers")?.as_table()?;
+            if !table.is_empty() {
+                return None;
+            }
+            remove_header(raw, table.span()?.start, "[mcp_servers]")
+        }
+        FileKind::HermesYaml => {
+            let doc: serde_yaml::Value = serde_yaml::from_str(raw).ok()?;
+            if !doc.get("mcp_servers")?.as_mapping()?.is_empty() {
+                return None;
+            }
+            remove_header(
+                raw,
+                find_yaml_section(raw, "mcp_servers")?.0,
+                "mcp_servers: {}",
+            )
+        }
+        FileKind::DshProfiles => None,
+    }
+}
+
+// Remove exactly one generated line, preserving preceding and following
+// comments. An edited header, including a trailing comment, stays intact.
+fn remove_header(raw: &str, start: usize, header: &str) -> Option<String> {
+    let line = raw.get(start..)?.split_inclusive('\n').next()?;
+    if line.trim_end() != header {
+        return None;
+    }
+    let mut out = raw.to_owned();
+    out.replace_range(start..start + line.len(), "");
+    Some(out)
+}
+
+pub(crate) fn remove_empty_section(path: &Path, kind: FileKind, own_parent: bool) -> Result<()> {
+    let bytes = fs::read(path)?;
+    let Ok(raw) = std::str::from_utf8(&bytes) else {
+        return Ok(());
+    };
+    let body = raw.trim_start_matches('\u{feff}');
+    if let Some(out) = without_empty_section(body, kind, own_parent) {
+        let mut data = bytes[..raw.len() - body.len()].to_vec();
+        data.extend_from_slice(out.as_bytes());
+        atomic_write(path, &data)?;
+    }
+    Ok(())
+}
+
 /// Remove a JSON MCP file that only contains an empty `mcpServers` object.
 pub fn prune_empty_json_servers(path: &Path) -> Result<()> {
     let Some(doc) = read_json_doc(path)? else {

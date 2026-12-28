@@ -73,8 +73,11 @@ pub fn load_state_from(paths: &IcydogPaths) -> Result<State> {
         )));
     }
     if state.schema_version < SCHEMA_VERSION {
-        migrate_project_agents(&mut state);
-        migrate_mcp_config_names(&mut state);
+        state.legacy_packages = state.packages.keys().cloned().collect();
+        if state.schema_version < 4 {
+            migrate_project_agents(&mut state);
+            migrate_mcp_config_names(&mut state);
+        }
         state.schema_version = SCHEMA_VERSION;
         save_state_to(paths, &state)?;
     }
@@ -247,6 +250,7 @@ fn migrate_legacy_state(paths: &IcydogPaths, mut value: toml::Value) -> Result<S
         .map_err(|err: toml::de::Error| CoreError::TomlDe(err))?;
     migrate_project_agents(&mut state);
     migrate_mcp_config_names(&mut state);
+    state.legacy_packages = state.packages.keys().cloned().collect();
     state.schema_version = SCHEMA_VERSION;
     save_state_to(paths, &state)?;
     Ok(state)
@@ -318,6 +322,7 @@ pub fn with_state_lock<T>(paths: &IcydogPaths, f: impl FnOnce(&mut State) -> Res
     lock.lock()?;
     let result = (|| {
         let mut state = load_state_from(paths)?;
+        crate::uninstall::finish_archive(paths, &mut state)?;
         f(&mut state)
     })();
     let _ = lock.unlock();

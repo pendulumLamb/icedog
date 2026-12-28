@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// state.toml 结构版本：修改 `State` / 子结构时必须 +1，并在 `state.rs` 保留旧格式迁移。
-pub const SCHEMA_VERSION: u32 = 4;
+pub const SCHEMA_VERSION: u32 = 5;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
@@ -119,6 +119,30 @@ pub struct State {
     pub agents: BTreeMap<String, Agent>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub ignored_agents: BTreeSet<String>,
+    /// Global client -> original skill name -> owning package. Originals live
+    /// outside the updatable store, including after a package is removed.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub adopted_skills: BTreeMap<String, BTreeMap<String, String>>,
+    /// Exact native entry per global client. Never expose these in graph/API responses.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub adopted_mcps: BTreeMap<String, BTreeMap<String, String>>,
+    /// Only pre-v5 packages may use legacy source evidence during uninstall.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub legacy_packages: BTreeSet<String>,
+    /// Only remove empty files/directories we observed icydog creating.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub created_paths: BTreeSet<String>,
+    /// Existing client files to which apply added an MCP section.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub created_sections: BTreeSet<String>,
+    /// Global client -> plugin id -> original enabled state for explicit toggles.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub original_plugins: BTreeMap<String, BTreeMap<String, bool>>,
+    #[serde(default)]
+    pub uninstall_prepared: bool,
+    /// Numeric suffix of a local backup being finalized after native cleanup.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_archive: Option<i64>,
     /// Apply errors from the last `save_and_apply`; transient, never persisted.
     #[serde(skip)]
     pub apply_errors: Vec<String>,
@@ -136,6 +160,14 @@ impl Default for State {
             configs: BTreeMap::new(),
             agents: BTreeMap::new(),
             ignored_agents: BTreeSet::new(),
+            adopted_skills: BTreeMap::new(),
+            adopted_mcps: BTreeMap::new(),
+            legacy_packages: BTreeSet::new(),
+            created_paths: BTreeSet::new(),
+            created_sections: BTreeSet::new(),
+            original_plugins: BTreeMap::new(),
+            uninstall_prepared: false,
+            pending_archive: None,
             apply_errors: Vec::new(),
         }
     }

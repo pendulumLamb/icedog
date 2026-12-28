@@ -47,9 +47,9 @@ Skills are linked from the store with directory links. MCP servers are merged in
 - **Adopt existing setups** — Refresh detects installed agents, adopts existing global skills and MCP entries into packages and configs, classifies skills by `.skill-lock.json`, GitHub repository contents, or shared name prefixes, and detects the original repository of MCP entries via npm / PyPI metadata. Skills containing Git metadata, links or unreadable entries stay in place.
 - **Project-level agents** — Bind a config to a folder once. icydog applies it to Claude Code and Kimi Code if they have opened that folder, and to Codex if you have explicitly trusted it.
 - **Safe by construction** — Existing unmanaged entries are never overwritten; conflicts are reported as `conflict`. Apply is idempotent, removes stale managed artifacts, leaves config files untouched when nothing changed, and preserves comments and unmanaged content.
-- **Built-in MCP server** — On launch, icydog registers itself as the reserved `icydog` MCP package so agents can query status, import packages, manage bindings, refresh, apply, and run diagnostics through MCP. Manual changes to the `icydog` entry, including extra environment variables, are preserved and reported as conflicts.
+- **Built-in MCP server** — By default, icydog registers itself on launch as the reserved `icydog` MCP package so agents can query status, import packages, manage bindings, refresh, apply, and run diagnostics through MCP. Manual changes to the `icydog` entry, including extra environment variables, are preserved and reported as conflicts.
 - **CLI parity** — Every operation is implemented once in `crates/core` and shared by the desktop app, the `icydog` CLI, and the MCP server.
-- **Plugin shortcuts & one-click restore** — View and toggle native plugins for supported clients from the agent drawer. Before uninstalling icydog, “Restore all” converts managed skill links back into real directories, removes managed MCP entries, removes only marked rules from project `.git/info/exclude`, and clears bindings for successfully restored agents. Failed agents retain their bindings for a retry. Packages and configs are kept.
+- **Plugin shortcuts and recovery** — Toggle supported native plugins from the agent drawer. In Settings, **Restore all configs** keeps distributed skills as ordinary directories and removes managed MCP entries. **Uninstall cleanup** restores the original items and plugin settings in each client and removes items distributed later.
 
 ## Supported agents
 
@@ -81,10 +81,10 @@ Global agents are detected automatically. See [docs/development.md](docs/develop
 
 | Platform | Architecture | Installer |
 | --- | --- | --- |
-| Windows | x64 | [`icydog_0.1.2_x64-setup.exe`](https://icydog.wylong.uno/download/v0.1.2/icydog_0.1.2_x64-setup.exe) |
-| macOS | Universal (Apple Silicon + Intel) | [`icydog_0.1.2_universal.dmg`](https://icydog.wylong.uno/download/v0.1.2/icydog_0.1.2_universal.dmg) |
+| Windows | x64 | [`icydog_0.1.3_x64-setup.exe`](https://icydog.wylong.uno/download/v0.1.3/icydog_0.1.3_x64-setup.exe) |
+| macOS | Universal (Apple Silicon + Intel) | [`icydog_0.1.3_universal.dmg`](https://icydog.wylong.uno/download/v0.1.3/icydog_0.1.3_universal.dmg) |
 
-SHA-256 checksums: [`SHA256SUMS.txt`](https://icydog.wylong.uno/download/v0.1.2/SHA256SUMS.txt).
+SHA-256 checksums: [`SHA256SUMS.txt`](https://icydog.wylong.uno/download/v0.1.3/SHA256SUMS.txt).
 
 > The installers are currently unsigned. On Windows, choose “More info → Run anyway” if SmartScreen appears. On macOS, right-click the app and choose “Open”, or run `xattr -dr com.apple.quarantine /Applications/icydog.app`.
 
@@ -124,7 +124,25 @@ The desktop app follows the host OS for window controls, shortcuts and path exam
 2. **Add packages.** Right-click the canvas to import a local folder, a GitHub repository, or a launch command. Skills and MCP servers are stored once under `~/.icydog/store/`.
 3. **Create a config and connect it.** Create an atomic config, then drag from the config node to a global agent or a project to create an `apply` edge.
 4. **Refresh to adopt existing content.** Click refresh to import skills and MCP servers already installed in your global agent directories. Existing managed artifacts are reconciled idempotently.
-5. **Before uninstalling icydog**, run **Restore all** in Settings to turn managed links back into real directories and remove managed MCP entries.
+
+## Uninstalling icydog
+
+Quit all agents first. Version 0.1.3 adds **Uninstall cleanup** in Settings. If you use `ICYDOG_HOME` or custom client directories, run cleanup in the same environment.
+
+- **Windows** — Uninstall icydog from **Settings → Apps → Installed apps**. The uninstaller asks for confirmation and runs cleanup before removing the app. In-place updates and reinstalls skip cleanup.
+- **macOS** — In icydog, open **Settings → Uninstall cleanup → Review uninstall cleanup** and choose **Clean up and quit**. After the app quits, move `icydog.app` from Applications to the Trash in Finder. Dragging it to the Trash alone skips cleanup.
+
+Cleanup restores skills and MCP entries adopted by Refresh to their original global clients. It clears bindings and removes managed skill links, MCP registrations (including icydog itself), and marked project Git exclusions.
+
+For each native plugin you toggled through icydog v0.1.3 or later, cleanup restores its enabled or disabled state from before the first toggle. It skips plugins that are gone or already in their original state. It never removes plugins.
+
+**To keep using skills or MCP servers added through icydog, configure them yourself in each client after uninstalling.**
+
+After cleanup, icydog keeps a local backup in `uninstalled-<timestamp>/` inside its configuration directory. Reinstalling leaves previous packages, configs, projects, and bindings off the canvas and keeps automatic MCP registration paused. To use icydog again, register its MCP server manually in Settings and set up your configs again.
+
+Older versions may lack records of the original clients, so only identifiable originals can be restored. If cleanup reports a conflict or a write error, fix it and retry before removing the app.
+
+When you upgrade from `icedog`, icydog checks for stale self-registrations named `icedog` or `icydog-icedog`. It removes only entries that match the old registration and point to a missing executable. Custom entries with the same name are preserved.
 
 ## How it works
 
