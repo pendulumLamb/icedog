@@ -17,21 +17,40 @@ use std::path::{Path, PathBuf};
 
 pub const APP_NAME: &str = "icydog";
 
+#[derive(Debug, serde::Serialize)]
+pub struct StateDirInfo {
+    pub path: PathBuf,
+    pub debug: bool,
+    pub overridden: bool,
+}
+
 /// Resolve the icydog home directory.
 ///
 /// Priority: non-empty `ICYDOG_HOME` override, then `~/.icydog-dev` for debug
 /// builds and `~/.icydog` for release builds.
 pub fn resolve_state_dir(home: &Path, is_debug: bool, override_dir: Option<&OsStr>) -> PathBuf {
-    match override_dir.filter(|value| !value.is_empty()) {
-        Some(dir) => PathBuf::from(dir),
-        None => home.join(if is_debug { ".icydog-dev" } else { ".icydog" }),
+    resolve_state_info(home, is_debug, override_dir).path
+}
+
+fn resolve_state_info(home: &Path, debug: bool, override_dir: Option<&OsStr>) -> StateDirInfo {
+    let custom = override_dir.filter(|value| !value.is_empty());
+    StateDirInfo {
+        path: custom
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(if debug { ".icydog-dev" } else { ".icydog" })),
+        debug,
+        overridden: custom.is_some(),
     }
 }
 
-pub fn state_dir() -> PathBuf {
+pub fn state_info() -> StateDirInfo {
     let override_dir = std::env::var_os("ICYDOG_HOME");
     let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
-    resolve_state_dir(&home, cfg!(debug_assertions), override_dir.as_deref())
+    resolve_state_info(&home, cfg!(debug_assertions), override_dir.as_deref())
+}
+
+pub fn state_dir() -> PathBuf {
+    state_info().path
 }
 
 /// debug 构建默认把全局 Agent 目标沙箱到 `<state_dir>/targets`，只有显式设置
@@ -53,6 +72,20 @@ pub fn target_sandbox_dir() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn state_info_reports_the_actual_build_even_with_a_custom_directory() {
+        let home = Path::new("/home/user");
+        let custom = resolve_state_info(home, false, Some(OsStr::new("/tmp/.icydog-dev")));
+        assert!(custom.overridden && !custom.debug);
+        assert_eq!(custom.path, Path::new("/tmp/.icydog-dev"));
+        let dev = resolve_state_info(home, true, Some(OsStr::new("")));
+        assert!(dev.debug && !dev.overridden);
+        assert_eq!(dev.path, home.join(".icydog-dev"));
+        let release = resolve_state_info(home, false, None);
+        assert!(!release.debug && !release.overridden);
+        assert_eq!(release.path, home.join(".icydog"));
+    }
 
     #[test]
     fn override_takes_priority() {

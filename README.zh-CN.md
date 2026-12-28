@@ -45,7 +45,7 @@ skill 通过目录链接分发到各客户端；MCP 合并写入各客户端原�
 - **可视化控制台** — Tauri v2 + Vue 3 桌面端把包、配置、Agent 画成节点连线图。从节点尾巴拖线即可绑定，右侧抽屉查看状态，apply 后实时看到托管产物变化；外部修改 `state.toml` 时画布自动刷新。
 - **支持 13 个 Agent** — Claude Code、Kimi Code、Codex、Gemini CLI、Grok Build、OpenCode、Hermes Agent、Pi、MiniMax Code、DeepSeek Harness、Antigravity、Oh My Pi、ZCode；按客户端原生格式写入 JSON、JSONC、TOML、YAML 或 DeepSeek Harness profile。
 - **接管已有配置** — 点击刷新会重新检测本机全局 Agent，把已有全局 skill 与 MCP 条目导入为包和配置，并按 `.skill-lock.json`、GitHub 仓库内容或名称前缀归类 skill；MCP 条目通过 npm / PyPI 元数据反查来源仓库。含 Git 元数据、链接或无法读取内容的 skill 留在原处。
-- **项目级 Agent** — 一个项目只需绑定一次配置。icydog 只向实际打开过该项目的客户端（Claude Code、Kimi Code）写入，未用过的客户端不会出现多余的 `.claude` 或 `.mcp.json`。
+- **项目级 Agent** — 一个项目只需绑定一次配置。Claude Code 和 Kimi Code 需各自打开过该目录，Codex 则需你明确信任该项目。
 - **只动托管内容** — 已有同名非托管条目绝不覆盖，记为 `conflict`。apply 幂等并清理多余的托管产物；托管内容没变化时不重写配置文件，未托管条目、注释和其他字段原样保留。
 - **内置 MCP 服务** — 桌面端启动后自动把自身注册为保留的 `icydog` MCP 包，Agent 可通过 MCP 查询状态、导入包、管理绑定、刷新、apply 和体检；若手动修改过 `icydog` 条目（包括添加环境变量），则保留原条目并提示冲突。
 - **CLI 能力对齐** — 所有操作只在 `crates/core` 实现一次，桌面端、`icydog` CLI 与 MCP 工具共享同一份逻辑与文件锁。
@@ -57,7 +57,7 @@ skill 通过目录链接分发到各客户端；MCP 合并写入各客户端原�
 | --- | :---: | :---: | :---: |
 | Claude Code | ✅ | ✅ | ✅ |
 | Kimi Code | ✅ | ✅ | ✅ |
-| Codex | ✅ | — | — |
+| Codex | ✅ | ✅ | — |
 | Gemini CLI | ✅ | — | ✅ |
 | Grok Build | ✅ | — | — |
 | OpenCode | ✅ | — | ✅ |
@@ -69,7 +69,11 @@ skill 通过目录链接分发到各客户端；MCP 合并写入各客户端原�
 | Oh My Pi | ✅ | — | ✅ |
 | ZCode | ✅ | — | ✅ |
 
-项目 Agent 只写入实际用 Claude Code 或 Kimi Code 打开过的项目；全局 Agent 自动探测。各客户端的完整路径与格式见 [docs/development.md](docs/development.md)。
+icydog 只读取 Codex 用户级配置 `$CODEX_HOME/config.toml`（默认 `~/.codex/config.toml`）来判断信任状态。该目录对应的 `[projects."<path>"]` 下必须有 `trust_level = "trusted"`。icydog 绝不自动授信。对于受信任的项目，icydog 将 skill 链接放在项目内的 `.agents/skills/`，将 MCP 条目写入 `.codex/config.toml`。
+
+项目节点的 `projectClients` 列出可用客户端。没有可用客户端时，项目保留绑定并显示 `pending`。用 Claude Code 或 Kimi Code 打开该目录，或在 Codex 中信任该项目后，点击「应用」。如果某个客户端的项目记录无法读取或解析，icydog 会保留该客户端已有的托管链接和 MCP 条目。
+
+全局 Agent 自动探测。各客户端的完整路径与格式见 [docs/development.md](docs/development.md)。
 
 ## 安装
 
@@ -77,10 +81,10 @@ skill 通过目录链接分发到各客户端；MCP 合并写入各客户端原�
 
 | 平台 | 架构 | 安装包 |
 | --- | --- | --- |
-| Windows | x64 | [`icydog_0.1.1_x64-setup.exe`](https://icydog.wylong.uno/download/v0.1.1/icydog_0.1.1_x64-setup.exe) |
-| macOS | Universal（Apple Silicon + Intel） | [`icydog_0.1.1_universal.dmg`](https://icydog.wylong.uno/download/v0.1.1/icydog_0.1.1_universal.dmg) |
+| Windows | x64 | [`icydog_0.1.2_x64-setup.exe`](https://icydog.wylong.uno/download/v0.1.2/icydog_0.1.2_x64-setup.exe) |
+| macOS | Universal（Apple Silicon + Intel） | [`icydog_0.1.2_universal.dmg`](https://icydog.wylong.uno/download/v0.1.2/icydog_0.1.2_universal.dmg) |
 
-SHA-256 校验和：[`SHA256SUMS.txt`](https://icydog.wylong.uno/download/v0.1.1/SHA256SUMS.txt)。
+SHA-256 校验和：[`SHA256SUMS.txt`](https://icydog.wylong.uno/download/v0.1.2/SHA256SUMS.txt)。
 
 > 当前安装包未签名。Windows 如遇 SmartScreen 提示请选择「更多信息 → 仍要运行」；macOS 请右键应用选择「打开」，或执行 `xattr -dr com.apple.quarantine /Applications/icydog.app`。
 
@@ -109,6 +113,13 @@ cd apps/desktop && pnpm build
 
 ## 快速开始
 
+桌面端根据当前系统显示窗口控件、快捷键和路径示例。下文用 `~` 表示用户主目录。
+
+| 系统 | 默认配置中心 | 文件管理器 | 命令行 |
+| --- | --- | --- | --- |
+| Windows | `%USERPROFILE%\.icydog` | 文件资源管理器 | PowerShell |
+| macOS | `~/.icydog` | 访达 | 终端 |
+
 1. **启动 icydog**：自动探测本机全局 Agent，并把自身注册为 `icydog` MCP 服务。
 2. **添加包**：右键画布可导入本地目录、GitHub 仓库或启动命令；内容统一存到 `~/.icydog/store/`。
 3. **建配置并连线**：创建原子配置，从配置节点拖线到全局 Agent 或项目目录，建立 `apply` 关系。
@@ -133,7 +144,7 @@ flowchart LR
 - **状态**：`~/.icydog/state.toml` 保存包、配置、Agent 与绑定关系；`~/.icydog/ui-layout.json` 只保存画布位置。
 - **内容**：`~/.icydog/store/<package>/` 每个包只保存一份快照。skill 以链接写入目标；MCP 渲染成各客户端原生格式。
 - **托管边界**：skill 链接必须指向 store；MCP 中 `icydog-` 前缀的 key（以及保留的 `icydog` 自身条目）归 icydog 管理，其余用户内容原样保留。
-- **隔离**：release 构建使用 `~/.icydog`；debug 构建使用 `~/.icydog-dev`，并把全局 Agent 目标沙箱到 state 目录，只有设置 `ICYDOG_ALLOW_REAL_TARGETS=1` 才碰真实配置。可用 `ICYDOG_HOME` 覆盖状态目录。
+- 在 **设置 → 常规 → 配置中心** 查看构建类型、实际路径和目录来源。正式版默认使用 `~/.icydog`，开发版默认使用 `~/.icydog-dev`。可用 `ICYDOG_HOME` 覆盖状态目录。开发版将全局写入隔离到状态目录，除非设置了 `ICYDOG_ALLOW_REAL_TARGETS=1`。项目写入仍指向所选目录。
 - **冲突与错误**：已有同名非托管 skill 或 MCP 条目会报 `conflict` 且永不覆盖。apply 出错时 state 已保存不回滚，错误会显示在界面与 `apply_errors` 中，并记录到 `~/.icydog/logs/`。
 
 ## CLI 与 MCP

@@ -14,6 +14,8 @@ import {
   type AgentNode,
 } from "@/api";
 import { agentDisplayLabel, t } from "@/lib/i18n";
+import { isMac, platform } from "@/lib/platform";
+import { agentStatusColor, agentStatusLabel, projectClientsLabel } from "@/lib/agentStatus";
 
 const root = ref<HTMLElement | null>(null);
 const panel = ref<HTMLElement | null>(null);
@@ -33,41 +35,12 @@ const sections = computed(() => {
   return list;
 });
 
-function statusColor(agent: AgentNode) {
-  switch (agent.status) {
-    case "ok":
-      return "bg-green-500";
-    case "missing":
-    case "drifted":
-      return "bg-amber-500";
-    case "conflict":
-      return "bg-destructive";
-    case "empty":
-      return agent.configs.length === 0 ? "bg-muted-foreground/40" : "bg-green-500";
-    default:
-      return "bg-muted-foreground/40";
-  }
-}
-
-function statusLabel(agent: AgentNode) {
-  switch (agent.status) {
-    case "ok":
-      return t("status.ok");
-    case "missing":
-      return t("status.missing");
-    case "drifted":
-      return t("status.drifted");
-    case "conflict":
-      return t("status.conflict");
-    case "empty":
-      return agent.configs.length === 0 ? t("status.unbound") : t("status.empty");
-    default:
-      return agent.status;
-  }
-}
-
 function subtitle(agent: AgentNode) {
-  return agent.scope === "project" && agent.target ? agent.target : statusLabel(agent);
+  if (agent.scope === "global") return agentStatusLabel(agent);
+  const clients = projectClientsLabel(agent);
+  return agent.projectClients?.length && agent.status !== "ok"
+    ? `${agentStatusLabel(agent)} · ${clients}`
+    : clients;
 }
 
 // 把内容实际高度同步给 Rust 端托盘窗口，让面板刚好包住列表（超过上限才滚动）。
@@ -115,6 +88,8 @@ onMounted(async () => {
   playEnter();
 });
 
+watch(platform, () => void load());
+
 watch(shownTick, async () => {
   await nextTick();
   playEnter();
@@ -159,6 +134,7 @@ onBeforeUnmount(() => {
             v-for="agent in section.agents"
             :key="agent.id"
             type="button"
+            :title="agent.scope === 'project' ? agent.target || undefined : undefined"
             class="flex w-full items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-left transition-colors hover:bg-black/[0.05] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring dark:hover:bg-white/[0.08]"
             @click="trayOpenAgent(agent.id)"
           >
@@ -171,12 +147,12 @@ onBeforeUnmount(() => {
               <span class="block truncate text-[13px] font-semibold">
                 {{ agentDisplayLabel(agent) }}
               </span>
-              <span class="block truncate text-xs text-muted-foreground">
+              <span class="block text-muted-foreground" :class="agent.scope === 'project' ? 'text-[11px]' : 'text-xs'">
                 {{ subtitle(agent) }}
               </span>
             </span>
             <span class="flex shrink-0 items-center gap-1.5">
-              <span class="size-1.5 rounded-full" :class="statusColor(agent)" />
+              <span class="size-1.5 rounded-full" :class="agentStatusColor(agent)" />
               <ChevronRight class="size-4 text-muted-foreground" />
             </span>
           </button>
@@ -191,7 +167,7 @@ onBeforeUnmount(() => {
           @click="trayShowMain()"
         >
           <AppWindow class="size-4" />
-          {{ t("tray.showMain") }}
+          {{ t(isMac ? "tray.showMainMac" : "tray.showMain") }}
         </button>
         <button
           type="button"
@@ -199,7 +175,7 @@ onBeforeUnmount(() => {
           @click="trayQuit()"
         >
           <Power class="size-4" />
-          {{ t("tray.quit") }}
+          {{ t(isMac ? "tray.quitMac" : "tray.quit") }}
         </button>
       </div>
     </div>

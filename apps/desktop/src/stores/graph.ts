@@ -4,15 +4,37 @@ import { toast } from "vue-sonner";
 import type { Edge, Node } from "@xyflow/vue";
 import {
   fetchGraph,
-  getStateDir,
+  getStateInfo,
   loadLayout,
   saveLayout,
   type GraphEdge,
   type GraphSnapshot,
   type LayoutData,
+  type StateInfo,
 } from "@/api";
 import { buildFlowGraph, type NewNodeAnchor } from "@/lib/layout";
 import { localizeError, t } from "@/lib/i18n";
+
+type BindingTarget = { agentId: string } | { project: string; config: string };
+
+function bindingIsPending(target: BindingTarget, before: GraphSnapshot | null, next: GraphSnapshot) {
+  if ("agentId" in target) {
+    return next.agents.some((agent) =>
+      agent.scope === "project" && agent.status === "pending" &&
+      (agent.id === target.agentId || agent.id === `agent:${target.agentId}`),
+    );
+  }
+  // The backend canonicalizes the selected path. A newly added binding also
+  // identifies the target if the picker used an alias for that directory.
+  const projects = next.agents.filter((agent) =>
+    agent.scope === "project" && agent.configs.includes(target.config),
+  );
+  const matching = projects.find((agent) => agent.target === target.project)
+    ?? projects.find((agent) => before && !before.agents.some(
+      (old) => old.id === agent.id && old.configs.includes(target.config),
+    ));
+  return matching?.status === "pending";
+}
 
 export const useGraphStore = defineStore("graph", () => {
   const snapshot = ref<GraphSnapshot | null>(null);
@@ -22,7 +44,8 @@ export const useGraphStore = defineStore("graph", () => {
   const selectedId = ref<string | null>(null);
   const selectedType = ref<"node" | "edge" | null>(null);
   const loading = ref(false);
-  const stateDir = ref("");
+  const stateInfo = ref<StateInfo | null>(null);
+  const stateDir = computed(() => stateInfo.value?.path || "");
   const viewport = ref({ x: 0, y: 0, zoom: 1 });
   let pendingAnchor: NewNodeAnchor | null = null;
   let actionDepth = 0;
@@ -172,7 +195,7 @@ export const useGraphStore = defineStore("graph", () => {
     rebuild(true);
   }
 
-  async function refresh(options: { relayout?: boolean } = {}): Promise<boolean> {
+  async function refresh(options: { relayout?: boolean } = {}): Promise<boolean | null> {
     loading.value = true;
     try {
       const next = await fetchGraph();
@@ -187,7 +210,7 @@ export const useGraphStore = defineStore("graph", () => {
       return relayouted;
     } catch (err) {
       toast.error(t("toast.loadFailed", { message: localizeError(err) }));
-      return false;
+      return null;
     } finally {
       loading.value = false;
     }
@@ -200,9 +223,9 @@ export const useGraphStore = defineStore("graph", () => {
       layout.value = {};
     }
     try {
-      stateDir.value = await getStateDir();
+      stateInfo.value = await getStateInfo();
     } catch {
-      stateDir.value = "";
+      stateInfo.value = null;
     }
     await refresh();
   }
@@ -210,12 +233,21 @@ export const useGraphStore = defineStore("graph", () => {
   async function runAction(
     action: () => Promise<GraphSnapshot>,
     successMessage?: string,
+    binding?: BindingTarget,
   ): Promise<boolean> {
     actionDepth += 1;
     try {
+      const before = snapshot.value;
       const next = await action();
       applySnapshot(next);
-      if (successMessage) toast.success(successMessage);
+      // The binding is saved even if writing to a client failed or must wait.
+      // applySnapshot already reports write failures.
+      if (next.applyErrors?.length) return true;
+      if (binding && bindingIsPending(binding, before, next)) {
+        toast.warning(t("project.bindingPending"), { description: t("project.activationHint") });
+      } else if (successMessage) {
+        toast.success(successMessage);
+      }
       return true;
     } catch (err) {
       toast.error(localizeError(err));
@@ -260,6 +292,7 @@ export const useGraphStore = defineStore("graph", () => {
     selectedEdge,
     loading,
     stateDir,
+    stateInfo,
     viewport,
     setViewport,
     setPendingAnchor,

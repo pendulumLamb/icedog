@@ -38,7 +38,9 @@
 
 ## 3. 磁盘布局
 
-所有状态集中在用户目录下。目录解析规则由 `icydog_core::state_dir` 统一提供：
+桌面端「设置 → 常规 → 配置中心」显示当前使用的目录、构建类型和目录来源。Tauri 的 `get_state_info` 通过 `icydog_core::state_info` 返回 `path`、`debug` 和 `overridden`，与 `state_dir` 使用同一套解析规则。构建类型取自编译标志，不能从文件夹名推断。
+
+桌面端在挂载前通过 `desktop_platform` 获取目标平台。Windows 使用右侧窗口按钮，macOS 通过 `src-tauri/tauri.macos.conf.json` 叠加原生标题栏并给左侧系统按钮预留空间。修改窗口尺寸或最小尺寸时，同步检查两份配置中的主窗口。官网演示通过模拟 IPC 提供平台并绘制窗口按钮。程序只按平台调整内置示例与操作文案，保留后端返回的实际目录、用户输入和 URL。
 
 - 优先使用非空环境变量 `ICYDOG_HOME`；
 - release 构建默认 `~/.icydog`；
@@ -122,7 +124,7 @@ configs = ["ponytail-default"]
 
 - `packages.<name>`：`kind`、`source`、`digest`（内容摘要）、可选 `commit`。
 - `configs.<name>`：`package`（必须是已存在的包）、`enabled`（默认 `true`）与可选 `disabled_skills`（该配置停用的 skill 名列表，默认空即全部启用）。`enabled` 为 `false` 时保留配置与绑定，但不写入 Agent 并清理已写入的托管产物；`disabled_skills` 中的 skill 同样不写入并被清理。
-- `agents.<id>`：`client`、`scope`、项目作用域的 `target`、`configs` 列表（同一包不可重复）。项目 Agent 的 id 为 `*:project:<target>`、`client = "*"`，表示作用于项目内支持项目级配置的客户端（Claude Code、Kimi Code），但实际只写入打开过该项目的客户端：Kimi Code 依据 `~/.kimi-code`（或 `KIMI_CODE_HOME`）下 `projects.json` 的 `root` / `additional_dirs` 与 `session_index.jsonl` 的 `workDir`，Claude Code 依据 `~/.claude.json` 的 `projects` 键（路径比较忽略 Windows 大小写与分隔符差异，基于真实 home 目录）；全局 Agent 仍按客户端区分（`claude-code:global`、`kimi-code:global`、`codex:global` 等）。
+- `agents.<id>` 保存 `client`、`scope`、项目作用域的 `target` 和 `configs` 列表（同一包不可重复）。项目 Agent 的 id 为 `*:project:<target>`、`client = "*"`。同一目录共用一个节点，Claude Code、Kimi Code 和 Codex 各自判断是否可用。图快照的 `projectClients` 从客户端记录推导，不写入 `state.toml`。全局 Agent 仍按客户端区分（`claude-code:global`、`kimi-code:global`、`codex:global` 等）。
 - `ignored_agents`（可选）：不再自动探测显示的全局 Agent id 列表。
 
 ### 3.3 `ui-layout.json`
@@ -149,7 +151,7 @@ configs = ["ponytail-default"]
 规则：
 
 - 对每个 Agent，期望状态由它绑定的原子配置推导：skill 配置对应包内每个未停用 skill 的链接（单 skill 一个，多 skill 多个），MCP 配置对应一条托管配置项；多个原子配置互不影响。停用的配置与配置内停用的 skill 不进入期望状态，已有托管产物会被清理，绑定关系保留。
-- 项目 Agent（`client = "*"`）只向实际打开过该项目的项目级客户端（Claude Code、Kimi Code）写入：未打开过的客户端不会创建 `.claude` / `.mcp.json` / `.kimi-code` 等任何文件；若这些客户端目录里留有此前写入的托管链接或 MCP 条目，apply 会清理并删除只含空 `mcpServers` 的 `.mcp.json` 及空目录，状态检查会将其标为 `drifted`；未打开客户端里损坏的 MCP 配置不会阻塞其他客户端写入。写入前对所有生效目标统一校验冲突，任一目标冲突则整体不写入。skill 链接直接指向中央 store，MCP 合并写入各客户端的原生项目配置文件，与全局 Agent 规则一致。
+- 项目 Agent 只向可用的客户端写入新内容。写入前对所有生效目标统一校验冲突，任一目标冲突则整体不写入。skill 链接直接指向中央 store，MCP 合并写入各客户端的原生项目配置文件。
 - **保留未托管内容**：Agent 配置文件中已有条目、环境变量等原样保留；只增删改 icydog 自己管理的条目。
 - 目标位置已存在同名的非托管 skill 或 MCP 条目时，不覆盖，记为 `conflict`。
 - **`icydog-` 前缀归 icydog 管理**：MCP 配置里任何以 `icydog-` 开头的 key 都视为托管条目，apply 会覆盖为期望内容或清理多余项；用户自定义的 MCP 不要使用该前缀。icydog 自身的 MCP 使用保留包名 `icydog`，托管 key 为不带前缀的 `icydog`：仅当 Agent 绑定了 `icydog` 包的配置时，内容与 `store/icydog/mcp.toml` 一致的 `icydog` 条目才按托管条目清理，手工修改过的 `icydog` 条目始终保留。
@@ -159,7 +161,23 @@ configs = ["ponytail-default"]
 - 写操作幂等：重复 `apply` 不产生变化；删除绑定或停用配置后，`apply` 清理遗留的托管链接和条目。
 - 适配器解析全局客户端目录时必须经过 `icydog_core::target_sandbox_dir()`；返回 `Some(root)` 时把所有全局目标映射到该沙箱根目录下。
 
-客户端路径：
+### 4.1 项目客户端检测与应用
+
+每次检查或应用项目配置时，按项目目录逐个判断客户端是否可用。Windows 路径比较忽略大小写和分隔符差异。
+
+| 客户端 | 检测依据 |
+|---|---|
+| Claude Code | `~/.claude.json` 的 `projects` 中有该目录的路径键。 |
+| Kimi Code | `~/.kimi-code`（可由 `KIMI_CODE_HOME` 覆盖）下的 `projects.json` 中有匹配的 `root` 或 `additional_dirs`，或 `session_index.jsonl` 中有匹配的 `workDir`。 |
+| Codex | 用户级 `$CODEX_HOME/config.toml`（默认 `~/.codex/config.toml`）中，该目录对应的 `[projects."<path>"]` 表明确设置了 `trust_level = "trusted"`。 |
+
+icydog 绝不自动授予 Codex 项目信任。项目内的 `.codex/config.toml` 是项目 MCP 写入目标，其中的声明不能用来授信。仅创建目录、打开项目或绑定配置都不会使 Codex 项目受信任。
+
+图快照中项目节点的 `projectClients` 列出可用客户端。已有启用内容且没有可用客户端时，项目保留绑定并显示 `pending`。用 Claude Code 或 Kimi Code 打开对应目录，或在 Codex 中明确信任该项目，再点击「应用」或执行 `icydog apply` 重新检测并写入。只读取图快照不会触发写入。
+
+确认未打开的客户端不会收到新内容。其遗留托管链接和 MCP 条目会被标为 `drifted`，apply 会清理这些内容、只含空 `mcpServers` 的 `.mcp.json` 及空目录。未打开客户端的项目 MCP 配置损坏不会阻塞其他客户端写入。若用于检测的项目记录或信任配置无法读取或解析，保留该客户端已有的托管产物，避免误判为未打开而清理。
+
+### 4.2 客户端路径
 
 支持 13 种主流 skill / MCP 客户端。全局 skill 一律写入 `<客户端目录>/skills/`，全局 MCP 按各自原生格式写入：
 
@@ -167,7 +185,7 @@ configs = ["ponytail-default"]
 |---|---|---|---|
 | `claude-code` | `~/.claude` | `~/.claude.json`（JSON `mcpServers`） | `.claude/skills/`、`.mcp.json` |
 | `kimi-code` | `~/.kimi-code` | `~/.kimi-code/mcp.json`（JSON `mcpServers`） | `.kimi-code/skills/`、`.kimi-code/mcp.json` |
-| `codex` | `~/.codex` | `~/.codex/config.toml`（TOML `[mcp_servers]`，`headers` 写作 `http_headers`） | — |
+| `codex` | `$CODEX_HOME`，默认 `~/.codex` | `<客户端目录>/config.toml`（TOML `[mcp_servers]`，`headers` 写作 `http_headers`） | `.agents/skills/`、`.codex/config.toml`（仅受信任的项目） |
 | `gemini-cli` | `~/.gemini` | `~/.gemini/settings.json`（JSON `mcpServers`，HTTP 用 `httpUrl`，无 `type`） | — |
 | `grok-build` | `~/.grok` | `~/.grok/config.toml`（TOML `[mcp_servers]`） | — |
 | `opencode` | `~/.config/opencode` | `opencode.jsonc` / `opencode.json`（JSONC，`mcp` 下的 `local` / `remote` 条目，既有 `mcp.servers` v2 布局时写入该处） | — |
@@ -181,7 +199,7 @@ configs = ["ponytail-default"]
 
 已移除（不再支持、也不再出现在手动配置参考中）：GitHub Copilot CLI、WorkBuddy、CodeBuddy CLI、Qoder CLI，以及仅作参考的 Windsurf、VS Code (Copilot)、Cline、Roo Code、Qwen Code、Zed；state 中属于已移除客户端的 Agent（包括旧版按客户端拆分的项目级 Agent）会在加载时自动清理。
 
-条目从 `store/<package>/mcp.toml` 的统一 JSON 清单投影到各客户端原生格式（`crates/core/src/mcp_config.rs`），刷新接管时反向归一化（`type` 由字段推断）；未托管条目、注释（JSONC / YAML section / TOML 其余内容）都原样保留。客户端目录探测在真实 home 下进行（`~/.codex`、`~/.config/opencode`、`~/.gemini/config`、`%LOCALAPPDATA%\hermes` 等），非沙箱时对支持环境变量覆盖的客户端按覆盖目录探测（`KIMI_CODE_HOME`、`HERMES_HOME`、`PI_CODING_AGENT_DIR`、`MINIMAX_DATA_DIR`/`MAVIS_DATA_DIR`、`DSH_HOME`）；只包含 `skills/` 树（由外部 skill 安装器创建）的目录不算已安装，空目录仍按“配置目录存在”视为已安装。加载时若某个已保存的全局 Agent 不再被探测到且只绑定了 icydog 自身的 MCP 配置（或没有绑定），会自动从 state 中清理。（`shortcut:` DSH 改写插件 patch 时会整体重排对应 YAML，其它 patch 的注释/锚点不保留。）
+条目从 `store/<package>/mcp.toml` 的统一 JSON 清单投影到各客户端原生格式（`crates/core/src/mcp_config.rs`），刷新接管时反向归一化（`type` 由字段推断）；未托管条目、注释（JSONC / YAML section / TOML 其余内容）都原样保留。客户端目录探测在真实 home 下进行（`~/.codex`、`~/.config/opencode`、`~/.gemini/config`、`%LOCALAPPDATA%\hermes` 等），非沙箱时对支持环境变量覆盖的客户端按覆盖目录探测（`KIMI_CODE_HOME`、`CODEX_HOME`、`HERMES_HOME`、`PI_CODING_AGENT_DIR`、`MINIMAX_DATA_DIR`/`MAVIS_DATA_DIR`、`DSH_HOME`）；只包含 `skills/` 树（由外部 skill 安装器创建）的目录不算已安装，空目录仍按“配置目录存在”视为已安装。加载时若某个已保存的全局 Agent 不再被探测到且只绑定了 icydog 自身的 MCP 配置（或没有绑定），会自动从 state 中清理。（`shortcut:` DSH 改写插件 patch 时会整体重排对应 YAML，其它 patch 的注释/锚点不保留。）
 
 ## 5. 架构
 
@@ -207,7 +225,7 @@ docs/development.md
 - `ops`：所有写操作与引用/冲突校验。
 - `classify`：刷新接管时识别 skill / MCP 的原仓库（skill-lock 文件、GitHub 搜索与文件树、npm / PyPI 元数据、名称前缀兜底）。
 - `logging`：`tracing` 日志写入 `<state_dir>/logs/icydog.log.<日期>`（按天滚动，默认 `info`，`RUST_LOG` 可覆盖），只写文件不占 stdout/stderr，不影响 CLI JSON 与 MCP stdio；`read_recent` 读取最近的日志行。CLI 与桌面端启动时各初始化一次；桌面端启动时会先清空已有日志文件并写入一条启动记录，保证每次启动看到的是本次会话的日志。
-- `adapters`：13 种受支持客户端的路径解析、全局探测、链接、MCP 配置合并、状态检查。
+- `adapters` 负责 13 种受支持客户端的路径解析、全局探测、项目客户端检测、链接、MCP 配置合并和状态检查。
 - `mcp_config`：各客户端原生 MCP 配置文件的读写（JSON / JSONC / TOML / YAML / DSH profile patch）与条目格式投影（`render_entry` / `parse_entry`）。
 - `plugins`：读取并直接改写 Agent 自身插件注册表，不在 icydog state 里建模（`ops::agent_plugins` / `ops::set_agent_plugin_enabled`，Tauri 命令 `agent_plugins` / `set_agent_plugin_enabled`）。已支持全局客户端：
   - `claude-code`：读 `~/.claude/plugins/installed_plugins.json`，启停写 `~/.claude/settings.json` 的 `enabledPlugins[id]`。
@@ -260,7 +278,7 @@ icydog mcp
 }
 ```
 
-Claude Code 可用 `claude mcp add icydog -- icydog mcp`；debug 构建指向 `target/debug/icydog.exe`（对应 `~/.icydog-dev`），或安装后的桌面端 `icydog-desktop.exe mcp`。
+Claude Code 可用 `claude mcp add icydog -- icydog mcp`。Windows 开发构建使用 `target\debug\icydog.exe`，macOS 使用 `target/debug/icydog`。需要使用已安装的桌面程序时，按「设置 → MCP 注册」中的实际可执行文件路径配置。
 
 ### 5.4 Tauri 桌面端
 
@@ -297,7 +315,7 @@ Claude Code 可用 `claude mcp add icydog -- icydog mcp`；debug 构建指向 `t
 - 右键画布弹出菜单，选项为「添加包」；点击后打开导入对话框，可输入地址、选择本地文件夹，可选包名；目录下有多个 skill 子目录时会合并成一个多 skill 包。
 - 包和配置节点右侧有尾巴（source handle）；Agent 与项目节点只有左侧的入连接点，没有尾巴，不能从它们再向外连接。从尾巴拉线松开会在鼠标位置弹出操作选项：
   - 包：新建配置、查看详情
-  - 配置：启用/停用、连接到项目（选择项目目录，创建或复用该项目的项目 Agent 并绑定该配置；项目 Agent 只写入实际打开过该项目的客户端 Claude Code / Kimi Code）、连接到 Agent（弹窗选择本机可绑定的全局 Agent，标题旁的刷新按钮与顶部刷新相同：重新检测本机 Agent 并接管已有全局 skill / MCP、恢复此前删除的全局 Agent，绑定后对该 Agent 全局生效）、打开配置面板
+  - 配置节点可启用或停用配置、打开配置面板、连接到项目或连接到 Agent。「连接到项目」会为所选目录创建或复用项目 Agent 并绑定配置，按第 4.1 节的规则检测可用客户端。「连接到 Agent」弹窗列出可绑定的全局 Agent。标题旁的刷新按钮与顶部刷新相同，会重新检测本机 Agent、接管已有全局 skill / MCP 并恢复此前删除的全局 Agent。绑定后对该 Agent 全局生效。
   - 拖到目标节点上松开时，菜单顶部优先给出“配置 → Agent 绑定”等直达操作。
 - 点击节点或连线打开右侧 Sheet 抽屉：展示详情、状态、绑定列表、启停开关等；配置抽屉中按包内 skill 列出名称与描述，每个 skill 一个开关决定是否启用；配置名旁的铅笔按钮可重命名配置（同步更新已绑定 Agent 的引用）；每个节点抽屉底部有删除按钮，点击后先弹出确认对话框再执行；连线抽屉中 apply 连线可解除绑定。Agent 抽屉在「已绑定配置」下方展示「插件管理」（所有 Agent 都会显示，未接入的客户端显示暂不支持）：列出该 Agent 自身注册表里已安装的插件（名称、版本、id、描述），开关直接改写客户端原生插件配置（Claude Code `settings.json` 的 `enabledPlugins` / Kimi Code `installed.json` 的 `enabled` / OpenCode `plugins` 数组 / Gemini CLI `extension-enablement.json` / Pi `settings.json` 的 `packages` / Hermes `config.yaml` 的 `plugins.enabled` / Oh My Pi `config.yml` 的 `disabledExtensions` / ZCode `config.json` 的 `enabledPlugins`），与用户在 Agent 内手动启停一致，不走 icydog 的 state / apply 流程。
 - 弹窗：添加包、新建配置（从包的节点菜单进入，只需填写配置名）、连接到项目（只需选择项目目录，可浏览选择）、连接到 Agent（选择本机可绑定的全局 Agent，可刷新本机 Agent）、删除确认。设置面板分「界面」（语言、主题）与「MCP」（本机 Agent 注册状态与手动注册按钮，以及可点击展开的常见 Agent 手动配置说明：Claude Code、Kimi Code、Codex CLI、Gemini CLI、Grok Build、OpenCode、Hermes Agent、Pi、MiniMax Code、DeepSeek Harness、Antigravity、Oh My Pi、ZCode、Cursor；有 CLI 的 Agent（Claude Code、Codex CLI、Gemini CLI）同时给出一条 `mcp add` 命令，其余给配置文件写法，片段自动填入当前桌面端可执行文件路径）。
@@ -334,12 +352,13 @@ pnpm tauri dev
 pnpm build
 ```
 
-开发模式使用 `~/.icydog-dev` 和 `<state_dir>/targets` 沙箱；CSP 已配置，发布前补齐正式图标与版本号。
+开发模式默认使用 `~/.icydog-dev`，`<state_dir>/targets` 沙箱仅隔离全局写入。客户端探测和项目记录读取仍使用真实 home，项目写入仍指向所选目录。隔离测试应使用 `AdapterEnv::for_test` 和临时项目。CSP 已配置，发布前补齐正式图标与版本号。
 
 ## 8. 测试
 
 - core 单元测试：目录/沙箱解析、junction 往返、非托管目录识别。
-- 集成测试（临时目录）：本地 skill/MCP 完整流程（导入、建配置、项目 Agent、绑定、写入、停用清理、重新启用、冲突、引用保护）、项目 Agent 只写实际打开过项目的客户端并清理未打开客户端的遗留配置与空目录、按相对引用自动合并多 skill 包并多链接写入、同名包重导更新、删除 Agent 清理并隐藏全局 Agent（含自身 `icydog` MCP 条目移除）、还原所有配置（托管链接还原为实体目录、托管 MCP 条目移除、项目 exclude 清理、绑定清空、幂等）、单客户端配置损坏时刷新仍保留已接管的 skill、已下线客户端 Agent 从 state 清理、旧版四层 state 迁移、原生插件的列出与启停（Claude Code、Kimi Code、OpenCode 含通配与对象选项、Gemini CLI、Pi、Hermes、Oh My Pi、ZCode，保留配置文件其余字段）、不支持客户端的 `supported = false`。
+- 项目客户端检测应覆盖 Claude Code 和 Kimi Code 的打开记录、Codex 的用户级显式信任与项目内声明无效、`pending` 之后重新应用、`projectClients` 列表、未打开客户端的遗留配置与空目录清理，以及检测记录损坏时保留托管内容。
+- 集成测试（临时目录）：本地 skill/MCP 完整流程（导入、建配置、项目 Agent、绑定、写入、停用清理、重新启用、冲突、引用保护）、按相对引用自动合并多 skill 包并多链接写入、同名包重导更新、删除 Agent 清理并隐藏全局 Agent（含自身 `icydog` MCP 条目移除）、还原所有配置（托管链接还原为实体目录、托管 MCP 条目移除、项目 exclude 清理、绑定清空、幂等）、单客户端配置损坏时刷新仍保留已接管的 skill、已下线客户端 Agent 从 state 清理、旧版四层 state 迁移、原生插件的列出与启停（Claude Code、Kimi Code、OpenCode 含通配与对象选项、Gemini CLI、Pi、Hermes、Oh My Pi、ZCode，保留配置文件其余字段）、不支持客户端的 `supported = false`。
 - 前端：`pnpm build`（vue-tsc + vite build）验证类型与打包。
 
 ## 9. 已知限制 / 后续
