@@ -476,6 +476,21 @@ fn unique_temp_dir(cache_dir: &Path, prefix: &str) -> Result<PathBuf> {
     Ok(dir)
 }
 
+/// Automatic adoption replaces the source directory with a link. Leave any
+/// tree containing data omitted by copy_source_tree in its original location.
+pub(crate) fn can_adopt_skill(src: &Path) -> bool {
+    WalkDir::new(src)
+        .follow_links(false)
+        .follow_root_links(false)
+        .into_iter()
+        .all(|entry| {
+            entry.is_ok_and(|entry| {
+                let kind = entry.file_type();
+                entry.file_name() != ".git" && (kind.is_dir() || kind.is_file())
+            })
+        })
+}
+
 /// 拷贝用户目录为包快照：跳过 `.git` 与符号链接（`follow_links(false)` 且只复制普通文件），
 /// 避免把用户仓库的元数据或指向外部的链接带进 store。还原托管链接时也用它复制回实体目录。
 pub(crate) fn copy_source_tree(src: &Path, dst: &Path) -> Result<()> {

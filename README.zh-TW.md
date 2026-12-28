@@ -44,12 +44,12 @@ skill 透過目錄連結分發到各用戶端；MCP 合併寫入各用戶端原�
 - **原子設定** — 一個設定只對應一個套件，可啟用 / 停用，可綁定多個 Agent。skill 設定可逐一開關具體 skill；MCP 套件只有一個與套件同名的設定。
 - **視覺化控制台** — Tauri v2 + Vue 3 桌面端把套件、設定、Agent 畫成節點連線圖。從節點尾巴拖線即可綁定，右側抽屜檢視狀態，apply 後即時看到託管產物變化；外部修改 `state.toml` 時畫布會自動重新整理。
 - **支援 13 個 Agent** — Claude Code、Kimi Code、Codex、Gemini CLI、Grok Build、OpenCode、Hermes Agent、Pi、MiniMax Code、DeepSeek Harness、Antigravity、Oh My Pi、ZCode；依用戶端原生格式寫入 JSON、JSONC、TOML、YAML 或 DeepSeek Harness profile。
-- **接管既有設定** — 按下重新整理會重新偵測本機全域 Agent，把既有的全域 skill 與 MCP 項目匯入為套件與設定，並依 `.skill-lock.json`、GitHub 倉庫內容或名稱前綴歸類 skill；MCP 項目透過 npm / PyPI 中繼資料反查來源倉庫。
+- **接管既有設定** — 按下重新整理會重新偵測本機全域 Agent，把既有的全域 skill 與 MCP 項目匯入為套件與設定，並依 `.skill-lock.json`、GitHub 倉庫內容或名稱前綴歸類 skill；MCP 項目透過 npm / PyPI 中繼資料反查來源倉庫。含 Git 中繼資料、連結或無法讀取內容的 skill 留在原處。
 - **專案層級 Agent** — 一個專案只需綁定一次設定。icydog 只寫入實際開啟過該專案的用戶端（Claude Code、Kimi Code），未使用過的用戶端不會出現多餘的 `.claude` 或 `.mcp.json`。
 - **只動託管內容** — 既有的同名非託管項目絕不覆寫，記為 `conflict`。apply 具冪等性並會清理多餘的託管產物；託管內容沒有變化時不重寫設定檔，未託管項目、註解與其他欄位原樣保留。
-- **內建 MCP 服務** — 桌面端啟動後會自動把自身註冊為保留的 `icydog` MCP 套件，Agent 可透過 MCP 查詢狀態、匯入套件、管理綁定、重新整理、apply 與健檢；若已有不同命令的手動 `icydog` 項目，會保留原項目並提示衝突。
+- **內建 MCP 服務** — 桌面端啟動後會自動把自身註冊為保留的 `icydog` MCP 套件，Agent 可透過 MCP 查詢狀態、匯入套件、管理綁定、重新整理、apply 與健檢；若手動修改過 `icydog` 項目（包括新增環境變數），則保留原項目並提示衝突。
 - **CLI 能力一致** — 所有操作只在 `crates/core` 實作一次，桌面端、`icydog` CLI 與 MCP 工具共用同一份邏輯與檔案鎖。
-- **外掛快速開關與一鍵還原** — Agent 抽屜可列出並啟停受支援用戶端的原生外掛。解除安裝 icydog 前使用設定裡的「還原所有設定」，會把託管 skill 連結複製回實體目錄、移除託管 MCP 項目、清理專案 `.git/info/exclude` 並清空綁定，但保留套件、設定與 store 快照。
+- **外掛快速開關與一鍵還原** — Agent 抽屜可列出並啟停受支援用戶端的原生外掛。解除安裝 icydog 前使用設定裡的「還原所有設定」，會把託管 skill 連結複製回實體目錄、移除託管 MCP 項目、僅清理專案 `.git/info/exclude` 中帶標記的規則。還原成功的 Agent 解除綁定，失敗的保留綁定以便重試。套件、設定與 store 快照均保留。
 
 ## 支援的 Agent
 
@@ -73,14 +73,14 @@ skill 透過目錄連結分發到各用戶端；MCP 合併寫入各用戶端原�
 
 ## 安裝
 
-[下載 Windows 或 macOS 版 icydog](https://icydog.wylong.uno/#download)。v0.1.0 安裝檔在更名前發布，安裝後的應用程式可能仍顯示原名稱。
+[下載 Windows 或 macOS 版 icydog](https://icydog.wylong.uno/#download)。v0.1.1 是更名後首次重新編譯的版本，使用獨立的 `~/.icydog` 資料目錄，不會自動移轉舊版設定。
 
 | 平台 | 架構 | 安裝檔 |
 | --- | --- | --- |
-| Windows | x64 | [`icydog_0.1.0_x64-setup.exe`](https://icydog.wylong.uno/download/v0.1.0/icydog_0.1.0_x64-setup.exe) |
-| macOS | Universal（Apple Silicon + Intel） | [`icydog_0.1.0_universal.dmg`](https://icydog.wylong.uno/download/v0.1.0/icydog_0.1.0_universal.dmg) |
+| Windows | x64 | [`icydog_0.1.1_x64-setup.exe`](https://icydog.wylong.uno/download/v0.1.1/icydog_0.1.1_x64-setup.exe) |
+| macOS | Universal（Apple Silicon + Intel） | [`icydog_0.1.1_universal.dmg`](https://icydog.wylong.uno/download/v0.1.1/icydog_0.1.1_universal.dmg) |
 
-SHA-256 校驗碼：[`SHA256SUMS.txt`](https://icydog.wylong.uno/download/v0.1.0/SHA256SUMS.txt)。
+SHA-256 校驗碼：[`SHA256SUMS.txt`](https://icydog.wylong.uno/download/v0.1.1/SHA256SUMS.txt)。
 
 > 目前安裝檔未簽章。Windows 如遇 SmartScreen 提示請選擇「更多資訊 → 仍要執行」；macOS 請右鍵應用程式選擇「開啟」，或執行 `xattr -dr com.apple.quarantine /Applications/icydog.app`。
 

@@ -105,7 +105,7 @@ jobs:
       matrix:
         platform: [Windows, macOS]
     # A rerun can use the other macOS runner pool after a capacity timeout.
-    runs-on: ${{ matrix.platform == 'Windows' && 'windows-latest' || (github.run_attempt == 1 && 'macos-26-intel' || 'macos-26') }}
+    runs-on: ${{ matrix.platform == 'Windows' && 'windows-latest' || (github.run_attempt == 1 && 'macos-26' || 'macos-26-intel') }}
     timeout-minutes: 40
     env:
       ICYDOG_HOME: ${{ github.workspace }}/.icydog-dev/state

@@ -44,12 +44,12 @@ Skills are linked from the store with directory links. MCP servers are merged in
 - **Atomic configs** — A config belongs to exactly one package, can be enabled or disabled, and can be bound to any number of agents. Skill configs can toggle individual skills; an MCP package always has a single config named after the package.
 - **Visual control plane** — A Tauri v2 + Vue 3 desktop app renders packages, configs, and agents as a node graph. Drag from a node handle to bind, inspect status in the side panel, watch managed artifacts update on apply, and see external `state.toml` edits refresh automatically.
 - **13 supported agents** — Claude Code, Kimi Code, Codex, Gemini CLI, Grok Build, OpenCode, Hermes Agent, Pi, MiniMax Code, DeepSeek Harness, Antigravity, Oh My Pi, and ZCode. Each client gets its native MCP format: JSON, JSONC, TOML, YAML, or DeepSeek Harness profile patches.
-- **Adopt existing setups** — Refresh detects installed agents, adopts existing global skills and MCP entries into packages and configs, classifies skills by `.skill-lock.json`, GitHub repository contents, or shared name prefixes, and detects the original repository of MCP entries via npm / PyPI metadata.
+- **Adopt existing setups** — Refresh detects installed agents, adopts existing global skills and MCP entries into packages and configs, classifies skills by `.skill-lock.json`, GitHub repository contents, or shared name prefixes, and detects the original repository of MCP entries via npm / PyPI metadata. Skills containing Git metadata, links or unreadable entries stay in place.
 - **Project-level agents** — Bind configs to a project directory once. icydog only writes to project-capable clients that have actually opened the project (Claude Code and Kimi Code), so unused agents never get stray `.claude` or `.mcp.json` files.
 - **Safe by construction** — Existing unmanaged entries are never overwritten; conflicts are reported as `conflict`. Apply is idempotent, removes stale managed artifacts, leaves config files untouched when nothing changed, and preserves comments and unmanaged content.
-- **Built-in MCP server** — On launch, icydog registers itself as the reserved `icydog` MCP package so agents can query status, import packages, manage bindings, refresh, apply, and run diagnostics through MCP. If a manual `icydog` entry with a different command already exists, icydog leaves it untouched and reports a conflict.
+- **Built-in MCP server** — On launch, icydog registers itself as the reserved `icydog` MCP package so agents can query status, import packages, manage bindings, refresh, apply, and run diagnostics through MCP. Manual changes to the `icydog` entry, including extra environment variables, are preserved and reported as conflicts.
 - **CLI parity** — Every operation is implemented once in `crates/core` and shared by the desktop app, the `icydog` CLI, and the MCP server.
-- **Plugin shortcuts & one-click restore** — View and toggle native plugins for supported clients from the agent drawer. Before uninstalling icydog, “Restore all” converts managed skill links back into real directories, removes managed MCP entries, cleans project `.git/info/exclude`, and clears bindings without deleting your packages or configs.
+- **Plugin shortcuts & one-click restore** — View and toggle native plugins for supported clients from the agent drawer. Before uninstalling icydog, “Restore all” converts managed skill links back into real directories, removes managed MCP entries, removes only marked rules from project `.git/info/exclude`, and clears bindings for successfully restored agents. Failed agents retain their bindings for a retry. Packages and configs are kept.
 
 ## Supported agents
 
@@ -73,14 +73,14 @@ Project agents write only to Claude Code and Kimi Code projects that have been o
 
 ## Installation
 
-[Download icydog for Windows or macOS](https://icydog.wylong.uno/en#download). The v0.1.0 installers predate the rename. The app may still display the previous name.
+[Download icydog for Windows or macOS](https://icydog.wylong.uno/en#download). Version 0.1.1 is the first build under the new name. It stores data in `~/.icydog` and does not automatically migrate settings from the previous release.
 
 | Platform | Architecture | Installer |
 | --- | --- | --- |
-| Windows | x64 | [`icydog_0.1.0_x64-setup.exe`](https://icydog.wylong.uno/download/v0.1.0/icydog_0.1.0_x64-setup.exe) |
-| macOS | Universal (Apple Silicon + Intel) | [`icydog_0.1.0_universal.dmg`](https://icydog.wylong.uno/download/v0.1.0/icydog_0.1.0_universal.dmg) |
+| Windows | x64 | [`icydog_0.1.1_x64-setup.exe`](https://icydog.wylong.uno/download/v0.1.1/icydog_0.1.1_x64-setup.exe) |
+| macOS | Universal (Apple Silicon + Intel) | [`icydog_0.1.1_universal.dmg`](https://icydog.wylong.uno/download/v0.1.1/icydog_0.1.1_universal.dmg) |
 
-SHA-256 checksums: [`SHA256SUMS.txt`](https://icydog.wylong.uno/download/v0.1.0/SHA256SUMS.txt).
+SHA-256 checksums: [`SHA256SUMS.txt`](https://icydog.wylong.uno/download/v0.1.1/SHA256SUMS.txt).
 
 > The installers are currently unsigned. On Windows, choose “More info → Run anyway” if SmartScreen appears. On macOS, right-click the app and choose “Open”, or run `xattr -dr com.apple.quarantine /Applications/icydog.app`.
 

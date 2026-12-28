@@ -47,6 +47,9 @@ pub fn clear(paths: &IcydogPaths) {
 /// Read at most `max_lines` trailing lines across all rotated log files, oldest
 /// file first.
 pub fn read_recent(paths: &IcydogPaths, max_lines: usize) -> Vec<String> {
+    if max_lines == 0 {
+        return Vec::new();
+    }
     let Ok(entries) = fs::read_dir(log_dir(paths)) else {
         return Vec::new();
     };
@@ -92,6 +95,7 @@ mod tests {
 
         assert_eq!(read_recent(&paths, 10), vec!["a", "b", "c", "d"]);
         assert_eq!(read_recent(&paths, 2), vec!["c", "d"]);
+        assert!(read_recent(&paths, 0).is_empty());
         assert!(read_recent(&IcydogPaths::new(tmp.path().join("missing")), 5).is_empty());
 
         clear(&paths);

@@ -44,12 +44,12 @@ skill はディレクトリリンクで配布し、MCP は各クライアント�
 - **原子的な設定** — 1 つの設定は 1 つのパッケージにのみ対応し、有効 / 無効を切り替えられ、複数の Agent にバインドできます。skill 設定では個別 skill を ON/OFF でき、MCP パッケージにはパッケージ名と同じ単一の設定があります。
 - **ビジュアルコントロールプレーン** — Tauri v2 + Vue 3 のデスクトップアプリがパッケージ、設定、Agent をノードグラフで表示。ノードのハンドルからドラッグしてバインドし、サイドパネルで状態を確認でき、apply 後の成果物の変化をその場で確認できます。外部で `state.toml` が変更されるとキャンバスが自動更新されます。
 - **13 の Agent に対応** — Claude Code、Kimi Code、Codex、Gemini CLI、Grok Build、OpenCode、Hermes Agent、Pi、MiniMax Code、DeepSeek Harness、Antigravity、Oh My Pi、ZCode。JSON、JSONC、TOML、YAML、DeepSeek Harness profile の各ネイティブ形式で書き込みます。
-- **既存設定の引き継ぎ** — 更新を押すとインストール済みのグローバル Agent を再検出し、既存のグローバル skill と MCP エントリをパッケージ / 設定として取り込みます。skill は `.skill-lock.json`、GitHub リポジトリの内容、または共通の名前プレフィックスで分類し、MCP は npm / PyPI のメタデータから元リポジトリを特定します。
+- **既存設定の引き継ぎ** — 更新を押すとインストール済みのグローバル Agent を再検出し、既存のグローバル skill と MCP エントリをパッケージ / 設定として取り込みます。skill は `.skill-lock.json`、GitHub リポジトリの内容、または共通の名前プレフィックスで分類し、MCP は npm / PyPI のメタデータから元リポジトリを特定します。Git のメタデータ、リンク、読み取れない項目を含む skill は元の場所に残ります。
 - **プロジェクト単位の Agent** — プロジェクトに一度バインドするだけ。icydog は実際にそのプロジェクトを開いたことのあるクライアント（Claude Code、Kimi Code）にだけ書き込むため、未使用のクライアントに余計な `.claude` や `.mcp.json` が作られません。
 - **管理対象だけを変更** — 同名の未管理エントリは決して上書きせず、`conflict` として報告します。apply は冪等で、古い管理対象成果物を削除し、変更がない場合は設定ファイルを書き換えません。未管理のエントリやコメント、その他のフィールドはそのまま保持されます。
-- **組み込み MCP サーバー** — 起動時に icydog 自身を予約済みの `icydog` MCP パッケージとして登録するため、Agent から MCP 経由で状態確認、パッケージのインポート、バインド管理、更新、apply、診断を実行できます。コマンドが異なる手動の `icydog` エントリがある場合は上書きせず、競合として通知します。
+- **組み込み MCP サーバー** — 起動時に icydog 自身を予約済みの `icydog` MCP パッケージとして登録するため、Agent から MCP 経由で状態確認、パッケージのインポート、バインド管理、更新、apply、診断を実行できます。環境変数の追加など、`icydog` エントリへの手動の変更は保持し、競合として通知します。
 - **CLI と同等の機能** — すべての操作は `crates/core` に一度だけ実装され、デスクトップアプリ、`icydog` CLI、MCP サーバーが同じロジックとファイルロックを共有します。
-- **プラグインのクイック切替と一括復元** — Agent ドロワーから対応クライアントのネイティブプラグインを一覧表示して切り替えられます。icydog をアンインストールする前に設定の「すべての設定を復元」を実行すると、管理対象の skill リンクを実ディレクトリへ戻し、管理対象 MCP エントリを削除し、プロジェクトの `.git/info/exclude` を整理してバインドを解除します（パッケージ、設定、ストアのスナップショットは保持）。
+- **プラグインのクイック切替と一括復元** — Agent ドロワーから対応クライアントのネイティブプラグインを一覧表示して切り替えられます。icydog をアンインストールする前に設定の「すべての設定を復元」を実行すると、管理対象の skill リンクを実ディレクトリへ戻し、管理対象 MCP エントリを削除し、プロジェクトの `.git/info/exclude` からマーカー付きのルールのみを削除します。復元に成功した Agent のバインドを解除し、失敗した場合は再試行のために保持します。パッケージ、設定、ストアのスナップショットは残ります。
 
 ## 対応 Agent
 
@@ -73,14 +73,14 @@ skill はディレクトリリンクで配布し、MCP は各クライアント�
 
 ## インストール
 
-[Windows 版または macOS 版の icydog をダウンロード](https://icydog.wylong.uno/en#download)。v0.1.0 のインストーラーは名称変更前に公開されたため、アプリには旧名称が表示される場合があります。
+[Windows 版または macOS 版の icydog をダウンロード](https://icydog.wylong.uno/en#download)。v0.1.1 は名称変更後に初めてビルドしたバージョンです。データは `~/.icydog` に保存され、旧版の設定は自動移行されません。
 
 | プラットフォーム | アーキテクチャ | インストーラー |
 | --- | --- | --- |
-| Windows | x64 | [`icydog_0.1.0_x64-setup.exe`](https://icydog.wylong.uno/download/v0.1.0/icydog_0.1.0_x64-setup.exe) |
-| macOS | Universal（Apple Silicon + Intel） | [`icydog_0.1.0_universal.dmg`](https://icydog.wylong.uno/download/v0.1.0/icydog_0.1.0_universal.dmg) |
+| Windows | x64 | [`icydog_0.1.1_x64-setup.exe`](https://icydog.wylong.uno/download/v0.1.1/icydog_0.1.1_x64-setup.exe) |
+| macOS | Universal（Apple Silicon + Intel） | [`icydog_0.1.1_universal.dmg`](https://icydog.wylong.uno/download/v0.1.1/icydog_0.1.1_universal.dmg) |
 
-SHA-256 チェックサム：[`SHA256SUMS.txt`](https://icydog.wylong.uno/download/v0.1.0/SHA256SUMS.txt)。
+SHA-256 チェックサム：[`SHA256SUMS.txt`](https://icydog.wylong.uno/download/v0.1.1/SHA256SUMS.txt)。
 
 > 現在のインストーラーは未署名です。Windows で SmartScreen が表示された場合は「詳細情報 → 実行」を選択してください。macOS ではアプリを右クリックして「開く」を選ぶか、`xattr -dr com.apple.quarantine /Applications/icydog.app` を実行してください。
 

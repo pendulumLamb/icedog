@@ -108,11 +108,15 @@ fn load_detected(env: &AdapterEnv) -> Result<State> {
     Ok(state)
 }
 
-fn apply_all_state(env: &AdapterEnv, state: &State) -> ApplyReport {
+fn apply_all_state(
+    env: &AdapterEnv,
+    state: &State,
+    previous_self: Option<&serde_json::Value>,
+) -> ApplyReport {
     let mut changed = Vec::new();
     let mut errors = Vec::new();
     for (id, agent) in &state.agents {
-        match adapters::apply_agent(env, state, agent) {
+        match adapters::apply_agent_with_previous_self(env, state, agent, previous_self) {
             Ok(items) => {
                 for item in items {
                     changed.push(format!("{id}: {item}"));
@@ -133,10 +137,19 @@ fn apply_all_state(env: &AdapterEnv, state: &State) -> ApplyReport {
 /// 保存 state 后按需 apply：调用方必须持有 state 锁，保证“保存 + 写入 Agent 产物”原子串行。
 /// apply 的单项错误记录在 `state.apply_errors` 里随快照返回，不阻止其他 Agent 继续应用。
 fn save_and_apply(env: &AdapterEnv, state: &mut State, auto_apply: bool) -> Result<()> {
+    save_and_apply_with_previous_self(env, state, auto_apply, None)
+}
+
+fn save_and_apply_with_previous_self(
+    env: &AdapterEnv,
+    state: &mut State,
+    auto_apply: bool,
+    previous_self: Option<&serde_json::Value>,
+) -> Result<()> {
     state::save_state_to(&env.paths, state)?;
     state.apply_errors.clear();
     if auto_apply {
-        state.apply_errors = apply_all_state(env, state).errors;
+        state.apply_errors = apply_all_state(env, state, previous_self).errors;
     }
     Ok(())
 }
@@ -273,10 +286,11 @@ fn adopt_existing_skills(env: &AdapterEnv, state: &mut State, fetch: classify::F
         };
         let candidates: Vec<(String, PathBuf)> = skills
             .into_iter()
-            .filter(|(name, _)| {
+            .filter(|(name, path)| {
                 !state.packages.contains_key(name)
                     && !skill_name_taken(env, state, name)
                     && store::validate_package_name(name).is_ok()
+                    && store::can_adopt_skill(path)
             })
             .collect();
         for group in classify::classify_skills(env, candidates, fetch) {
@@ -1405,7 +1419,7 @@ pub fn connect_config_to_project(
 pub fn apply_all(env: &AdapterEnv) -> Result<ApplyReport> {
     state::with_state_lock(&env.paths, |state| {
         ensure_detected_agents(env, state);
-        Ok(apply_all_state(env, state))
+        Ok(apply_all_state(env, state, None))
     })
 }
 
@@ -1492,11 +1506,6 @@ pub fn ensure_self_mcp_package(env: &AdapterEnv, command: &Path) -> Result<()> {
     );
     let text = toml::to_string_pretty(&toml::Value::Table(table))
         .map_err(|err| CoreError::msg(err.to_string()))?;
-    let blocked: Vec<String> = adapters::self_mcp_status(env, command)
-        .into_iter()
-        .filter(|item| !matches!(item.state.as_str(), "ok" | "missing"))
-        .map(|item| item.client)
-        .collect();
     state::with_state_lock(&env.paths, |state| {
         ensure_detected_agents(env, state);
         if state
@@ -1509,11 +1518,24 @@ pub fn ensure_self_mcp_package(env: &AdapterEnv, command: &Path) -> Result<()> {
                 adapters::SELF_MCP_PACKAGE
             )));
         }
+        let config_name = adapters::SELF_MCP_PACKAGE.to_string();
+        if state.configs.get(&config_name).is_some_and(|c| c.package != config_name) {
+            return Err(CoreError::msg(format!("config already exists: {config_name}")));
+        }
+        let blocked: Vec<String> = adapters::self_mcp_status(env, command)
+            .into_iter()
+            .filter(|item| !matches!(item.state.as_str(), "ok" | "missing"))
+            .map(|item| item.client)
+            .collect();
         let dest = env.paths.store_dir().join(adapters::SELF_MCP_PACKAGE);
-        let needs_write = store::mcp_manifest(&dest).ok().as_ref() != Some(&manifest);
+        let previous = store::mcp_manifest(&dest).ok();
+        let needs_write = previous.as_ref() != Some(&manifest);
+        let had_package = state.packages.contains_key(adapters::SELF_MCP_PACKAGE);
         if needs_write {
             fs::create_dir_all(&dest)?;
             fs::write(dest.join("mcp.toml"), &text)?;
+        }
+        if needs_write || !had_package {
             let digest = store::digest_dir(&dest)?;
             state.packages.insert(
                 adapters::SELF_MCP_PACKAGE.to_string(),
@@ -1527,14 +1549,7 @@ pub fn ensure_self_mcp_package(env: &AdapterEnv, command: &Path) -> Result<()> {
                 },
             );
         }
-        let config_name = adapters::SELF_MCP_PACKAGE.to_string();
-        if let Some(config) = state.configs.get(&config_name) {
-            if config.package != config_name {
-                return Err(CoreError::msg(format!(
-                    "config already exists: {config_name}"
-                )));
-            }
-        } else {
+        if !state.configs.contains_key(&config_name) {
             state.configs.insert(
                 config_name.clone(),
                 Config {
@@ -1570,7 +1585,8 @@ pub fn ensure_self_mcp_package(env: &AdapterEnv, command: &Path) -> Result<()> {
             }
             tracing::info!("bound self mcp config {config_name} to {agent_id}");
         }
-        save_and_apply(env, state, true)?;
+        let previous = previous.as_ref().filter(|_| had_package && needs_write);
+        save_and_apply_with_previous_self(env, state, true, previous)?;
         Ok(())
     })?;
     tracing::info!(
@@ -1608,13 +1624,14 @@ pub fn register_self_mcp(env: &AdapterEnv, command: &Path) -> Vec<adapters::Self
 /// - 把客户端 skills 目录里所有指向 store 的托管链接复制回实体目录并删除链接；
 /// - 删除各客户端 MCP 配置里 icydog 写入的 `icydog-*` 与自身 `icydog` 条目，保留用户条目；
 /// - 清理项目 `.git/info/exclude` 中的托管路径；
-/// - 清空 state 里的所有绑定（包、配置与 store 快照保留，方便日后重新绑定）；
+/// - 只清空还原成功的 Agent 的绑定，保留失败项以便重试；
 /// 不会在还原后自动 apply，避免又把链接和 MCP 条目写回去。
 pub fn restore_all(env: &AdapterEnv) -> Result<RestoreReport> {
     let (state, changed, errors) = state::with_state_lock(&env.paths, |state| {
         ensure_detected_agents(env, state);
         let mut changed = Vec::new();
         let mut errors = Vec::new();
+        let mut failed = std::collections::BTreeSet::new();
         // 扫描所有受支持客户端（不只 state 里的 Agent），以便清理超出 state 记录的残留托管产物。
         for client in adapters::supported_clients() {
             let agent = Agent {
@@ -1625,6 +1642,9 @@ pub fn restore_all(env: &AdapterEnv) -> Result<RestoreReport> {
             };
             let report = adapters::restore_agent(env, state, &agent);
             let id = format!("{client}:global");
+            if !report.errors.is_empty() {
+                failed.insert(id.clone());
+            }
             changed.extend(report.changed.into_iter().map(|item| format!("{id}: {item}")));
             errors.extend(report.errors.into_iter().map(|item| format!("{id}: {item}")));
         }
@@ -1636,11 +1656,16 @@ pub fn restore_all(env: &AdapterEnv) -> Result<RestoreReport> {
             .collect();
         for (id, agent) in projects {
             let report = adapters::restore_agent(env, state, &agent);
+            if !report.errors.is_empty() {
+                failed.insert(id.clone());
+            }
             changed.extend(report.changed.into_iter().map(|item| format!("{id}: {item}")));
             errors.extend(report.errors.into_iter().map(|item| format!("{id}: {item}")));
         }
-        for agent in state.agents.values_mut() {
-            agent.configs.clear();
+        for (id, agent) in &mut state.agents {
+            if !failed.contains(id) {
+                agent.configs.clear();
+            }
         }
         state.apply_errors.clear();
         state::save_state_to(&env.paths, state)?;

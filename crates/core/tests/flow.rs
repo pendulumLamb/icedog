@@ -1370,6 +1370,47 @@ fn project_exclude_tracks_managed_links() {
     assert_eq!(text.lines().filter(|line| line.trim() == kimi_entry).count(), 1);
 }
 
+fn check_exclude_round_trip(original: &[u8]) {
+    let (tmp, env) = make_env();
+    let skill_src = tmp.path().join("src-skill");
+    write_skill(&skill_src, "demo");
+    ops::import_package(&env, &skill_src.to_string_lossy(), Some("demo".to_string()), None)
+        .unwrap();
+    let project = tmp.path().join("project");
+    let exclude = project.join(".git/info/exclude");
+    fs::create_dir_all(exclude.parent().unwrap()).unwrap();
+    fs::write(&exclude, original).unwrap();
+    mark_project_used(&env, &project, &["claude-code", "kimi-code"]);
+    ops::add_project_agent(&env, &project.to_string_lossy()).unwrap();
+    let agent_id = format!(
+        "{}:project:{}",
+        icydog_core::adapters::CLIENT_ALL,
+        icydog_core::store::path_string(&project.canonicalize().unwrap())
+    );
+    ops::create_config(&env, "cfg", "demo").unwrap();
+    ops::bind_agent_config(&env, &agent_id, "cfg").unwrap();
+    let bound = fs::read(&exclude).unwrap();
+    assert!(bound.windows(original.len()).any(|w| w == original));
+    let text = String::from_utf8_lossy(&bound);
+    for path in ["/.claude/skills/demo", "/.kimi-code/skills/demo"] {
+        assert_eq!(text.lines().filter(|line| *line == path).count(), 1);
+    }
+    assert!(ops::apply_all(&env).unwrap().errors.is_empty());
+    assert_eq!(fs::read(&exclude).unwrap(), bound);
+    ops::unbind_agent_config(&env, &agent_id, "cfg").unwrap();
+    assert_eq!(fs::read(&exclude).unwrap(), original);
+}
+
+#[test]
+fn project_exclude_preserves_existing_user_rule() {
+    check_exclude_round_trip(b"# existing rule\n/.claude/skills/demo\n");
+}
+
+#[test]
+fn project_exclude_preserves_bytes_and_missing_final_newline() {
+    check_exclude_round_trip(b"# local \xff\r\n*.log");
+}
+
 #[test]
 fn project_exclude_supports_gitdir_file() {
     let (tmp, env) = make_env();
@@ -2864,4 +2905,141 @@ fn zcode_plugins_list_and_toggle_native_config() {
     assert!(toggled.plugins[0].enabled);
     let err = ops::set_agent_plugin_enabled(&env, "zcode:global", "nope@m", true).unwrap_err();
     assert!(err.to_string().contains("plugin not found: nope@m"), "{err}");
+}
+
+#[test]
+fn self_registration_preserves_user_edits_after_binding() {
+    let (_tmp, env) = make_env();
+    fs::create_dir_all(env.real_home.join(".claude")).unwrap();
+    let file = env.home.join(".claude.json");
+    let command = env.home.join("icydog-desktop.exe");
+    ops::ensure_self_mcp_package(&env, &command).unwrap();
+    let user = r#"{"mcpServers":{"icydog":{"command":"custom","args":["mcp"],"env":{"KEEP":"1"}}}}"#;
+    fs::write(&file, user).unwrap();
+    let statuses = ops::register_self_mcp(&env, &command);
+    assert_eq!(fs::read_to_string(&file).unwrap(), user);
+    assert_eq!(statuses[0].state, "conflict");
+    assert_eq!(ops::get_graph(&env).unwrap().agents[0].status, "conflict");
+    assert!(!ops::apply_all(&env).unwrap().errors.is_empty());
+    assert!(!ops::doctor(&env, true).unwrap().errors.is_empty());
+    assert_eq!(fs::read_to_string(&file).unwrap(), user);
+}
+
+#[test]
+fn self_registration_recovers_from_lost_state() {
+    let (_tmp, env) = make_env();
+    fs::create_dir_all(env.real_home.join(".claude")).unwrap();
+    let command = env.home.join("icydog-desktop.exe");
+    ops::ensure_self_mcp_package(&env, &command).unwrap();
+    fs::remove_file(env.paths.state_file()).unwrap();
+    ops::ensure_self_mcp_package(&env, &command).unwrap();
+    let state = ops::get_state(&env).unwrap();
+    assert!(state.packages.contains_key("icydog"));
+    assert_eq!(ops::get_graph(&env).unwrap().agents[0].status, "ok");
+}
+
+#[test]
+fn self_registration_checks_config_before_creating_snapshot() {
+    let (tmp, env) = make_env();
+    let src = tmp.path().join("src");
+    write_skill(&src, "other");
+    ops::import_package(&env, &src.to_string_lossy(), Some("other".into()), None).unwrap();
+    ops::create_config(&env, "icydog", "other").unwrap();
+    assert!(ops::ensure_self_mcp_package(&env, &env.home.join("icydog-desktop.exe")).is_err());
+    assert!(!env.paths.store_dir().join("icydog").exists());
+}
+
+#[test]
+fn restore_preserves_custom_icydog_path_and_env() {
+    let (_tmp, env) = make_env();
+    fs::create_dir_all(env.real_home.join(".claude")).unwrap();
+    let file = env.home.join(".claude.json");
+    let user = r#"{"mcpServers":{"icydog":{"command":"custom/icydog.exe","args":["mcp"],"env":{"KEEP":"1"}}}}"#;
+    fs::write(&file, user).unwrap();
+    ops::ensure_self_mcp_package(&env, &env.home.join("icydog-desktop.exe")).unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), user);
+    let report = ops::restore_all(&env).unwrap();
+    assert!(report.errors.is_empty());
+    assert_eq!(fs::read_to_string(&file).unwrap(), user);
+}
+
+#[test]
+fn restore_preserves_failed_agent_bindings_for_retry() {
+    let (_tmp, env) = make_env();
+    fs::create_dir_all(env.real_home.join(".claude")).unwrap();
+    fs::create_dir_all(env.real_home.join(".kimi-code")).unwrap();
+    ops::ensure_self_mcp_package(&env, &env.home.join("icydog-desktop.exe")).unwrap();
+    let file = env.home.join(".claude.json");
+    let original = fs::read_to_string(&file).unwrap();
+    fs::write(&file, "broken").unwrap();
+    let report = ops::restore_all(&env).unwrap();
+    assert!(!report.errors.is_empty());
+    let state = ops::get_state(&env).unwrap();
+    assert!(state.agents["kimi-code:global"].configs.is_empty());
+    assert_eq!(state.agents["claude-code:global"].configs, ["icydog"]);
+    fs::write(&file, original).unwrap();
+    let report = ops::restore_all(&env).unwrap();
+    assert!(report.errors.is_empty());
+    assert!(ops::get_state(&env).unwrap().agents["claude-code:global"].configs.is_empty());
+}
+
+#[test]
+fn project_apply_preserves_unmanaged_empty_client_directories() {
+    let (tmp, env) = make_env();
+    let project = tmp.path().join("project");
+    let skills = project.join(".claude/skills");
+    fs::create_dir_all(&skills).unwrap();
+    fs::create_dir_all(project.join(".kimi-code")).unwrap();
+    ops::add_project_agent(&env, &project.to_string_lossy()).unwrap();
+    ops::apply_all(&env).unwrap();
+    assert!(skills.is_dir());
+    assert!(project.join(".kimi-code").is_dir());
+}
+
+#[test]
+fn refresh_skips_skills_with_repository_data() {
+    let (_tmp, env) = make_env();
+    fs::create_dir_all(env.real_home.join(".claude")).unwrap();
+    let skill = env.home.join(".claude/skills/checkout");
+    write_skill(&skill, "checkout");
+    fs::create_dir_all(skill.join(".git")).unwrap();
+    fs::write(skill.join(".git/HEAD"), "ref: refs/heads/main").unwrap();
+    ops::refresh_agents_with(&env, &offline).unwrap();
+    assert_eq!(fs::read_to_string(skill.join(".git/HEAD")).unwrap(), "ref: refs/heads/main");
+    assert!(!env.paths.store_dir().join("checkout").exists());
+}
+
+#[test]
+fn refresh_skips_skills_with_nested_links() {
+    let (tmp, env) = make_env();
+    fs::create_dir_all(env.real_home.join(".claude")).unwrap();
+    let skill = env.home.join(".claude/skills/nested");
+    write_skill(&skill, "nested");
+    let other = tmp.path().join("other");
+    fs::create_dir_all(&other).unwrap();
+    fs::write(other.join("fixture"), "ok").unwrap();
+    let link = skill.join("external");
+    #[cfg(windows)]
+    junction::create(&other, &link).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&other, &link).unwrap();
+    ops::refresh_agents_with(&env, &offline).unwrap();
+    assert_eq!(fs::canonicalize(link).unwrap(), fs::canonicalize(other).unwrap());
+    assert!(!env.paths.store_dir().join("nested").exists());
+}
+
+#[test]
+fn self_registration_preserves_extra_fields_for_same_command() {
+    let (_tmp, env) = make_env();
+    fs::create_dir_all(env.real_home.join(".claude")).unwrap();
+    let command = env.home.join("icydog-desktop.exe");
+    let file = env.home.join(".claude.json");
+    let user = serde_json::json!({"mcpServers": {
+        "icydog": {"command": command, "args": ["mcp"], "env": {"KEEP": "1"}}
+    }}).to_string();
+    fs::write(&file, &user).unwrap();
+    assert_eq!(ops::register_self_mcp(&env, &command)[0].state, "conflict");
+    assert_eq!(fs::read_to_string(&file).unwrap(), user);
+    ops::restore_all(&env).unwrap();
+    assert_eq!(fs::read_to_string(file).unwrap(), user);
 }
