@@ -51,6 +51,7 @@ import {
   selfMcpCommand,
   selfMcpStatus,
   setConfigEnabled,
+  type DoctorReport,
   type SelfMcpStatus,
 } from "@/api";
 import { useGraphStore } from "@/stores/graph";
@@ -449,6 +450,16 @@ function syncEdgeHighlight() {
 
 watch([hoveredNodeId, edges], syncEdgeHighlight, { flush: "post" });
 
+let queuedRefresh = false;
+async function handleStateChanged() {
+  queuedRefresh = store.busy || store.loading;
+  if (!queuedRefresh && await store.refresh()) fitCanvasView();
+}
+
+watch(() => store.busy || store.loading, (blocked) => {
+  if (!blocked && queuedRefresh) void handleStateChanged();
+});
+
 onMounted(async () => {
   void loadExecutable();
   window.addEventListener("pointerdown", closeMenus);
@@ -464,9 +475,7 @@ onMounted(async () => {
       }
     });
     // 外部进程（CLI / icydog mcp）改动 state.toml 后重新拉取快照；结构变化会重排并适配视口。
-    unlistenState = await listen("state-changed", async () => {
-      if (await store.refresh()) fitCanvasView();
-    });
+    unlistenState = await listen("state-changed", handleStateChanged);
     unlistenOpenAgent = await listen<string>("open-agent", (event) => {
       focusAgentNode(event.payload);
     });
@@ -731,6 +740,7 @@ async function submitImport() {
     toast.error(t("import.sourceRequired"));
     return;
   }
+  if (creatingImport.value || !store.beginAction(t("import.importing"))) return;
   creatingImport.value = true;
   try {
     if (pointerWorld.value) {
@@ -762,7 +772,9 @@ async function submitImport() {
         }),
       );
     } else if (!outcome.snapshot.applyErrors?.length) {
-      toast.success(t(outcome.updated ? "import.updated" : "import.imported"));
+      toast.success(t(outcome.updated ? "import.updated" : "import.imported"), {
+        description: outcome.updated ? undefined : t("import.nextStep"),
+      });
     }
     importOpen.value = false;
     importForm.value = { source: "", name: "" };
@@ -771,6 +783,7 @@ async function submitImport() {
     toast.error(localizeError(err));
   } finally {
     creatingImport.value = false;
+    store.endAction();
   }
 }
 
@@ -869,19 +882,37 @@ function openConnectAgent(configName: string) {
   }
 }
 
-async function refreshLocalAgents() {
+async function refreshLocalAgents(detectOnly = false) {
+  if (!store.beginAction(t(detectOnly ? "agentConnect.refresh" : "actions.refreshing"))) return;
   refreshingAgents.value = true;
   try {
-    const ok = await store.runAction(() => refreshAgents());
-    if (ok) {
-      store.relayout();
-      fitCanvasView();
-      if (!agentConnectTarget.value && agentConnectCandidates.value.length === 1) {
-        agentConnectTarget.value = agentConnectCandidates.value[0].id;
+    if (detectOnly) {
+      if (await store.refresh() === null) return;
+      const candidates = agentConnectCandidates.value;
+      if (!candidates.some((agent) => agent.id === agentConnectTarget.value)) {
+        agentConnectTarget.value = candidates.length === 1 ? candidates[0].id : "";
       }
+      toast.info(t("agentConnect.detected", { count: candidates.length }));
+      return;
     }
+    const previous = store.snapshot;
+    const next = await refreshAgents();
+    const known = new Set(previous?.packages.map((pkg) => pkg.id));
+    const added = next.packages.filter((pkg) => !known.has(pkg.id)).length;
+    store.applySnapshot(next);
+    if (added || next.agents.length !== previous?.agents.length ||
+        next.configs.length !== previous?.configs.length) fitCanvasView();
+    if (!next.applyErrors?.length) {
+      toast.success(t("toast.refreshed", {
+        count: next.agents.filter((agent) => agent.scope === "global").length,
+        added,
+      }));
+    }
+  } catch (err) {
+    toast.error(localizeError(err));
   } finally {
     refreshingAgents.value = false;
+    store.endAction();
   }
 }
 
@@ -1055,15 +1086,14 @@ args = ["mcp"]`;
 });
 
 async function submitRegisterSelfMcp() {
+  if (mcpLoading.value || !store.beginAction()) return;
   mcpLoading.value = true;
   try {
     const statuses = await registerSelfMcp();
     mcpStatuses.value = statuses;
     // 注册会新增/更新 icydog 包与绑定，立即刷新画布而不是等 800ms 的 state 轮询。
-    if (await store.refresh()) fitCanvasView();
-    const failed = statuses.filter(
-      (item) => item.state === "conflict" || item.state === "error",
-    ).length;
+    if (await store.refresh() === null) return;
+    const failed = statuses.filter((item) => item.state !== "ok").length;
     if (statuses.length === 0) {
       toast.info(t("settings.mcpNoAgents"));
     } else if (failed > 0) {
@@ -1075,11 +1105,13 @@ async function submitRegisterSelfMcp() {
     toast.error(localizeError(err));
   } finally {
     mcpLoading.value = false;
+    store.endAction();
   }
 }
 
 async function confirmUninstallCleanup() {
   if (preparingUninstall.value || restoring.value || mcpLoading.value || !nativeWindow) return;
+  if (!store.beginAction()) return;
   preparingUninstall.value = true;
   uninstallError.value = "";
   try {
@@ -1091,11 +1123,12 @@ async function confirmUninstallCleanup() {
     preparingUninstall.value = false;
     await store.refresh();
     await loadSelfMcpStatus();
+    store.endAction();
   }
 }
 
 async function confirmRestoreAll() {
-  if (restoring.value) return;
+  if (restoring.value || !store.beginAction()) return;
   restoring.value = true;
   try {
     const report = await restoreAll();
@@ -1114,6 +1147,7 @@ async function confirmRestoreAll() {
     toast.error(localizeError(err));
   } finally {
     restoring.value = false;
+    store.endAction();
   }
 }
 
@@ -1179,6 +1213,7 @@ async function openStoreFolder() {
 }
 
 async function applyEverything() {
+  if (!store.beginAction(t("actions.applying"))) return;
   applying.value = true;
   try {
     const report = await applyAll();
@@ -1193,7 +1228,12 @@ async function applyEverything() {
     const pending = store.snapshot?.agents.filter(
       (agent) => agent.scope === "project" && agent.status === "pending",
     ).length;
-    if (pending) {
+    const unresolved = store.snapshot?.agents.filter(
+      (agent) => agent.status !== "ok" && agent.status !== "pending",
+    ).length;
+    if (unresolved) {
+      toast.warning(t("toast.unresolved", { count: unresolved }));
+    } else if (pending) {
       toast.warning(t("project.applyPending", { count: pending }), {
         description: t("project.activationHint"),
       });
@@ -1206,25 +1246,29 @@ async function applyEverything() {
     toast.error(localizeError(err));
   } finally {
     applying.value = false;
+    store.endAction();
   }
 }
 
-async function checkDoctor() {
+const doctorOpen = ref(false);
+const diagnosis = ref<DoctorReport | null>(null);
+
+async function checkDoctor(fix = false) {
+  if (!store.beginAction(t(fix ? "actions.applying" : "actions.diagnosing"))) return;
   try {
-    const report = await runDoctor(true);
-    await store.refresh();
-    for (const diag of report.diagnostics) {
-      toast.info(`[${diag.level}] ${localizeError(diag.message)}`);
-    }
-    if (report.errors.length > 0) {
-      toast.error(localizeError(report.errors[0]));
-    } else if (report.changed.length > 0) {
-      toast.success(t("toast.doctorFixed", { count: report.changed.length }));
-    } else if (report.diagnostics.length === 0) {
-      toast.success(t("toast.doctorClean"));
+    const report = await runDoctor(fix);
+    diagnosis.value = report;
+    if (fix && await store.refresh() === null) return;
+    doctorOpen.value = report.errors.length > 0 || report.diagnostics.length > 0;
+    if (!doctorOpen.value) {
+      toast.success(report.changed.length
+        ? t("toast.doctorFixed", { count: report.changed.length })
+        : t("toast.doctorClean"));
     }
   } catch (err) {
     toast.error(localizeError(err));
+  } finally {
+    store.endAction();
   }
 }
 </script>
@@ -1271,7 +1315,11 @@ async function checkDoctor() {
           icydog
         </span>
         <div class="pointer-events-auto flex min-w-0 items-center gap-1">
-          <HintTooltip :content="stateDirLabel" side="bottom">
+          <span v-if="store.operation || store.loading" role="status" aria-live="polite"
+            class="truncate text-xs text-muted-foreground">
+            {{ store.operation || t("actions.loading") }}
+          </span>
+          <HintTooltip v-else :content="stateDirLabel" side="bottom">
             <span
               class="pointer-events-auto hidden translate-y-[3px] truncate font-mono text-[11px] text-muted-foreground xl:inline"
             >
@@ -1296,8 +1344,9 @@ async function checkDoctor() {
           <Button
             variant="ghost"
             size="sm"
-            :disabled="store.loading || refreshingAgents"
-            @click="refreshLocalAgents"
+            :disabled="store.busy || store.loading"
+            :title="t('actions.refreshHint')"
+            @click="refreshLocalAgents()"
           >
             <RefreshCw
               class="size-3.5"
@@ -1305,7 +1354,7 @@ async function checkDoctor() {
             />
             {{ t("actions.refresh") }}
           </Button>
-          <Button variant="ghost" size="sm" @click="checkDoctor">
+          <Button variant="ghost" size="sm" :disabled="store.busy || store.loading" @click="checkDoctor()">
             <Stethoscope class="size-3.5" /> {{ t("actions.doctor") }}
           </Button>
           <Button variant="ghost" size="sm" @click.stop="openLogs">
@@ -1319,8 +1368,8 @@ async function checkDoctor() {
           >
             <SettingsIcon class="size-3.5" /> {{ t("actions.settings") }}
           </Button>
-          <Button size="sm" :disabled="applying" @click="applyEverything">
-            <Play class="size-3.5" /> {{ t("actions.apply") }}
+          <Button size="sm" :disabled="store.busy || store.loading" @click="applyEverything">
+            <Play class="size-3.5" /> {{ t(applying ? "actions.applying" : "actions.apply") }}
           </Button>
         </div>
         <div v-if="!isMac" class="window-controls windows-controls flex h-full items-center">
@@ -1572,13 +1621,40 @@ async function checkDoctor() {
 
     <InspectorSheet />
 
-    <Dialog v-model:open="importOpen">
-      <DialogContent class="sm:max-w-md">
+    <Dialog v-model:open="doctorOpen">
+      <DialogContent v-if="diagnosis" class="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>{{ t("doctor.results") }}</DialogTitle>
+          <DialogDescription>{{ t("doctor.hint") }}</DialogDescription>
+        </DialogHeader>
+        <div class="max-h-[45vh] space-y-2 overflow-y-auto break-words text-sm" aria-live="polite">
+          <p v-if="diagnosis.changed.length" class="text-muted-foreground">
+            {{ t("toast.applied", { count: diagnosis.changed.length }) }}
+          </p>
+          <p v-for="(error, i) in diagnosis.errors" :key="'error-' + i" class="text-destructive">
+            {{ localizeError(error) }}
+          </p>
+          <p v-for="(diag, i) in diagnosis.diagnostics" :key="i"
+            :class="diag.level === 'error' && 'text-destructive'">
+            {{ localizeError(diag.message) }}
+          </p>
+        </div>
+        <DialogFooter>
+          <Button variant="outline" size="sm" @click="doctorOpen = false">{{ t("tooltip.close") }}</Button>
+          <Button size="sm" :disabled="store.busy || store.loading" @click="checkDoctor(true)">
+            {{ t(store.busy ? "actions.applying" : "doctor.reapply") }}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+
+    <Dialog :open="importOpen" @update:open="(open) => { if (!creatingImport) importOpen = open }">
+      <DialogContent class="sm:max-w-md" :show-close-button="!creatingImport">
         <DialogHeader>
           <DialogTitle>{{ t("import.title") }}</DialogTitle>
           <DialogDescription>{{ t("import.description") }}</DialogDescription>
         </DialogHeader>
-        <div class="space-y-3">
+        <form id="import-package" class="space-y-3" @submit.prevent="submitImport">
           <div
             class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs leading-relaxed text-muted-foreground"
           >
@@ -1597,22 +1673,24 @@ async function checkDoctor() {
             <div class="flex gap-2">
               <Input
                 v-model="importForm.source"
+                :disabled="creatingImport"
                 class="flex-1"
                 :placeholder="t('import.sourcePlaceholder')"
               />
-              <Button type="button" variant="outline" size="sm" @click="pickLocalFolder">
+              <Button type="button" variant="outline" size="sm" :disabled="creatingImport" @click="pickLocalFolder">
                 <FolderOpen class="size-3.5" /> {{ t("import.pickFolder") }}
               </Button>
             </div>
           </div>
           <div class="space-y-1.5">
             <label class="text-xs font-medium">{{ t("import.name") }}</label>
-            <Input v-model="importForm.name" :placeholder="t('import.namePlaceholder')" />
+            <Input v-model="importForm.name" :disabled="creatingImport" :placeholder="t('import.namePlaceholder')" />
           </div>
-        </div>
+        </form>
         <DialogFooter>
-          <Button variant="outline" size="sm" @click="importOpen = false">{{ t("import.cancel") }}</Button>
-          <Button size="sm" :disabled="creatingImport" @click="submitImport">
+          <Button variant="outline" size="sm" :disabled="creatingImport" @click="importOpen = false">{{ t("import.cancel") }}</Button>
+          <Button type="submit" form="import-package" size="sm"
+            :disabled="store.busy || store.loading || !importForm.source.trim()">
             {{ creatingImport ? t("import.importing") : t("import.submit") }}
           </Button>
         </DialogFooter>
@@ -1691,9 +1769,9 @@ async function checkDoctor() {
               <button
                 type="button"
                 :aria-label="t('agentConnect.refresh')"
-                :disabled="refreshingAgents"
+                :disabled="store.busy || store.loading"
                 class="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
-                @click="refreshLocalAgents"
+                @click="refreshLocalAgents(true)"
               >
                 <RefreshCw class="size-3.5" :class="refreshingAgents && 'animate-spin'" />
               </button>
@@ -1841,7 +1919,7 @@ async function checkDoctor() {
                 variant="outline"
                 size="sm"
                 class="h-7 px-2.5 text-xs"
-                :disabled="mcpLoading"
+                :disabled="mcpLoading || store.busy || store.loading"
                 @click="submitRegisterSelfMcp"
               >
                 <RefreshCw v-if="mcpLoading" class="size-3 animate-spin" />

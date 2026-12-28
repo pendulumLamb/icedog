@@ -11,6 +11,7 @@ pub mod mcp_config;
 pub mod model;
 pub mod ops;
 pub mod plugins;
+mod process;
 pub mod state;
 pub mod store;
 mod uninstall;

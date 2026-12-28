@@ -81,10 +81,10 @@ Global agents are detected automatically. See [docs/development.md](docs/develop
 
 | Platform | Architecture | Installer |
 | --- | --- | --- |
-| Windows | x64 | [`icydog_0.1.3_x64-setup.exe`](https://icydog.wylong.uno/download/v0.1.3/icydog_0.1.3_x64-setup.exe) |
-| macOS | Universal (Apple Silicon + Intel) | [`icydog_0.1.3_universal.dmg`](https://icydog.wylong.uno/download/v0.1.3/icydog_0.1.3_universal.dmg) |
+| Windows | x64 | [`icydog_0.1.4_x64-setup.exe`](https://icydog.wylong.uno/download/v0.1.4/icydog_0.1.4_x64-setup.exe) |
+| macOS | Universal (Apple Silicon + Intel) | [`icydog_0.1.4_universal.dmg`](https://icydog.wylong.uno/download/v0.1.4/icydog_0.1.4_universal.dmg) |
 
-SHA-256 checksums: [`SHA256SUMS.txt`](https://icydog.wylong.uno/download/v0.1.3/SHA256SUMS.txt).
+SHA-256 checksums: [`SHA256SUMS.txt`](https://icydog.wylong.uno/download/v0.1.4/SHA256SUMS.txt).
 
 > The installers are currently unsigned. On Windows, choose “More info → Run anyway” if SmartScreen appears. On macOS, right-click the app and choose “Open”, or run `xattr -dr com.apple.quarantine /Applications/icydog.app`.
 
@@ -124,6 +124,8 @@ The desktop app follows the host OS for window controls, shortcuts and path exam
 2. **Add packages.** Right-click the canvas to import a local folder, a GitHub repository, or a launch command. Skills and MCP servers are stored once under `~/.icydog/store/`.
 3. **Create a config and connect it.** Create an atomic config, then drag from the config node to a global agent or a project to create an `apply` edge.
 4. **Refresh to adopt existing content.** Click refresh to import skills and MCP servers already installed in your global agent directories. Existing managed artifacts are reconciled idempotently.
+
+On Windows, leave the launch option selected and choose Finish to open icydog. Import, update and refresh run helper commands in the background. **Update package** fetches the latest content and syncs bound agents. This action is available for repositories and independent local source folders. **Diagnose** checks without writing. Select **Reapply and recheck** to sync enabled configurations and review remaining issues.
 
 ## Uninstalling icydog
 

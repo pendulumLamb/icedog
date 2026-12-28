@@ -81,10 +81,10 @@ icydog 只讀取 Codex 使用者層級設定檔 `$CODEX_HOME/config.toml`（預�
 
 | 平台 | 架構 | 安裝檔 |
 | --- | --- | --- |
-| Windows | x64 | [`icydog_0.1.3_x64-setup.exe`](https://icydog.wylong.uno/download/v0.1.3/icydog_0.1.3_x64-setup.exe) |
-| macOS | Universal（Apple Silicon + Intel） | [`icydog_0.1.3_universal.dmg`](https://icydog.wylong.uno/download/v0.1.3/icydog_0.1.3_universal.dmg) |
+| Windows | x64 | [`icydog_0.1.4_x64-setup.exe`](https://icydog.wylong.uno/download/v0.1.4/icydog_0.1.4_x64-setup.exe) |
+| macOS | Universal（Apple Silicon + Intel） | [`icydog_0.1.4_universal.dmg`](https://icydog.wylong.uno/download/v0.1.4/icydog_0.1.4_universal.dmg) |
 
-SHA-256 校驗碼：[`SHA256SUMS.txt`](https://icydog.wylong.uno/download/v0.1.3/SHA256SUMS.txt)。
+SHA-256 校驗碼：[`SHA256SUMS.txt`](https://icydog.wylong.uno/download/v0.1.4/SHA256SUMS.txt)。
 
 > 目前安裝檔未簽章。Windows 如遇 SmartScreen 提示請選擇「更多資訊 → 仍要執行」；macOS 請右鍵應用程式選擇「開啟」，或執行 `xattr -dr com.apple.quarantine /Applications/icydog.app`。
 
@@ -124,6 +124,8 @@ cd apps/desktop && pnpm build
 2. **加入套件**：右鍵畫布可匯入本機目錄、GitHub 倉庫或啟動命令；內容統一存到 `~/.icydog/store/`。
 3. **建立設定並連線**：建立原子設定，從設定節點拖線到全域 Agent 或專案目錄，建立 `apply` 關係。
 4. **重新整理接管既有內容**：按下重新整理，將全域 Agent 目錄裡既有的 skill / MCP 匯入為套件與設定；既有的託管產物會以冪等方式校正。
+
+在 Windows 安裝完成頁勾選啟動選項後按「完成」即可開啟 icydog。匯入、更新與重新整理使用的輔助命令在背景執行。「更新套件」會取得最新內容並同步到已繫結的 Agent，僅適用於儲存庫與可存取的獨立本機來源目錄。「診斷」只會檢查。按「重新套用並複查」才會同步已啟用的設定並顯示剩餘問題。
 
 ## 解除安裝 icydog
 

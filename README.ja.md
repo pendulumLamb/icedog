@@ -81,10 +81,10 @@ Codex の信頼状態はユーザー設定ファイル `$CODEX_HOME/config.toml`
 
 | プラットフォーム | アーキテクチャ | インストーラー |
 | --- | --- | --- |
-| Windows | x64 | [`icydog_0.1.3_x64-setup.exe`](https://icydog.wylong.uno/download/v0.1.3/icydog_0.1.3_x64-setup.exe) |
-| macOS | Universal（Apple Silicon + Intel） | [`icydog_0.1.3_universal.dmg`](https://icydog.wylong.uno/download/v0.1.3/icydog_0.1.3_universal.dmg) |
+| Windows | x64 | [`icydog_0.1.4_x64-setup.exe`](https://icydog.wylong.uno/download/v0.1.4/icydog_0.1.4_x64-setup.exe) |
+| macOS | Universal（Apple Silicon + Intel） | [`icydog_0.1.4_universal.dmg`](https://icydog.wylong.uno/download/v0.1.4/icydog_0.1.4_universal.dmg) |
 
-SHA-256 チェックサム：[`SHA256SUMS.txt`](https://icydog.wylong.uno/download/v0.1.3/SHA256SUMS.txt)。
+SHA-256 チェックサム：[`SHA256SUMS.txt`](https://icydog.wylong.uno/download/v0.1.4/SHA256SUMS.txt)。
 
 > 現在のインストーラーは未署名です。Windows で SmartScreen が表示された場合は「詳細情報 → 実行」を選択してください。macOS ではアプリを右クリックして「開く」を選ぶか、`xattr -dr com.apple.quarantine /Applications/icydog.app` を実行してください。
 
@@ -124,6 +124,8 @@ cd apps/desktop && pnpm build
 2. **パッケージを追加** — キャンバスを右クリックしてローカルフォルダ、GitHub リポジトリ、または起動コマンドをインポート。内容は `~/.icydog/store/` に一括保存されます。
 3. **設定を作成して接続** — 原子的な設定を作成し、設定ノードからグローバル Agent またはプロジェクトへドラッグして `apply` リレーションを作成します。
 4. **更新して既存内容を引き継ぐ** — 更新を押すと、グローバル Agent の既存 skill / MCP をパッケージと設定として取り込みます。既存の管理対象成果物は冪等的に調整されます。
+
+Windows のインストール完了画面で起動オプションを選択して「完了」を押すと icydog が開きます。インポートや更新に使うコマンドはバックグラウンドで動作します。「Update package」はリポジトリや独立したローカルフォルダーから最新の内容を取得し、連携中の Agent に同期します。「Diagnose」は確認のみ行います。「Reapply and recheck」を押すと、有効な設定を同期して残った問題を表示します。
 
 ## icydog のアンインストール
 

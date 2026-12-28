@@ -228,6 +228,57 @@ fn reimport_updates_package_in_place() {
 }
 
 #[test]
+fn only_independent_sources_are_updatable() {
+    let (tmp, env) = make_env();
+    fs::create_dir_all(env.real_home.join(".claude")).unwrap();
+    let native = env.home.join(".claude.json");
+    fs::write(&native, r#"{"mcpServers":{"adopted":{"command":"mine"}}}"#).unwrap();
+    write_skill(&env.home.join(".claude/skills/design"), "design");
+    ops::ensure_self_mcp_package(&env, &tmp.path().join("my app.exe")).unwrap();
+    ops::refresh_agents_with(&env, &offline).unwrap();
+    let dir = tmp.path().join("external");
+    write_skill(&dir, "external");
+    ops::import_package(&env, &dir.to_string_lossy(), Some("external".into()), None).unwrap();
+    let graph = ops::get_graph(&env).unwrap();
+    assert!(
+        graph
+            .packages
+            .iter()
+            .any(|p| p.name == "external" && p.can_update)
+    );
+    for name in ["icydog", "adopted", "design"] {
+        assert!(
+            graph
+                .packages
+                .iter()
+                .any(|p| p.name == name && !p.can_update)
+        );
+        let err = ops::check_package_update(&env, name).unwrap_err();
+        assert!(err.to_string().contains("no independent update source"));
+    }
+}
+
+#[test]
+fn diagnose_is_read_only_and_repair_reports_the_remaining_state() {
+    let (tmp, env) = make_env();
+    fs::create_dir_all(env.real_home.join(".claude")).unwrap();
+    let native = env.home.join(".claude.json");
+    ops::ensure_self_mcp_package(&env, &tmp.path().join("icydog-desktop.exe")).unwrap();
+    fs::write(&native, r#"{"user":true}"#).unwrap();
+    let diagnosis = ops::doctor(&env, false).unwrap();
+    assert!(!diagnosis.diagnostics.is_empty());
+    assert!(diagnosis.changed.is_empty());
+    assert_eq!(fs::read_to_string(&native).unwrap(), r#"{"user":true}"#);
+    let fixed = ops::doctor(&env, true).unwrap();
+    assert!(!fixed.changed.is_empty());
+    assert!(fixed.diagnostics.is_empty());
+    assert!(fixed.errors.is_empty());
+    let doc: serde_json::Value = serde_json::from_slice(&fs::read(&native).unwrap()).unwrap();
+    assert_eq!(doc["user"], true);
+    assert!(doc["mcpServers"]["icydog"].is_object());
+}
+
+#[test]
 fn check_package_update_installs_new_content_or_reports_latest() {
     let (tmp, env) = make_env();
     let skill_src = tmp.path().join("src-skill");

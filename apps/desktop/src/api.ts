@@ -11,6 +11,7 @@ export interface PackageNode {
   name: string;
   kind: PackageKind;
   sourceLabel: string;
+  canUpdate?: boolean;
   digest: string;
   commit: string | null;
   skillNames: string[];

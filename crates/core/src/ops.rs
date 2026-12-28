@@ -662,6 +662,23 @@ fn adopt_new_mcp(
     Ok(())
 }
 
+// Refresh also records native MCP files and the original location of adopted
+// skills as Local. Neither is an independent package directory to pull from.
+fn can_update(env: &AdapterEnv, source: &PackageSource) -> bool {
+    match source {
+        PackageSource::Github { .. } | PackageSource::Git { .. } => true,
+        PackageSource::Command { .. } => false,
+        PackageSource::Local { path } => {
+            let Ok(dir) = fs::canonicalize(path) else {
+                return false;
+            };
+            dir.is_dir()
+                && !fs::canonicalize(env.paths.store_dir())
+                    .is_ok_and(|store| dir.starts_with(store))
+        }
+    }
+}
+
 fn build_graph(env: &AdapterEnv, state: &State) -> Result<GraphSnapshot> {
     let mut packages = Vec::new();
     let mut configs = Vec::new();
@@ -709,6 +726,7 @@ fn build_graph(env: &AdapterEnv, state: &State) -> Result<GraphSnapshot> {
             name: pkg_name.clone(),
             kind: package.kind,
             source_label: package.source.label(),
+            can_update: can_update(env, &package.source),
             digest: package.digest.clone(),
             commit: package.commit.clone(),
             skill_names,
@@ -1078,6 +1096,11 @@ pub fn check_package_update(env: &AdapterEnv, package_name: &str) -> Result<Upda
         .get(package_name)
         .cloned()
         .ok_or_else(|| CoreError::msg(format!("package not found: {package_name}")))?;
+    if !can_update(env, &existing.source) {
+        return Err(CoreError::msg(format!(
+            "no independent update source: {package_name}"
+        )));
+    }
     let staged = stage_source(env, &existing.source)?;
     if staged.kind != existing.kind {
         staged.discard();
@@ -1086,14 +1109,6 @@ pub fn check_package_update(env: &AdapterEnv, package_name: &str) -> Result<Upda
         )));
     }
     let digest = staged.digest.clone();
-    if digest == existing.digest {
-        staged.discard();
-        let snapshot = build_graph(env, &existing_state)?;
-        return Ok(UpdateOutcome {
-            snapshot,
-            updated: false,
-        });
-    }
     let commit = staged.commit.clone();
     let mut pending = Some(staged);
     let locked = state::with_state_lock(&env.paths, |state| {
@@ -1105,6 +1120,15 @@ pub fn check_package_update(env: &AdapterEnv, package_name: &str) -> Result<Upda
         if current.kind != existing.kind {
             return Err(CoreError::msg(format!(
                 "package {package_name} changed kind in source"
+            )));
+        }
+        // Downloading happens outside the lock. A newer import or update must
+        // not be rolled back when an earlier network request finishes last.
+        if current.source != existing.source
+            || (current.digest != existing.digest && current.digest != digest)
+        {
+            return Err(CoreError::msg(format!(
+                "package changed during update: {package_name}"
             )));
         }
         if current.digest == digest {
@@ -1553,9 +1577,15 @@ pub fn apply_agent_by_id(env: &AdapterEnv, agent_id: &str) -> Result<ApplyReport
 }
 
 pub fn doctor(env: &AdapterEnv, fix: bool) -> Result<DoctorReport> {
-    let mut snapshot = get_graph(env)?;
     let mut changed = Vec::new();
     let mut errors = Vec::new();
+    if fix {
+        let report = apply_all(env)?;
+        changed = report.changed;
+        errors = report.errors;
+    }
+    // Report what is still wrong, not stale findings from before the repair.
+    let mut snapshot = get_graph(env)?;
     for agent in &snapshot.agents {
         if let Some(message) = &agent.message {
             snapshot.diagnostics.push(Diagnostic {
@@ -1563,11 +1593,6 @@ pub fn doctor(env: &AdapterEnv, fix: bool) -> Result<DoctorReport> {
                 message: format!("{}: {}", agent.label, message),
             });
         }
-    }
-    if fix {
-        let report = apply_all(env)?;
-        changed = report.changed;
-        errors = report.errors;
     }
     let report = DoctorReport {
         diagnostics: snapshot.diagnostics,
