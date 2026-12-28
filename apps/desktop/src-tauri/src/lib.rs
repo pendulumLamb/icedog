@@ -28,6 +28,16 @@ where
 }
 
 #[tauri::command]
+fn desktop_platform() -> &'static str {
+    std::env::consts::OS
+}
+
+#[tauri::command]
+fn get_state_info() -> icydog_core::StateDirInfo {
+    icydog_core::state_info()
+}
+
+#[tauri::command]
 fn get_state_dir() -> String {
     icydog_core::state_dir().to_string_lossy().into_owned()
 }
@@ -481,7 +491,16 @@ fn setup_macos_menu(app: &mut tauri::App) -> tauri::Result<()> {
         .paste()
         .select_all()
         .build()?;
-    let menu = MenuBuilder::new(app).items(&[&app_menu, &edit_menu]).build()?;
+    let window_menu = SubmenuBuilder::new(app, "Window")
+        .minimize()
+        .maximize()
+        .fullscreen()
+        .separator()
+        .close_window()
+        .build()?;
+    let menu = MenuBuilder::new(app)
+        .items(&[&app_menu, &edit_menu, &window_menu])
+        .build()?;
     app.set_menu(menu)?;
     Ok(())
 }
@@ -582,7 +601,9 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            desktop_platform,
             get_state_dir,
+            get_state_info,
             open_state_dir,
             open_store_dir,
             open_agent_dir,

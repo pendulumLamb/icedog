@@ -4,6 +4,7 @@ import { Handle, Position } from "@xyflow/vue";
 import { cn } from "@/lib/utils";
 import type { AgentNode } from "@/api";
 import { agentDisplayLabel, t } from "@/lib/i18n";
+import { agentStatusColor, agentStatusLabel, projectClientsLabel } from "@/lib/agentStatus";
 import AgentLogo from "@/components/AgentLogo.vue";
 import HintTooltip from "@/components/HintTooltip.vue";
 
@@ -17,37 +18,13 @@ defineOptions({ inheritAttrs: false });
 
 const item = computed(() => props.data.item as AgentNode);
 
-const statusColor = computed(() => {
-  switch (item.value.status) {
-    case "ok":
-      return "bg-green-500";
-    case "missing":
-    case "drifted":
-      return "bg-amber-500";
-    case "conflict":
-      return "bg-destructive";
-    case "empty":
-      return item.value.configs.length === 0 ? "bg-muted-foreground/40" : "bg-chart-2";
-    default:
-      return "bg-muted-foreground/40";
+const statusLabel = computed(() => agentStatusLabel(item.value));
+const statusHint = computed(() => {
+  if (item.value.status === "pending") return t("project.activationHint");
+  if (item.value.projectClients?.length) {
+    return t("inspector.projectClients", { clients: projectClientsLabel(item.value) });
   }
-});
-
-const statusLabel = computed(() => {
-  switch (item.value.status) {
-    case "ok":
-      return t("status.ok");
-    case "missing":
-      return t("status.missing");
-    case "drifted":
-      return t("status.drifted");
-    case "conflict":
-      return t("status.conflict");
-    case "empty":
-      return item.value.configs.length === 0 ? t("status.unbound") : t("status.empty");
-    default:
-      return item.value.status;
-  }
+  return statusLabel.value;
 });
 </script>
 
@@ -71,16 +48,15 @@ const statusLabel = computed(() => {
           <span class="truncate text-sm font-medium">
             {{ item.scope === "global" ? item.clientLabel : agentDisplayLabel(item) }}
           </span>
-          <HintTooltip :content="statusLabel">
-            <span class="size-2 shrink-0 rounded-full" :class="statusColor" />
+          <HintTooltip :content="statusHint">
+            <span class="size-2 shrink-0 rounded-full" :class="agentStatusColor(item)" />
           </HintTooltip>
         </div>
-        <div
-          v-if="item.scope !== 'global'"
-          class="mt-0.5 truncate text-[11px] text-muted-foreground"
-        >
-          {{ item.target || t("scope.project") }}
-        </div>
+        <HintTooltip v-if="item.scope === 'project'" :content="item.target || t('scope.project')">
+          <div class="mt-0.5 truncate text-[10px] text-muted-foreground">
+            {{ item.projectClients?.length ? projectClientsLabel(item) : item.target || t("scope.project") }}
+          </div>
+        </HintTooltip>
         <div class="mt-1 text-[10px] text-muted-foreground">
           {{ t("node.configsCount", { count: item.configs.length }) }} · {{ statusLabel }}
         </div>

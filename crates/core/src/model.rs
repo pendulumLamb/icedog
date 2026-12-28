@@ -190,6 +190,8 @@ pub struct AgentNode {
     pub scope: AgentScope,
     pub target: Option<String>,
     pub write_target: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub project_clients: Vec<String>,
     pub configs: Vec<String>,
     pub status: String,
     pub message: Option<String>,

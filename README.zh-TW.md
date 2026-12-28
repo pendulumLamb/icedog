@@ -45,7 +45,7 @@ skill 透過目錄連結分發到各用戶端；MCP 合併寫入各用戶端原�
 - **視覺化控制台** — Tauri v2 + Vue 3 桌面端把套件、設定、Agent 畫成節點連線圖。從節點尾巴拖線即可綁定，右側抽屜檢視狀態，apply 後即時看到託管產物變化；外部修改 `state.toml` 時畫布會自動重新整理。
 - **支援 13 個 Agent** — Claude Code、Kimi Code、Codex、Gemini CLI、Grok Build、OpenCode、Hermes Agent、Pi、MiniMax Code、DeepSeek Harness、Antigravity、Oh My Pi、ZCode；依用戶端原生格式寫入 JSON、JSONC、TOML、YAML 或 DeepSeek Harness profile。
 - **接管既有設定** — 按下重新整理會重新偵測本機全域 Agent，把既有的全域 skill 與 MCP 項目匯入為套件與設定，並依 `.skill-lock.json`、GitHub 倉庫內容或名稱前綴歸類 skill；MCP 項目透過 npm / PyPI 中繼資料反查來源倉庫。含 Git 中繼資料、連結或無法讀取內容的 skill 留在原處。
-- **專案層級 Agent** — 一個專案只需綁定一次設定。icydog 只寫入實際開啟過該專案的用戶端（Claude Code、Kimi Code），未使用過的用戶端不會出現多餘的 `.claude` 或 `.mcp.json`。
+- **專案層級 Agent** — 一個專案只需綁定一次設定。Claude Code 和 Kimi Code 需各自開啟過該目錄，Codex 則需你明確信任該專案。
 - **只動託管內容** — 既有的同名非託管項目絕不覆寫，記為 `conflict`。apply 具冪等性並會清理多餘的託管產物；託管內容沒有變化時不重寫設定檔，未託管項目、註解與其他欄位原樣保留。
 - **內建 MCP 服務** — 桌面端啟動後會自動把自身註冊為保留的 `icydog` MCP 套件，Agent 可透過 MCP 查詢狀態、匯入套件、管理綁定、重新整理、apply 與健檢；若手動修改過 `icydog` 項目（包括新增環境變數），則保留原項目並提示衝突。
 - **CLI 能力一致** — 所有操作只在 `crates/core` 實作一次，桌面端、`icydog` CLI 與 MCP 工具共用同一份邏輯與檔案鎖。
@@ -57,7 +57,7 @@ skill 透過目錄連結分發到各用戶端；MCP 合併寫入各用戶端原�
 | --- | :---: | :---: | :---: |
 | Claude Code | ✅ | ✅ | ✅ |
 | Kimi Code | ✅ | ✅ | ✅ |
-| Codex | ✅ | — | — |
+| Codex | ✅ | ✅ | — |
 | Gemini CLI | ✅ | — | ✅ |
 | Grok Build | ✅ | — | — |
 | OpenCode | ✅ | — | ✅ |
@@ -69,7 +69,11 @@ skill 透過目錄連結分發到各用戶端；MCP 合併寫入各用戶端原�
 | Oh My Pi | ✅ | — | ✅ |
 | ZCode | ✅ | — | ✅ |
 
-專案 Agent 只寫入實際以 Claude Code 或 Kimi Code 開啟過的專案；全域 Agent 會自動偵測。各用戶端的完整路徑與格式見 [docs/development.md](docs/development.md)。
+icydog 只讀取 Codex 使用者層級設定檔 `$CODEX_HOME/config.toml`（預設為 `~/.codex/config.toml`）來判斷專案是否受信任。該目錄對應的 `[projects."<path>"]` 下必須有 `trust_level = "trusted"`。icydog 不會自動將專案設為受信任。對於受信任的專案，icydog 會將 skill 連結放在專案內的 `.agents/skills/`，將 MCP 項目寫入 `.codex/config.toml`。
+
+專案節點的 `projectClients` 列出可用的用戶端。沒有可用的用戶端時，專案會保留綁定並顯示 `pending`。以 Claude Code 或 Kimi Code 開啟該目錄，或在 Codex 中信任該專案後，按一下 **Apply**（套用）。如果某個用戶端的專案記錄無法讀取或解析，icydog 會保留該用戶端現有的託管連結和 MCP 項目。
+
+全域 Agent 會自動偵測。各用戶端的完整路徑與格式見 [docs/development.md](docs/development.md)。
 
 ## 安裝
 
@@ -77,10 +81,10 @@ skill 透過目錄連結分發到各用戶端；MCP 合併寫入各用戶端原�
 
 | 平台 | 架構 | 安裝檔 |
 | --- | --- | --- |
-| Windows | x64 | [`icydog_0.1.1_x64-setup.exe`](https://icydog.wylong.uno/download/v0.1.1/icydog_0.1.1_x64-setup.exe) |
-| macOS | Universal（Apple Silicon + Intel） | [`icydog_0.1.1_universal.dmg`](https://icydog.wylong.uno/download/v0.1.1/icydog_0.1.1_universal.dmg) |
+| Windows | x64 | [`icydog_0.1.2_x64-setup.exe`](https://icydog.wylong.uno/download/v0.1.2/icydog_0.1.2_x64-setup.exe) |
+| macOS | Universal（Apple Silicon + Intel） | [`icydog_0.1.2_universal.dmg`](https://icydog.wylong.uno/download/v0.1.2/icydog_0.1.2_universal.dmg) |
 
-SHA-256 校驗碼：[`SHA256SUMS.txt`](https://icydog.wylong.uno/download/v0.1.1/SHA256SUMS.txt)。
+SHA-256 校驗碼：[`SHA256SUMS.txt`](https://icydog.wylong.uno/download/v0.1.2/SHA256SUMS.txt)。
 
 > 目前安裝檔未簽章。Windows 如遇 SmartScreen 提示請選擇「更多資訊 → 仍要執行」；macOS 請右鍵應用程式選擇「開啟」，或執行 `xattr -dr com.apple.quarantine /Applications/icydog.app`。
 
@@ -109,6 +113,13 @@ cd apps/desktop && pnpm build
 
 ## 快速開始
 
+桌面版會依照目前的系統顯示視窗控制項、快速鍵和路徑範例。下文以 `~` 表示使用者的個人目錄。
+
+| 系統 | 預設設定中心 | 檔案管理工具 | 命令列 |
+| --- | --- | --- | --- |
+| Windows | `%USERPROFILE%\.icydog` | 檔案總管 | PowerShell |
+| macOS | `~/.icydog` | Finder | 終端機 |
+
 1. **啟動 icydog**：自動偵測本機全域 Agent，並把自身註冊為 `icydog` MCP 服務。
 2. **加入套件**：右鍵畫布可匯入本機目錄、GitHub 倉庫或啟動命令；內容統一存到 `~/.icydog/store/`。
 3. **建立設定並連線**：建立原子設定，從設定節點拖線到全域 Agent 或專案目錄，建立 `apply` 關係。
@@ -133,7 +144,7 @@ flowchart LR
 - **狀態**：`~/.icydog/state.toml` 儲存套件、設定、Agent 與綁定關係；`~/.icydog/ui-layout.json` 只儲存畫布位置。
 - **內容**：`~/.icydog/store/<package>/` 每個套件只儲存一份快照。skill 以連結寫入目標；MCP 渲染成各用戶端原生格式。
 - **託管邊界**：skill 連結必須指向 store；MCP 中 `icydog-` 前綴的 key（以及保留的 `icydog` 自身項目）歸 icydog 管理，其餘使用者內容原樣保留。
-- **隔離**：release 建置使用 `~/.icydog`；debug 建置使用 `~/.icydog-dev`，並把全域 Agent 目標沙箱到 state 目錄，只有設定 `ICYDOG_ALLOW_REAL_TARGETS=1` 才會碰到真實設定。可用 `ICYDOG_HOME` 覆寫狀態目錄。
+- 在 **設定 → 一般 → 設定中心** 查看建置類型、實際路徑與目錄來源。正式版預設使用 `~/.icydog`，開發版預設使用 `~/.icydog-dev`。可用 `ICYDOG_HOME` 覆寫狀態目錄。開發版會隔離全域寫入，除非設定了 `ICYDOG_ALLOW_REAL_TARGETS=1`。專案仍寫入所選目錄。
 - **衝突與錯誤**：既有的同名非託管 skill 或 MCP 項目會回報 `conflict` 且永不覆寫。apply 出錯時 state 已儲存不回滾，錯誤會顯示在介面與 `apply_errors` 中，並記錄到 `~/.icydog/logs/`。
 
 ## CLI 與 MCP
