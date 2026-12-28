@@ -3,6 +3,7 @@
 pub mod adapters;
 mod artifacts;
 pub mod classify;
+mod codex_repl;
 pub mod error;
 mod legacy;
 pub mod logging;

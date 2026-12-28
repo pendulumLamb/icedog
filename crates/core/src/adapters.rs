@@ -360,9 +360,10 @@ pub fn unmanaged_global_mcps(
     };
     Ok(entries
         .iter()
-        .filter(|(key, _)| {
+        .filter(|(key, entry)| {
             !key.starts_with(MCP_KEY_PREFIX)
                 && !matches!(key.as_str(), SELF_MCP_KEY | crate::legacy::OLD)
+                && !crate::codex_repl::bundled(client, key, entry)
         })
         .map(|(key, value)| (key.clone(), mcp_config::parse_entry(target.style, value)))
         .collect())
@@ -1350,6 +1351,18 @@ pub(crate) fn apply_agent_with_previous_self(
         let mut rendered = Vec::with_capacity(target_desired.mcps.len());
         for item in &target_desired.mcps {
             let expected = mcp_config::render_entry(target.mcp.style, &item.key, &item.entry)?;
+            if agent.scope == AgentScope::Global
+                && agent.client == CLIENT_CODEX
+                && item.key == "icydog-node_repl"
+                && state.adopted_mcps.get(CLIENT_CODEX).is_some_and(|m| m.contains_key("node_repl"))
+                && crate::codex_repl::bundled(CLIENT_CODEX, "node_repl", &item.entry)
+                && old_mcp.as_ref().is_some_and(|m| match m.get(&item.key) {
+                    Some(entry) => entry != &expected,
+                    None => m.contains_key("node_repl"),
+                })
+            {
+                return Err(CoreError::msg("Codex node_repl registration changed"));
+            }
             if item.key == SELF_MCP_KEY
                 && let Some(existing) = old_mcp.as_ref().and_then(|m| m.get(SELF_MCP_KEY))
                 && existing != &expected
