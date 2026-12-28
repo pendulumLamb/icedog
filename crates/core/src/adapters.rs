@@ -37,6 +37,17 @@ pub fn mcp_key_for(package: &str) -> String {
     }
 }
 
+/// DSH has independent native profiles. An original belongs only to the
+/// profiles that actually contained it when refresh ran.
+pub(crate) fn mcp_origin_key(client: &str, native: &NativeMcp) -> String {
+    if native.kind == FileKind::DshProfile
+        && let Some(profile) = native.path.parent().and_then(Path::file_name)
+    {
+        return format!("{client}:{}", profile.to_string_lossy());
+    }
+    client.to_owned()
+}
+
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SelfMcpStatus {
@@ -292,7 +303,7 @@ pub fn detect_global_clients(env: &AdapterEnv) -> Vec<&'static str> {
         .collect()
 }
 
-fn global_agent(client: &str) -> Agent {
+pub(crate) fn global_agent(client: &str) -> Agent {
     Agent {
         client: client.to_string(),
         scope: AgentScope::Global,
@@ -349,7 +360,10 @@ pub fn unmanaged_global_mcps(
     };
     Ok(entries
         .iter()
-        .filter(|(key, _)| !key.starts_with(MCP_KEY_PREFIX) && key.as_str() != SELF_MCP_KEY)
+        .filter(|(key, _)| {
+            !key.starts_with(MCP_KEY_PREFIX)
+                && !matches!(key.as_str(), SELF_MCP_KEY | crate::legacy::OLD)
+        })
         .map(|(key, value)| (key.clone(), mcp_config::parse_entry(target.style, value)))
         .collect())
 }
@@ -495,7 +509,7 @@ fn json_mcp_target(path: PathBuf, style: EntryStyle) -> NativeMcp {
     }
 }
 
-fn global_mcp_target(env: &AdapterEnv, client: &str) -> Result<NativeMcp> {
+pub(crate) fn global_mcp_target(env: &AdapterEnv, client: &str) -> Result<NativeMcp> {
     let root = client_root(env, client)?;
     Ok(match client {
         CLIENT_CLAUDE => json_mcp_target(env.home.join(".claude.json"), EntryStyle::Raw),
@@ -571,10 +585,10 @@ fn mcp_target_for(env: &AdapterEnv, agent: &Agent, client: &str) -> Result<Nativ
     }
 }
 
-struct TargetPaths {
-    client: &'static str,
-    skill_dir: PathBuf,
-    mcp: NativeMcp,
+pub(crate) struct TargetPaths {
+    pub(crate) client: &'static str,
+    pub(crate) skill_dir: PathBuf,
+    pub(crate) mcp: NativeMcp,
     /// Wildcard project targets only write to clients that actually opened the
     /// project; inactive targets only clean leftover managed artifacts.
     active: bool,
@@ -724,7 +738,7 @@ fn client_uses_project(env: &AdapterEnv, client: &str, project_key: &str) -> Res
     }
 }
 
-fn target_paths(env: &AdapterEnv, agent: &Agent) -> Result<Vec<TargetPaths>> {
+pub(crate) fn target_paths(env: &AdapterEnv, agent: &Agent) -> Result<Vec<TargetPaths>> {
     let mut targets = Vec::new();
     for client in agent_clients(agent)? {
         let mcp = mcp_target_for(env, agent, client)?;
@@ -892,7 +906,7 @@ fn link_target(path: &Path) -> Option<PathBuf> {
 
 /// 判断链接是否由 icydog 托管：解析后的最终目标必须位于 store 目录内。
 /// 不在 store 内的同名目录/链接一律视为用户内容，绝不删除或覆盖。
-fn managed_link_target(path: &Path, store_dir: &Path) -> Option<PathBuf> {
+pub(crate) fn managed_link_target(path: &Path, store_dir: &Path) -> Option<PathBuf> {
     let target = link_target(path)?;
     let store_canon = fs::canonicalize(store_dir).ok()?;
     if target.starts_with(&store_canon) {
@@ -902,7 +916,7 @@ fn managed_link_target(path: &Path, store_dir: &Path) -> Option<PathBuf> {
     }
 }
 
-fn create_dir_link(target: &Path, link: &Path) -> Result<()> {
+pub(crate) fn create_dir_link(target: &Path, link: &Path) -> Result<()> {
     if let Some(parent) = link.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -923,7 +937,7 @@ fn create_dir_link(target: &Path, link: &Path) -> Result<()> {
     Ok(())
 }
 
-fn remove_dir_link(path: &Path) -> Result<()> {
+pub(crate) fn remove_dir_link(path: &Path) -> Result<()> {
     #[cfg(windows)]
     {
         // RemoveDirectory 只删除 junction/symlink 这个重解析点本身，目标目录不受影响；
@@ -1078,7 +1092,26 @@ pub fn remove_self_mcp_entry(env: &AdapterEnv, state: &State, agent: &Agent) -> 
     Ok(())
 }
 
+/// The namespace alone does not prove a stale entry belongs to icydog.
+fn owned_prefixed_entry(
+    env: &AdapterEnv,
+    state: &State,
+    style: EntryStyle,
+    key: &str,
+    value: &serde_json::Value,
+) -> bool {
+    let Some(name) = key.strip_prefix(MCP_KEY_PREFIX) else { return false };
+    name != SELF_MCP_PACKAGE
+        && state.packages.get(name).is_some_and(|p| p.kind == PackageKind::Mcp)
+        && store::validate_package_name(name).is_ok()
+        && store::mcp_manifest(&env.paths.store_dir().join(name))
+            .and_then(|manifest| mcp_config::render_entry(style, key, &manifest))
+            .is_ok_and(|expected| expected == *value)
+}
+
 fn inspect_mcp_config(
+    env: &AdapterEnv,
+    state: &State,
     target: &TargetPaths,
     desired: &Desired,
     self_manifest: Option<&serde_json::Value>,
@@ -1113,7 +1146,14 @@ fn inspect_mcp_config(
                         }
                         messages.push(format!("缺少 MCP 条目: {}", item.key));
                     }
-                    Some(value) if value == &expected => {}
+                    Some(value) if value == &expected => {
+                        // The running desktop is the self command. Do not try
+                        // resolving a third-party executable via PATH or spawn it.
+                        if item.key != SELF_MCP_KEY && crate::legacy::missing_command(&item.entry) {
+                            local = local.max(Status::Missing);
+                            messages.push(format!("MCP 可执行文件不存在: {}", item.key));
+                        }
+                    }
                     Some(_) if item.key == SELF_MCP_KEY => {
                         local = Status::Conflict;
                         messages.push(format!("refusing to overwrite unmanaged MCP entry: {}", item.key));
@@ -1134,7 +1174,7 @@ fn inspect_mcp_config(
                 if desired_keys.contains(&key.as_str()) {
                     continue;
                 }
-                let stale = key.starts_with(MCP_KEY_PREFIX)
+                let stale = owned_prefixed_entry(env, state, style, key, value)
                     || (key == SELF_MCP_KEY && self_native.as_ref() == Some(value));
                 if stale {
                     if local < Status::Drifted {
@@ -1225,6 +1265,8 @@ pub(crate) fn inspect_agent_with_clients(
         let target_desired = if target.active { &desired } else { &empty };
         inspect_skill_entries(target, target_desired, &store_dir, &mut status, &mut messages);
         inspect_mcp_config(
+            env,
+            state,
             target,
             target_desired,
             self_manifest.as_ref(),
@@ -1402,16 +1444,13 @@ pub(crate) fn apply_agent_with_previous_self(
         let mut servers = old_mcp.clone().unwrap_or_default();
         let mut mcp_changed = false;
         let extra_keys: Vec<String> = servers
-            .keys()
-            .filter(|key| {
+            .iter()
+            .filter(|(key, value)| {
                 !desired_keys.contains(&key.as_str())
-                    && (key.starts_with(MCP_KEY_PREFIX)
-                        || (key.as_str() == SELF_MCP_KEY
-                            && servers
-                                .get(key.as_str())
-                                .is_some_and(|value| self_native.as_ref() == Some(value))))
+                    && (owned_prefixed_entry(env, state, target.mcp.style, key, value)
+                        || (key.as_str() == SELF_MCP_KEY && self_native.as_ref() == Some(*value)))
             })
-            .cloned()
+            .map(|(key, _)| key.clone())
             .collect();
         for key in extra_keys {
             servers.remove(&key);
@@ -1519,7 +1558,7 @@ pub(crate) fn restore_agent(env: &AdapterEnv, state: &State, agent: &Agent) -> A
                 let mut managed: Vec<String> = Vec::new();
                 for (key, value) in &entries {
                     let is_self = key == SELF_MCP_KEY && self_native.as_ref() == Some(value);
-                    if key.starts_with(MCP_KEY_PREFIX) || is_self {
+                    if owned_prefixed_entry(env, state, style, key, value) || is_self {
                         managed.push(key.clone());
                     }
                 }
@@ -1592,7 +1631,7 @@ fn restore_link_to_dir(link_path: &Path, target_dir: &Path) -> Result<()> {
     Ok(())
 }
 
-fn relative_link_path(agent: &Agent, link_path: &Path) -> Option<String> {
+pub(crate) fn relative_link_path(agent: &Agent, link_path: &Path) -> Option<String> {
     if agent.scope != AgentScope::Project {
         return None;
     }
@@ -1604,7 +1643,7 @@ fn relative_link_path(agent: &Agent, link_path: &Path) -> Option<String> {
 
 /// 维护项目 `.git/info/exclude` 中的托管链接路径，避免写入的链接污染 git 状态；
 /// 支持普通仓库与 `.git` 为文件（worktree / submodule 的 gitdir 指针）的情况。
-fn update_project_exclude(
+pub(crate) fn update_project_exclude(
     project_root: &Path,
     add_paths: &[String],
     remove_paths: &[String],

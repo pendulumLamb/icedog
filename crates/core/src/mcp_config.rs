@@ -39,6 +39,9 @@ pub enum FileKind {
     TomlMcpServers,
     HermesYaml,
     DshProfiles,
+    /// One physical patch file. Cleanup must never fan a deletion out to
+    /// profiles in which the same server name may refer to another command.
+    DshProfile,
 }
 
 #[derive(Debug, Clone)]
@@ -107,7 +110,7 @@ pub fn read_entries(target: &NativeMcp) -> Result<Option<Map<String, Value>>> {
         }
         FileKind::TomlMcpServers => read_toml_entries(&target.path),
         FileKind::HermesYaml => read_hermes_entries(&target.path),
-        FileKind::DshProfiles => dsh_read_entries(target),
+        FileKind::DshProfiles | FileKind::DshProfile => dsh_read_entries(target),
     }
 }
 
@@ -124,7 +127,7 @@ pub fn write_entries(
         FileKind::ZCodeJson => write_zcode(&target.path, old, new),
         FileKind::TomlMcpServers => write_toml_entries(&target.path, old, new),
         FileKind::HermesYaml => write_hermes_entries(&target.path, new),
-        FileKind::DshProfiles => dsh_write_entries(target, old, new),
+        FileKind::DshProfiles | FileKind::DshProfile => dsh_write_entries(target, old, new),
     }
 }
 
@@ -160,6 +163,149 @@ fn json_servers_of(doc: &Value, path: &Path) -> Result<Map<String, Value>> {
             path.display()
         ))),
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SectionStatus {
+    Missing,
+    MissingServers,
+    Present,
+}
+
+/// Only valid documents are evidence of an absent section. Nulls, malformed
+/// objects and unreadable files must not turn into ownership records.
+pub(crate) fn section_status(path: &Path, kind: FileKind) -> Option<SectionStatus> {
+    use SectionStatus::*;
+    let present = |exists| if exists { Present } else { Missing };
+    match kind {
+        FileKind::JsonMcpServers | FileKind::OpenCodeJson | FileKind::ZCodeJson => {
+            let doc = if kind == FileKind::OpenCodeJson {
+                read_jsonc_value(path)
+            } else {
+                read_json_doc(path)
+            }
+            .ok()??;
+            let key = if kind == FileKind::JsonMcpServers {
+                "mcpServers"
+            } else {
+                "mcp"
+            };
+            let Some(mcp) = doc.get(key) else {
+                return Some(Missing);
+            };
+            let mcp = mcp.as_object()?;
+            if kind == FileKind::ZCodeJson {
+                let Some(servers) = mcp.get("servers") else {
+                    return Some(MissingServers);
+                };
+                servers.as_object()?;
+            }
+            Some(Present)
+        }
+        FileKind::TomlMcpServers => {
+            let text = read_text(path).ok()?;
+            let doc = toml_edit::Document::parse(&text).ok()?;
+            Some(present(doc.contains_key("mcp_servers")))
+        }
+        FileKind::HermesYaml => {
+            let text = read_text(path).ok()?;
+            if text.trim().is_empty() {
+                return Some(Missing);
+            }
+            let doc: serde_yaml::Value = serde_yaml::from_str(&text).ok()?;
+            Some(present(doc.as_mapping()?.contains_key("mcp_servers")))
+        }
+        FileKind::DshProfiles | FileKind::DshProfile => None, // A sequence of patches, not a keyed section.
+    }
+}
+
+fn remove_empty_json_property(parent: &CstObject, key: &str) -> Option<()> {
+    let prop = parent.get(key)?;
+    if !prop.object_value()?.properties().is_empty() {
+        return None;
+    }
+    prop.remove();
+    // Reject duplicate keys instead of exposing a second value.
+    parent.get(key).is_none().then_some(())
+}
+
+fn without_empty_section(raw: &str, kind: FileKind, own_parent: bool) -> Option<String> {
+    match kind {
+        FileKind::JsonMcpServers | FileKind::OpenCodeJson | FileKind::ZCodeJson => {
+            let root = CstRootNode::parse(raw, &ParseOptions::default()).ok()?;
+            let obj = root.object_value()?;
+            if kind == FileKind::ZCodeJson {
+                let mcp = obj.object_value("mcp")?;
+                remove_empty_json_property(&mcp, "servers")?;
+                if own_parent && mcp.properties().is_empty() {
+                    remove_empty_json_property(&obj, "mcp")?;
+                }
+            } else {
+                let key = if kind == FileKind::JsonMcpServers {
+                    "mcpServers"
+                } else {
+                    "mcp"
+                };
+                remove_empty_json_property(&obj, key)?;
+            }
+            let out = root.to_string();
+            // CST removal can consume adjacent comments. An empty property
+            // and its separator contain no slash, so reject any such change.
+            if raw.matches('/').count() != out.matches('/').count() {
+                return None;
+            }
+            if kind != FileKind::OpenCodeJson {
+                serde_json::from_str::<Value>(&out).ok()?;
+            }
+            Some(out)
+        }
+        FileKind::TomlMcpServers => {
+            let doc = toml_edit::Document::parse(raw).ok()?;
+            let table = doc.get("mcp_servers")?.as_table()?;
+            if !table.is_empty() {
+                return None;
+            }
+            remove_header(raw, table.span()?.start, "[mcp_servers]")
+        }
+        FileKind::HermesYaml => {
+            let doc: serde_yaml::Value = serde_yaml::from_str(raw).ok()?;
+            if !doc.get("mcp_servers")?.as_mapping()?.is_empty() {
+                return None;
+            }
+            remove_header(
+                raw,
+                find_yaml_section(raw, "mcp_servers")?.0,
+                "mcp_servers: {}",
+            )
+        }
+        FileKind::DshProfiles | FileKind::DshProfile => None,
+    }
+}
+
+// Remove exactly one generated line, preserving preceding and following
+// comments. An edited header, including a trailing comment, stays intact.
+fn remove_header(raw: &str, start: usize, header: &str) -> Option<String> {
+    let line = raw.get(start..)?.split_inclusive('\n').next()?;
+    if line.trim_end() != header {
+        return None;
+    }
+    let mut out = raw.to_owned();
+    out.replace_range(start..start + line.len(), "");
+    Some(out)
+}
+
+pub(crate) fn remove_empty_section(path: &Path, kind: FileKind, own_parent: bool) -> Result<()> {
+    let bytes = fs::read(path)?;
+    let Ok(raw) = std::str::from_utf8(&bytes) else {
+        return Ok(());
+    };
+    let body = raw.trim_start_matches('\u{feff}');
+    if let Some(out) = without_empty_section(body, kind, own_parent) {
+        let mut data = bytes[..raw.len() - body.len()].to_vec();
+        data.extend_from_slice(out.as_bytes());
+        atomic_write(path, &data)?;
+    }
+    Ok(())
 }
 
 /// Remove a JSON MCP file that only contains an empty `mcpServers` object.
@@ -641,6 +787,45 @@ fn dsh_profile_paths(root: &Path) -> Vec<PathBuf> {
     paths
 }
 
+/// Each target has independent ownership and conflict checks during cleanup.
+pub(crate) fn cleanup_targets(target: &NativeMcp) -> Vec<NativeMcp> {
+    if target.kind != FileKind::DshProfiles {
+        return vec![target.clone()];
+    }
+    let Some(root) = dsh_root(&target.path) else {
+        return vec![target.clone()];
+    };
+    dsh_profile_paths(root)
+        .into_iter()
+        .map(|path| NativeMcp {
+            path,
+            kind: FileKind::DshProfile,
+            style: target.style,
+        })
+        .collect()
+}
+
+/// State stores a single original per server and client. Only adopt if that
+/// record would recreate the original on every profile touched by apply.
+pub(crate) fn can_adopt_entry(target: &NativeMcp, key: &str, raw: &Value) -> Result<bool> {
+    if target.kind != FileKind::DshProfiles {
+        return Ok(true);
+    }
+    let managed = crate::adapters::mcp_key_for(key);
+    for profile in cleanup_targets(target) {
+        let Some(entries) = dsh_read_path(&profile.path)? else {
+            return Ok(false);
+        };
+        if dsh_servers(&entries)?.get(key) != Some(raw)
+            || dsh_find_key(&entries, &managed).is_some()
+            || !dsh_reproducible(&entries, key, raw)?
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 fn dsh_authoritative_path(root: &Path) -> PathBuf {
     for name in ["web", "desktop"] {
         let path = root.join("profiles").join(name).join("cordis.patch.yml");
@@ -710,15 +895,20 @@ fn dsh_plugin_entries(entries: &[serde_yaml::Value]) -> Vec<&serde_yaml::Value> 
 }
 
 fn dsh_read_entries(target: &NativeMcp) -> Result<Option<Map<String, Value>>> {
-    let Some(root) = dsh_root(&target.path) else {
-        return Ok(None);
+    let path = if target.kind == FileKind::DshProfile {
+        target.path.clone()
+    } else {
+        let Some(root) = dsh_root(&target.path) else {
+            return Ok(None);
+        };
+        dsh_authoritative_path(root)
     };
-    let path = dsh_authoritative_path(root);
-    let Some(entries) = dsh_read_path(&path)? else {
-        return Ok(None);
-    };
+    dsh_read_path(&path)?.as_deref().map(dsh_servers).transpose()
+}
+
+fn dsh_servers(entries: &[serde_yaml::Value]) -> Result<Map<String, Value>> {
     let mut out = Map::new();
-    for entry in dsh_plugin_entries(&entries) {
+    for entry in dsh_plugin_entries(entries) {
         let config = entry["config"].as_mapping();
         let Some(config) = config else { continue };
         let Some(name) = config
@@ -750,7 +940,7 @@ fn dsh_read_entries(target: &NativeMcp) -> Result<Option<Map<String, Value>>> {
             )));
         }
     }
-    Ok(Some(out))
+    Ok(out)
 }
 
 fn dsh_remove_at(entries: &mut Vec<serde_yaml::Value>, i: usize, j: Option<usize>) {
@@ -877,6 +1067,25 @@ fn dsh_upsert(entries: &mut Vec<serde_yaml::Value>, key: &str, spec: &Value) -> 
     Ok(())
 }
 
+// The normalized MCP entry omits patch-level options such as disabled and id.
+// Never destroy an original we cannot reconstruct, even if its command matches.
+fn dsh_reproducible(entries: &[serde_yaml::Value], key: &str, raw: &Value) -> Result<bool> {
+    let Some((i, _)) = dsh_find_key(entries, key) else {
+        return Ok(false);
+    };
+    let mut generated = Vec::new();
+    dsh_upsert(&mut generated, key, raw)?;
+    if entries[i] == generated[0] {
+        return Ok(true);
+    }
+    // v0.1.0 used the old product name in its self-registration plugin id.
+    if key == "icedog" {
+        generated[0]["insert"][0]["id"] = serde_yaml::Value::String("icedog-mcp-icedog".into());
+        return Ok(entries[i] == generated[0]);
+    }
+    Ok(false)
+}
+
 /// DeepSeek Harness 的 MCP 以插件条目形式写在 `cordis.patch.yml` 中；
 /// 写入时只按 `serverName` 增删改 icydog 托管条目，并同步已有 profile 文件。
 fn dsh_write_entries(
@@ -884,12 +1093,12 @@ fn dsh_write_entries(
     old: Option<&Map<String, Value>>,
     new: &Map<String, Value>,
 ) -> Result<()> {
-    let Some(root) = dsh_root(&target.path) else {
+    if dsh_root(&target.path).is_none() {
         return Err(msg(format!(
             "invalid DeepSeek Harness config path: {}",
             target.path.display()
         )));
-    };
+    }
     let old_map = old.cloned().unwrap_or_default();
     let removed: Vec<&String> = old_map
         .keys()
@@ -908,27 +1117,54 @@ fn dsh_write_entries(
             return Err(msg("DeepSeek Harness does not support SSE MCP servers"));
         }
     }
-    // shortcut: rewriting a plugin patch reserializes the whole YAML file, so
-    // comments and YAML anchors in other patch entries are lost; upgrade to
-    // entry-span splicing like cc-switch's dsh_config if users report it.
-    for profile in dsh_profile_paths(root) {
-        let mut entries = dsh_read_path(&profile)?.unwrap_or_default();
+    // Preflight all profiles before replacing even the first one. The old
+    // map is a single profile's view, never proof about another profile.
+    let mut writes = Vec::new();
+    for profile in cleanup_targets(target) {
+        let path = profile.path;
+        let mut entries = dsh_read_path(&path)?.unwrap_or_default();
+        let current = dsh_servers(&entries)?;
         let mut modified = false;
-        for key in &removed {
-            if let Some((i, j)) = dsh_find_key(&entries, key) {
+        for &key in &removed {
+            if current.get(key) == old_map.get(key)
+                && dsh_reproducible(&entries, key, &old_map[key])?
+                && let Some((i, j)) = dsh_find_key(&entries, key)
+            {
                 dsh_remove_at(&mut entries, i, j);
                 modified = true;
+            } else if changed.iter().any(|(name, _)| **name == crate::adapters::mcp_key_for(key)) {
+                return Err(msg(format!(
+                    "DeepSeek Harness original changed in {}",
+                    path.display()
+                )));
             }
         }
-        for (key, value) in &changed {
+        for &(key, value) in &changed {
+            if current.get(key) == Some(value) {
+                continue;
+            }
+            if dsh_find_key(&entries, key).is_some()
+                && (!old_map.contains_key(key)
+                    || current.get(key) != old_map.get(key)
+                    || !dsh_reproducible(&entries, key, &old_map[key])?)
+            {
+                return Err(msg(format!(
+                    "conflicting DeepSeek Harness server {key} in {}",
+                    path.display()
+                )));
+            }
             dsh_upsert(&mut entries, key, value)?;
             modified = true;
         }
         if modified {
+            // As elsewhere in this adapter, serialization drops YAML comments.
             let text = serde_yaml::to_string(&serde_yaml::Value::Sequence(entries))
                 .map_err(|e| msg(format!("failed to write DeepSeek Harness profile: {e}")))?;
-            write_file(&profile, text.as_bytes())?;
+            writes.push((path, text));
         }
+    }
+    for (path, text) in writes {
+        write_file(&path, text.as_bytes())?;
     }
     Ok(())
 }
@@ -1480,6 +1716,106 @@ mod tests {
         assert!(stored.get("enabled").is_none());
         assert!(doc["mcp"].get("icydog-demo").is_none());
         assert_eq!(read_entries(&v2).unwrap().unwrap(), new);
+    }
+
+    #[test]
+    fn dsh_cleanup_reads_and_writes_only_the_selected_profile() {
+        let tmp = tempfile::tempdir().unwrap();
+        let target = NativeMcp {
+            path: tmp.path().join("profiles/web/cordis.patch.yml"),
+            kind: FileKind::DshProfiles,
+            style: EntryStyle::Dsh,
+        };
+        for name in ["headless", "acp"] {
+            let path = tmp.path().join("profiles").join(name).join("cordis.patch.yml");
+            write_file(&path, b"[]").unwrap();
+        }
+        let profiles = cleanup_targets(&target);
+        assert_eq!(profiles.len(), 4);
+        let mut managed = Map::new();
+        managed.insert("icydog".into(), json!({"type":"stdio","command":"app","args":["mcp"]}));
+        let mut user = managed.clone();
+        user.get_mut("icydog").unwrap()["env"] = json!({"KEEP":"yes"});
+        write_entries(&target, None, &managed).unwrap();
+        write_entries(&profiles[1], Some(&managed), &user).unwrap();
+        let untouched = fs::read(&profiles[1].path).unwrap();
+        for profile in &profiles {
+            let old = read_entries(profile).unwrap().unwrap();
+            if old == managed {
+                write_entries(profile, Some(&old), &Map::new()).unwrap();
+            }
+        }
+        assert_eq!(fs::read(&profiles[1].path).unwrap(), untouched);
+        for (i, profile) in profiles.iter().enumerate() {
+            let old = read_entries(profile).unwrap().unwrap();
+            if i == 1 {
+                assert_eq!(old, user);
+            } else {
+                assert!(old.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn dsh_aggregate_writes_preflight_secondary_conflicts_and_preserve_edits() {
+        let tmp = tempfile::tempdir().unwrap();
+        let target = NativeMcp {
+            path: tmp.path().join("profiles/web/cordis.patch.yml"),
+            kind: FileKind::DshProfiles,
+            style: EntryStyle::Dsh,
+        };
+        let profiles = cleanup_targets(&target);
+        let mut user = Map::new();
+        user.insert("icydog-demo".into(), json!({"type":"stdio","command":"custom"}));
+        let mut managed = Map::new();
+        managed.insert("icydog-demo".into(), json!({"type":"stdio","command":"app"}));
+        write_entries(&profiles[1], None, &user).unwrap();
+        write_file(&profiles[0].path, b"[]").unwrap();
+        let untouched = fs::read(&profiles[1].path).unwrap();
+        assert!(write_entries(&target, None, &managed).is_err());
+        assert_eq!(fs::read(&profiles[0].path).unwrap(), b"[]");
+        write_entries(&profiles[0], None, &managed).unwrap();
+        let mut updated = managed.clone();
+        updated.get_mut("icydog-demo").unwrap()["command"] = json!("new");
+        assert!(write_entries(&target, Some(&managed), &updated).is_err());
+        assert_eq!(read_entries(&target).unwrap().unwrap(), managed);
+        write_entries(&target, Some(&managed), &Map::new()).unwrap();
+        assert!(read_entries(&target).unwrap().unwrap().is_empty());
+        assert_eq!(fs::read(&profiles[1].path).unwrap(), untouched);
+    }
+
+    #[test]
+    fn dsh_adoption_requires_matching_originals_and_free_destination_in_every_profile() {
+        let tmp = tempfile::tempdir().unwrap();
+        let target = NativeMcp {
+            path: tmp.path().join("profiles/web/cordis.patch.yml"),
+            kind: FileKind::DshProfiles,
+            style: EntryStyle::Dsh,
+        };
+        let profiles = cleanup_targets(&target);
+        let raw = json!({"type":"stdio","command":"demo"});
+        let mut original = Map::new();
+        original.insert("demo".into(), raw.clone());
+        write_entries(&profiles[0], None, &original).unwrap();
+        assert!(!can_adopt_entry(&target, "demo", &raw).unwrap());
+        write_entries(&profiles[1], None, &original).unwrap();
+        assert!(can_adopt_entry(&target, "demo", &raw).unwrap());
+        let mut occupied = original.clone();
+        occupied.insert("icydog-demo".into(), raw.clone());
+        write_entries(&profiles[1], Some(&original), &occupied).unwrap();
+        assert!(!can_adopt_entry(&target, "demo", &raw).unwrap());
+        let mut different = original.clone();
+        different.get_mut("demo").unwrap()["command"] = json!("other");
+        write_entries(&profiles[1], Some(&occupied), &different).unwrap();
+        assert!(!can_adopt_entry(&target, "demo", &raw).unwrap());
+        let mut plugin = Vec::new();
+        dsh_upsert(&mut plugin, "demo", &raw).unwrap();
+        plugin[0]["insert"][0]["disabled"] = serde_yaml::Value::Bool(true);
+        let text = serde_yaml::to_string(&plugin).unwrap();
+        write_file(&profiles[1].path, text.as_bytes()).unwrap();
+        assert!(!can_adopt_entry(&target, "demo", &raw).unwrap());
+        write_entries(&profiles[1], Some(&original), &Map::new()).unwrap();
+        assert_eq!(fs::read_to_string(&profiles[1].path).unwrap(), text);
     }
 
     #[test]

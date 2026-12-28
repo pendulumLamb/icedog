@@ -1752,7 +1752,7 @@ configs = ["demo-default"]
     assert_eq!(agent.status, "ok");
 
     let saved = fs::read_to_string(env.paths.state_file()).unwrap();
-    assert!(saved.contains("schema_version = 4"));
+    assert!(saved.contains(&format!("schema_version = {}", icydog_core::model::SCHEMA_VERSION)));
     assert!(!saved.contains("claude-code:project"));
     assert!(!saved.contains("kimi-code:project"));
 }
@@ -2787,6 +2787,13 @@ fn claude_plugins_list_and_toggle_native_config() {
 
     let err = ops::set_agent_plugin_enabled(&env, "claude-code:global", "missing@m", false).unwrap_err();
     assert!(err.to_string().contains("plugin not found: missing@m"), "{err}");
+    ops::prepare_uninstall(&env).unwrap();
+    let restored = ops::agent_plugins(&env, "claude-code:global").unwrap();
+    assert!(!restored.plugins[0].enabled);
+    let after: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join("settings.json")).unwrap()).unwrap();
+    assert_eq!(after["model"], "opus");
+    assert_eq!(after["enabledPlugins"]["other@m"], true);
 
     // Project agents and clients without a plugin registry are unsupported.
     let project = tmp.path().join("project");
@@ -3254,4 +3261,307 @@ fn self_registration_preserves_extra_fields_for_same_command() {
     assert_eq!(fs::read_to_string(&file).unwrap(), user);
     ops::restore_all(&env).unwrap();
     assert_eq!(fs::read_to_string(file).unwrap(), user);
+}
+
+#[test]
+fn refresh_never_imports_abandoned_icedog_registration() {
+    let (_tmp, env) = make_env();
+    fs::create_dir_all(env.real_home.join(".claude")).unwrap();
+    let path = env.home.join(".claude.json");
+    let command = env.home.join("icedog/icedog-desktop.exe");
+    let old = serde_json::json!({"command": command, "args":["mcp"]});
+    let native = serde_json::json!({"mcpServers":{"icedog":old},"keep":42});
+    fs::write(&path, native.to_string()).unwrap();
+    let graph = ops::refresh_agents_with(&env, &offline).unwrap();
+    assert!(!graph.packages.iter().any(|p| p.name == "icedog"));
+    let restored: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(restored["keep"], 42);
+    assert_eq!(restored["mcpServers"], serde_json::json!({}));
+    // No automatic removal of a live server or a user-edited entry.
+    fs::create_dir_all(command.parent().unwrap()).unwrap();
+    fs::write(&command, []).unwrap();
+    fs::write(&path, native.to_string()).unwrap();
+    ops::refresh_agents_with(&env, &offline).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), native.to_string());
+    fs::remove_file(command).unwrap();
+    let mut edited = native.clone();
+    edited["mcpServers"]["icedog"]["env"] = serde_json::json!({"KEEP":"1"});
+    fs::write(&path, edited.to_string()).unwrap();
+    ops::refresh_agents_with(&env, &offline).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), edited.to_string());
+}
+
+#[test]
+fn missing_absolute_mcp_executable_is_not_healthy() {
+    let (_tmp, env) = make_env();
+    fs::create_dir_all(env.real_home.join(".claude")).unwrap();
+    let path = env.home.join(".claude.json");
+    let command = env.home.join("gone.exe");
+    let doc = serde_json::json!({"mcpServers":{"missing":{"command":command}}});
+    fs::write(&path, doc.to_string()).unwrap();
+    let graph = ops::refresh_agents_with(&env, &offline).unwrap();
+    assert_eq!(graph.agents[0].status, "missing");
+    assert!(
+        ops::doctor(&env, false)
+            .unwrap()
+            .diagnostics
+            .iter()
+            .any(|item| item.message.contains("icydog-missing"))
+    );
+    fs::write(command, []).unwrap();
+    assert_eq!(ops::get_graph(&env).unwrap().agents[0].status, "ok");
+}
+
+#[test]
+fn upgrade_retires_v4_icedog_from_five_clients_once() {
+    use icydog_core::{adapters, model::PackageSource, state, store};
+    let (tmp, env) = make_env();
+    let clients = [
+        "kimi-code",
+        "claude-code",
+        "gemini-cli",
+        "antigravity",
+        "zcode",
+    ];
+    for root in [".kimi-code", ".claude", ".gemini/config", ".zcode"] {
+        fs::create_dir_all(env.real_home.join(root)).unwrap();
+    }
+    fs::write(env.real_home.join(".gemini/init"), []).unwrap();
+    let src = tmp.path().join("old");
+    fs::create_dir(&src).unwrap();
+    let cmd = tmp.path().join("icedog/icedog-desktop.exe");
+    let text = format!(
+        "command = {}\nargs = [\"mcp\"]\n",
+        serde_json::to_string(&cmd).unwrap()
+    );
+    fs::write(src.join("mcp.toml"), text).unwrap();
+    ops::import_package(&env, &src.to_string_lossy(), Some("icedog".into()), None).unwrap();
+    for client in clients {
+        ops::bind_agent_config(&env, &format!("{client}:global"), "icedog").unwrap();
+        let file = adapters::global_mcp_config_path(&env, client).unwrap();
+        assert!(fs::read_to_string(file).unwrap().contains("icydog-icedog"));
+    }
+    let mut v4 = ops::get_state(&env).unwrap();
+    v4.schema_version = 4;
+    v4.created_paths.clear();
+    v4.packages.get_mut("icedog").unwrap().source = PackageSource::Local {
+        path: store::path_string(&env.home.join(".kimi-code/mcp.json")),
+    };
+    state::save_state_to(&env.paths, &v4).unwrap();
+    let exe = tmp.path().join("icydog/icydog-desktop.exe");
+    ops::auto_register_self_mcp(&env, &exe);
+    let graph = ops::get_graph(&env).unwrap();
+    assert!(!graph.packages.iter().any(|p| p.name == "icedog"));
+    assert!(!graph.configs.iter().any(|c| c.name == "icedog"));
+    for client in clients {
+        let path = adapters::global_mcp_config_path(&env, client).unwrap();
+        let raw = fs::read_to_string(path).unwrap();
+        assert!(!raw.contains("icedog"), "{client}: {raw}");
+        assert!(raw.contains("icydog-desktop.exe"));
+    }
+    ops::refresh_agents_with(&env, &offline).unwrap();
+    ops::prepare_uninstall(&env).unwrap();
+    for client in clients {
+        let path = adapters::global_mcp_config_path(&env, client).unwrap();
+        let raw = fs::read_to_string(path).unwrap();
+        assert!(
+            !raw.contains("icedog") && !raw.contains("icydog"),
+            "{client}: {raw}"
+        );
+    }
+}
+
+#[test]
+fn uninstall_restores_originals_cleans_distributions_and_stays_clean() {
+    use icydog_core::{state, store};
+    let (tmp, env) = make_env();
+    let original = env.home.join(".claude/skills/design");
+    write_skill(&original, "design");
+    fs::write(original.join("notes"), "my notes").unwrap();
+    let file = env.home.join(".claude.json");
+    let raw = serde_json::json!({"theme":"dark","mcpServers":{
+        "local":{"command":"npx","args":["tool"],"env":{"SAMPLE":"keep"}},
+        "icydog-user":{"command":"user-script"}
+    }});
+    fs::write(&file, raw.to_string()).unwrap();
+    fs::create_dir_all(env.real_home.join(".claude")).unwrap();
+    let project = tmp.path().join("中文项目");
+    fs::create_dir_all(project.join(".git/info")).unwrap();
+    let exclude = project.join(".git/info/exclude");
+    fs::write(&exclude, "# user rule\n/dist\n").unwrap();
+    let profile = env.real_home.join(".codex/config.toml");
+    fs::create_dir_all(profile.parent().unwrap()).unwrap();
+    let key = store::path_string(&project.canonicalize().unwrap());
+    let trust = format!(
+        "[projects.{}]\ntrust_level = \"trusted\"\n",
+        serde_json::to_string(&key).unwrap()
+    );
+    fs::write(&profile, &trust).unwrap();
+    let exe = tmp.path().join("icydog-desktop.exe");
+    ops::auto_register_self_mcp(&env, &exe);
+    ops::refresh_agents_with(&env, &offline).unwrap();
+    assert!(fs::read_to_string(&file).unwrap().contains("icydog-local"));
+    let src = tmp.path().join("added");
+    write_mcp(&src, "added");
+    ops::import_package(&env, &src.to_string_lossy(), Some("added".into()), None).unwrap();
+    ops::bind_agent_config(&env, "claude-code:global", "added").unwrap();
+    ops::bind_agent_config(&env, "codex:global", "design-default").unwrap();
+    for cfg in ["icydog", "local", "added", "design-default"] {
+        ops::connect_config_to_project(&env, cfg, &key).unwrap();
+    }
+    let config = project.join(".codex/config.toml");
+    assert!(
+        fs::read_to_string(&config)
+            .unwrap()
+            .contains("icydog-added")
+    );
+    assert!(project.join(".agents/skills/design/SKILL.md").is_file());
+    assert!(fs::read_to_string(&exclude).unwrap().contains("# icydog:"));
+    // Even after project trust is revoked, our own distributions must go.
+    fs::write(&profile, trust.replace("trusted", "untrusted")).unwrap();
+    ops::prepare_uninstall(&env).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&fs::read(&file).unwrap()).unwrap(),
+        raw
+    );
+    assert!(!original.is_symlink());
+    assert_eq!(
+        fs::read_to_string(original.join("notes")).unwrap(),
+        "my notes"
+    );
+    assert!(!env.home.join(".codex/skills/design").exists());
+    assert!(!project.join(".agents").exists());
+    assert!(!project.join(".codex").exists());
+    assert_eq!(
+        fs::read_to_string(&exclude).unwrap(),
+        "# user rule\n/dist\n"
+    );
+    assert!(fs::read_to_string(&profile).unwrap().contains("untrusted"));
+    let after = state::load_state_from(&env.paths).unwrap();
+    assert!(after.uninstall_prepared);
+    assert!(after.packages.is_empty() && after.configs.is_empty() && after.agents.is_empty());
+    assert!(!env.paths.store_dir().exists());
+    ops::prepare_uninstall(&env).unwrap();
+    ops::auto_register_self_mcp(&env, &exe);
+    let graph = ops::get_graph(&env).unwrap();
+    assert!(graph.packages.is_empty() && graph.configs.is_empty());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&fs::read(&file).unwrap()).unwrap(),
+        raw
+    );
+    let backups: Vec<_> = fs::read_dir(&env.paths.root)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("uninstalled-"))
+        .collect();
+    assert_eq!(backups.len(), 1);
+    assert!(backups[0].path().join("store/added/mcp.toml").is_file());
+    assert!(
+        backups[0]
+            .path()
+            .join("original-skills/claude-code/design/notes")
+            .is_file()
+    );
+    ops::ensure_self_mcp_package(&env, &exe).unwrap();
+    assert!(!ops::get_state(&env).unwrap().uninstall_prepared);
+    assert_eq!(ops::get_graph(&env).unwrap().packages.len(), 1);
+}
+
+#[test]
+fn uninstall_conflict_leaves_recovery_data_and_manual_edits_for_retry() {
+    let (_tmp, env) = make_env();
+    fs::create_dir_all(env.real_home.join(".claude")).unwrap();
+    let file = env.home.join(".claude.json");
+    let source = serde_json::json!({"mcpServers":{"local":{"command":"original"}}});
+    fs::write(&file, source.to_string()).unwrap();
+    ops::refresh_agents_with(&env, &offline).unwrap();
+    let mut doc: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    doc["mcpServers"]["local"] = serde_json::json!({"command":"user"});
+    fs::write(&file, doc.to_string()).unwrap();
+    assert!(ops::prepare_uninstall(&env).is_err());
+    ops::auto_register_self_mcp(&env, &env.home.join("icydog-desktop.exe"));
+    assert_eq!(fs::read_to_string(&file).unwrap(), doc.to_string());
+    let state = ops::get_state(&env).unwrap();
+    assert!(state.uninstall_prepared && !state.adopted_mcps.is_empty());
+    assert!(env.paths.store_dir().join("local/mcp.toml").exists());
+    doc["mcpServers"].as_object_mut().unwrap().remove("local");
+    doc["mcpServers"]["icydog-local"]["command"] = "manual-edit".into();
+    fs::write(&file, doc.to_string()).unwrap();
+    ops::prepare_uninstall(&env).unwrap();
+    let restored: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    assert_eq!(restored["mcpServers"]["local"]["command"], "original");
+    assert_eq!(
+        restored["mcpServers"]["icydog-local"]["command"],
+        "manual-edit"
+    );
+}
+
+#[test]
+fn interrupted_archive_resumes_without_touching_clients_again() {
+    use icydog_core::{model::State, state};
+    let (_tmp, env) = make_env();
+    let dest = env.paths.root.join("uninstalled-1234");
+    fs::create_dir_all(&dest).unwrap();
+    fs::write(dest.join("state.toml"), "schema_version = 4").unwrap();
+    fs::create_dir_all(env.paths.store_dir()).unwrap();
+    fs::write(env.paths.store_dir().join("snapshot"), "backup").unwrap();
+    let marker = State {
+        uninstall_prepared: true,
+        pending_archive: Some(1234),
+        ..Default::default()
+    };
+    state::save_state_to(&env.paths, &marker).unwrap();
+    let file = env.home.join(".claude.json");
+    fs::write(&file, "user edits after native cleanup").unwrap();
+    ops::prepare_uninstall(&env).unwrap();
+    assert_eq!(
+        fs::read_to_string(dest.join("store/snapshot")).unwrap(),
+        "backup"
+    );
+    assert_eq!(
+        fs::read_to_string(file).unwrap(),
+        "user edits after native cleanup"
+    );
+    assert!(
+        state::load_state_from(&env.paths)
+            .unwrap()
+            .pending_archive
+            .is_none()
+    );
+}
+
+#[test]
+fn uninstall_verifies_each_dsh_profile_independently() {
+    // macOS temp paths can pass through /var -> /private/var. Use the
+    // physical fixture root, just as the artifact ownership tests do.
+    let tmp = tempfile::tempdir().unwrap();
+    let root = icydog_core::store::path_string(&tmp.path().canonicalize().unwrap());
+    let env = AdapterEnv::for_test(std::path::Path::new(&root));
+    fs::create_dir_all(env.real_home.join(".dsh")).unwrap();
+    let profile = |name: &str| {
+        env.home
+            .join(".dsh/profiles")
+            .join(name)
+            .join("cordis.patch.yml")
+    };
+    let exe = env.home.join("icydog-desktop.exe");
+    ops::ensure_self_mcp_package(&env, &exe).unwrap();
+    let web = profile("web");
+    let desktop = profile("desktop");
+    let template = fs::read_to_string(&desktop).unwrap();
+    assert!(template.contains("icydog-desktop.exe"));
+    let edited = template.replace("icydog-desktop.exe", "user-command.exe");
+    fs::write(&desktop, &edited).unwrap();
+    let acp = profile("acp");
+    fs::create_dir_all(acp.parent().unwrap()).unwrap();
+    fs::write(&acp, &template).unwrap();
+    fs::write(&web, "[]\n").unwrap();
+    ops::prepare_uninstall(&env).unwrap();
+    assert_eq!(fs::read_to_string(&desktop).unwrap(), edited);
+    assert!(
+        !fs::read_to_string(&acp)
+            .unwrap()
+            .contains("icydog-desktop.exe")
+    );
+    assert!(!web.exists());
 }

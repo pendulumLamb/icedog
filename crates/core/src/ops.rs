@@ -1,5 +1,6 @@
 use crate::adapters::{self, AdapterEnv};
 use crate::classify;
+use crate::{artifacts, legacy, mcp_config, uninstall};
 use crate::error::{CoreError, Result};
 use crate::model::*;
 use crate::plugins;
@@ -134,9 +135,10 @@ fn apply_to_report(
 
 fn apply_all_state(
     env: &AdapterEnv,
-    state: &State,
+    state: &mut State,
     previous_self: Option<&serde_json::Value>,
-) -> ApplyReport {
+) -> Result<ApplyReport> {
+    let missing = artifacts::absent(env, state.agents.values());
     let mut report = ApplyReport {
         changed: Vec::new(),
         errors: Vec::new(),
@@ -154,7 +156,8 @@ fn apply_all_state(
     for error in &report.errors {
         tracing::warn!("apply error: {error}");
     }
-    report
+    artifacts::remember(env, state, missing)?;
+    Ok(report)
 }
 
 /// 保存 state 后按需 apply：调用方必须持有 state 锁，保证“保存 + 写入 Agent 产物”原子串行。
@@ -172,7 +175,7 @@ fn save_and_apply_with_previous_self(
     state::save_state_to(&env.paths, state)?;
     state.apply_errors.clear();
     if auto_apply {
-        state.apply_errors = apply_all_state(env, state, previous_self).errors;
+        state.apply_errors = apply_all_state(env, state, previous_self)?.errors;
     }
     Ok(())
 }
@@ -208,8 +211,8 @@ pub fn agent_plugins(env: &AdapterEnv, agent_id: &str) -> Result<plugins::AgentP
     plugins::list(env, agent)
 }
 
-/// Toggle a plugin in the agent's own config files, same effect as doing it
-/// inside the agent. Does not touch icydog state.
+/// Only track actual changes. Save before writing so cleanup can recover
+/// the previous toggle even if the client write is interrupted.
 pub fn set_agent_plugin_enabled(
     env: &AdapterEnv,
     agent_id: &str,
@@ -222,7 +225,25 @@ pub fn set_agent_plugin_enabled(
             .agents
             .get(agent_id)
             .ok_or_else(|| CoreError::msg(format!("agent not found: {agent_id}")))?;
-        plugins::set_enabled(env, agent, plugin_id, enabled)
+        let previous = plugins::list(env, agent)?.plugins.into_iter()
+            .find(|plugin| plugin.id == plugin_id)
+            .map(|plugin| plugin.enabled);
+        if let Some(before) = previous.filter(|before| *before != enabled) {
+            state.original_plugins.entry(agent.client.clone()).or_default()
+                .entry(plugin_id.to_owned()).or_insert(before);
+            state::save_state_to(&env.paths, state)?;
+        }
+        let updated = plugins::set_enabled(env, agent, plugin_id, enabled)?;
+        if let Some(saved) = state.original_plugins.get_mut(&agent.client)
+            && saved.get(plugin_id) == Some(&enabled)
+        {
+            saved.remove(plugin_id);
+            if saved.is_empty() {
+                state.original_plugins.remove(&agent.client);
+            }
+            state::save_state_to(&env.paths, state)?;
+        }
+        Ok(updated)
     })
 }
 
@@ -239,6 +260,7 @@ pub fn refresh_agents(env: &AdapterEnv) -> Result<GraphSnapshot> {
 /// Same as [`refresh_agents`] with an injected HTTP fetcher for tests.
 pub fn refresh_agents_with(env: &AdapterEnv, fetch: classify::Fetch) -> Result<GraphSnapshot> {
     let state = state::with_state_lock(&env.paths, |state| {
+        legacy::retire(env, state)?;
         let packages_before = state.packages.len();
         for client in adapters::detect_global_clients(env) {
             state.ignored_agents.remove(&format!("{client}:global"));
@@ -369,11 +391,31 @@ fn adopt_skill_group(
     if staged.commit_into(&dest).is_err() {
         return;
     }
+    // Keep originals independent of package updates. Write recovery metadata
+    // before moving the directory. A failed rename (including across volumes)
+    // leaves the user's original in place instead of deleting it.
+    let client = state.agents[agent_id].client.clone();
+    let backup = env.paths.root.join("original-skills").join(&client);
     let mut removed = 0usize;
-    for (_, path) in &group.items {
-        if fs::remove_dir_all(path).is_ok() {
-            removed += 1;
+    for (name, path) in &group.items {
+        let original = backup.join(name);
+        if store::validate_package_name(name).is_err()
+            || fs::create_dir_all(&backup).is_err()
+            || fs::symlink_metadata(&original).is_ok()
+            || state.adopted_skills.get(&client).is_some_and(|m| m.contains_key(name))
+        {
+            continue;
         }
+        state.adopted_skills.entry(client.clone()).or_default()
+            .insert(name.clone(), package_name.to_owned());
+        if state::save_state_to(&env.paths, state).is_err()
+            || fs::rename(path, &original).is_err()
+        {
+            state.adopted_skills.get_mut(&client).unwrap().remove(name);
+            tracing::warn!("refresh: could not preserve original skill {name} for {client}");
+            continue;
+        }
+        removed += 1;
     }
     if removed == 0 {
         let _ = fs::remove_dir_all(&dest);
@@ -420,6 +462,48 @@ fn enabled_config_for(state: &State, package: &str) -> Option<String> {
         .map(|(name, _)| name.clone())
 }
 
+/// A parsed manifest may lose client-specific options. Keep the original
+/// native entry per client and persist it before rewriting the key.
+fn take_over_mcp(
+    env: &AdapterEnv,
+    state: &mut State,
+    client: &str,
+    name: &str,
+    entry: &serde_json::Value,
+) -> Result<()> {
+    let target = adapters::global_mcp_target(env, client)?;
+    let old = mcp_config::read_entries(&target)?.unwrap_or_default();
+    let key = adapters::mcp_key_for(name);
+    let raw = old.get(name).ok_or_else(|| CoreError::msg("MCP changed during refresh"))?;
+    let expected = mcp_config::render_entry(target.style, &key, entry)?;
+    if mcp_config::parse_entry(target.style, raw) != *entry
+        || old.contains_key(&key)
+        || !mcp_config::can_adopt_entry(&target, name, raw)?
+    {
+        return Err(CoreError::msg("MCP changed or target already exists"));
+    }
+    let saved = serde_json::to_string(raw)?;
+    let origins: Vec<_> = mcp_config::cleanup_targets(&target).iter()
+        .map(|native| adapters::mcp_origin_key(client, native))
+        .collect();
+    if origins.iter().any(|origin| state.adopted_mcps.get(origin)
+        .and_then(|map| map.get(name)).is_some_and(|v| v != &saved))
+    {
+        return Err(CoreError::msg("MCP original has been edited"));
+    }
+    for origin in origins {
+        state.adopted_mcps.entry(origin).or_default().insert(name.to_owned(), saved.clone());
+    }
+    state::save_state_to(&env.paths, state)?;
+    if mcp_config::read_entries(&target)?.as_ref() != Some(&old) {
+        return Err(CoreError::msg("MCP changed during refresh"));
+    }
+    let mut next = old.clone();
+    next.remove(name);
+    next.insert(key, expected);
+    mcp_config::write_entries(&target, Some(&old), &next)
+}
+
 /// Adopt another client's raw entry for a package that is already managed:
 /// only when it is the same MCP server, then reuse or bind an enabled config.
 fn adopt_existing_mcp_for_client(
@@ -463,7 +547,7 @@ fn adopt_existing_mcp_for_client(
             None => return Ok(()),
         },
     };
-    adapters::remove_global_mcp_entry(env, client, name)?;
+    take_over_mcp(env, state, client, name, entry)?;
     if let Some(config_name) = bind_config
         && let Some(agent) = state.agents.get_mut(agent_id)
     {
@@ -548,7 +632,7 @@ fn adopt_new_mcp(
             return Err(err);
         }
     };
-    if let Err(err) = adapters::remove_global_mcp_entry(env, client, name) {
+    if let Err(err) = take_over_mcp(env, state, client, name, entry) {
         let _ = fs::remove_dir_all(&dest);
         return Err(err);
     }
@@ -1233,6 +1317,7 @@ pub fn delete_package(env: &AdapterEnv, package: &str) -> Result<GraphSnapshot> 
             )));
         }
         state.packages.remove(package);
+        state.legacy_packages.remove(package);
         state::save_state_to(&env.paths, state)?;
         let dir = env.paths.store_dir().join(package);
         if dir.is_dir() {
@@ -1441,11 +1526,11 @@ pub fn connect_config_to_project(
 }
 
 /// 手动 apply：持锁读取最新 state 后应用，避免与同时进行的写操作（save_and_apply）
-/// 交错改写用户配置；apply 自身不改 state，但要与 save_and_apply 串行。
+/// 交错改写用户配置，并记录本次创建的客户端路径以供卸载清理。
 pub fn apply_all(env: &AdapterEnv) -> Result<ApplyReport> {
     state::with_state_lock(&env.paths, |state| {
         ensure_detected_agents(env, state);
-        Ok(apply_all_state(env, state, None))
+        apply_all_state(env, state, None)
     })
 }
 
@@ -1460,7 +1545,9 @@ pub fn apply_agent_by_id(env: &AdapterEnv, agent_id: &str) -> Result<ApplyReport
             changed: Vec::new(),
             errors: Vec::new(),
         };
+        let missing = artifacts::absent(env, std::iter::once(agent));
         apply_to_report(env, state, agent_id, agent, None, &mut report);
+        artifacts::remember(env, state, missing)?;
         Ok(report)
     })
 }
@@ -1515,6 +1602,17 @@ pub fn self_mcp_status(env: &AdapterEnv, command: &Path) -> Vec<adapters::SelfMc
 /// Idempotent; agents that have an unmanaged `icydog` entry with a different
 /// command are left untouched and reported as conflicts.
 pub fn ensure_self_mcp_package(env: &AdapterEnv, command: &Path) -> Result<()> {
+    ensure_self_mcp_package_inner(env, command, false)
+}
+
+/// Starting the desktop after cleanup must not put the MCP entries back.
+pub fn auto_register_self_mcp(env: &AdapterEnv, command: &Path) {
+    if let Err(err) = ensure_self_mcp_package_inner(env, command, true) {
+        tracing::warn!("automatic self mcp registration failed: {err}");
+    }
+}
+
+fn ensure_self_mcp_package_inner(env: &AdapterEnv, command: &Path, automatic: bool) -> Result<()> {
     let command_str = store::path_string(command);
     let manifest = serde_json::json!({ "command": command_str, "args": ["mcp"] });
     let mut table = toml::value::Table::new();
@@ -1526,6 +1624,11 @@ pub fn ensure_self_mcp_package(env: &AdapterEnv, command: &Path) -> Result<()> {
     let text = toml::to_string_pretty(&toml::Value::Table(table))
         .map_err(|err| CoreError::msg(err.to_string()))?;
     state::with_state_lock(&env.paths, |state| {
+        if automatic && state.uninstall_prepared {
+            return Ok(());
+        }
+        legacy::retire(env, state)?;
+        state.uninstall_prepared = false;
         ensure_detected_agents(env, state);
         if state
             .packages
@@ -1606,14 +1709,9 @@ pub fn ensure_self_mcp_package(env: &AdapterEnv, command: &Path) -> Result<()> {
         }
         let previous = previous.as_ref().filter(|_| had_package && needs_write);
         save_and_apply_with_previous_self(env, state, true, previous)?;
+        tracing::info!("ensured self mcp package {} at {}", adapters::SELF_MCP_PACKAGE, command_str);
         Ok(())
-    })?;
-    tracing::info!(
-        "ensured self mcp package {} at {}",
-        adapters::SELF_MCP_PACKAGE,
-        command_str
-    );
-    Ok(())
+    })
 }
 
 /// Ensure icydog's own MCP package is created and bound, then report each
@@ -1639,11 +1737,40 @@ pub fn register_self_mcp(env: &AdapterEnv, command: &Path) -> Vec<adapters::Self
     statuses
 }
 
-/// 还原所有 Agent 配置（建议在卸载 icydog 前执行）：
+/// Stop automatic registration before the first native write. On failure the
+/// original bindings and recovery records stay on disk for a safe retry.
+pub fn prepare_uninstall(env: &AdapterEnv) -> Result<()> {
+    if !env.paths.state_file().try_exists()? {
+        return Ok(());
+    }
+    state::with_state_lock(&env.paths, |state| {
+        if state.uninstall_prepared
+            && state.packages.is_empty()
+            && state.configs.is_empty()
+            && state.agents.is_empty()
+            && state.created_paths.is_empty()
+            && state.created_sections.is_empty()
+            && state.original_plugins.is_empty()
+            && state.adopted_mcps.is_empty()
+            && state.adopted_skills.is_empty()
+        {
+            return Ok(());
+        }
+        state.uninstall_prepared = true;
+        state::save_state_to(&env.paths, state)?;
+        legacy::retire(env, state)?;
+        uninstall::restore(env, state)?;
+        artifacts::cleanup(env, state)?;
+        uninstall::archive(&env.paths, state)
+    })
+}
+
+/// 还原所有 Agent 配置并保留已分发的 Skill：
 /// - 把客户端 skills 目录里所有指向 store 的托管链接复制回实体目录并删除链接；
 /// - 删除各客户端 MCP 配置里 icydog 写入的 `icydog-*` 与自身 `icydog` 条目，保留用户条目；
 /// - 清理项目 `.git/info/exclude` 中的托管路径；
 /// - 只清空还原成功的 Agent 的绑定，保留失败项以便重试；
+///
 /// 不会在还原后自动 apply，避免又把链接和 MCP 条目写回去。
 pub fn restore_all(env: &AdapterEnv) -> Result<RestoreReport> {
     let (state, changed, errors) = state::with_state_lock(&env.paths, |state| {

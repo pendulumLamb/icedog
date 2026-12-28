@@ -209,6 +209,22 @@ async fn restore_all() -> Result<RestoreReport, String> {
     run_blocking(|| ops::restore_all(&AdapterEnv::current())).await
 }
 
+// Protect cleanup from duplicate requests, tray Quit, or Cmd+Q while the
+// blocking operation owns the state lock. Failed attempts stay open for retry.
+static PREPARING_UNINSTALL: AtomicBool = AtomicBool::new(false);
+
+#[tauri::command]
+async fn prepare_uninstall(app: tauri::AppHandle) -> Result<(), String> {
+    if PREPARING_UNINSTALL.swap(true, Ordering::AcqRel) {
+        return Err("uninstall cleanup is already running".to_string());
+    }
+    let result = run_blocking(|| ops::prepare_uninstall(&AdapterEnv::current())).await;
+    PREPARING_UNINSTALL.store(false, Ordering::Release);
+    result?;
+    app.exit(0);
+    Ok(())
+}
+
 #[tauri::command]
 async fn load_layout() -> Result<serde_json::Value, String> {
     run_blocking(|| ops::load_layout(&AdapterEnv::current())).await
@@ -511,7 +527,9 @@ fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
     window.on_window_event(move |event| {
         if let WindowEvent::CloseRequested { api, .. } = event {
             api.prevent_close();
-            let _ = hide_on_close.hide();
+            if !PREPARING_UNINSTALL.load(Ordering::Acquire) {
+                let _ = hide_on_close.hide();
+            }
         }
     });
 
@@ -586,11 +604,11 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
-            // 启动时同步完成自身 MCP 注册：保证前端首次拉取画布时已包含 icydog 包；
-            // 只读写托管键，遇到用户手工写入的不同 icydog 条目会按冲突跳过。
+            // A completed uninstall cleanup suppresses automatic registration.
+            // The explicit Register button still opts back in.
             match std::env::current_exe() {
                 Ok(exe) => {
-                    ops::register_self_mcp(&AdapterEnv::current(), &exe);
+                    ops::auto_register_self_mcp(&AdapterEnv::current(), &exe);
                 }
                 Err(err) => tracing::warn!("self mcp registration skipped: {err}"),
             }
@@ -632,6 +650,7 @@ pub fn run() {
             apply_all,
             doctor,
             restore_all,
+            prepare_uninstall,
             load_layout,
             save_layout,
             read_logs,
@@ -642,6 +661,11 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|_app, _event| {
+            if let tauri::RunEvent::ExitRequested { api, .. } = &_event
+                && PREPARING_UNINSTALL.load(Ordering::Acquire)
+            {
+                api.prevent_exit();
+            }
             // Clicking the dock icon while the main window is hidden should
             // bring it back (closing the window only hides it).
             #[cfg(target_os = "macos")]
