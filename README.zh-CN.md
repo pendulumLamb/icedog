@@ -44,12 +44,12 @@ skill 通过目录链接分发到各客户端；MCP 合并写入各客户端原�
 - **原子配置** — 一个配置只对应一个包，可启用/停用，可绑定多个 Agent。skill 配置可逐个开关具体 skill；MCP 包只有一个与包同名的配置。
 - **可视化控制台** — Tauri v2 + Vue 3 桌面端把包、配置、Agent 画成节点连线图。从节点尾巴拖线即可绑定，右侧抽屉查看状态，apply 后实时看到托管产物变化；外部修改 `state.toml` 时画布自动刷新。
 - **支持 13 个 Agent** — Claude Code、Kimi Code、Codex、Gemini CLI、Grok Build、OpenCode、Hermes Agent、Pi、MiniMax Code、DeepSeek Harness、Antigravity、Oh My Pi、ZCode；按客户端原生格式写入 JSON、JSONC、TOML、YAML 或 DeepSeek Harness profile。
-- **接管已有配置** — 点击刷新会重新检测本机全局 Agent，把已有全局 skill 与 MCP 条目导入为包和配置，并按 `.skill-lock.json`、GitHub 仓库内容或名称前缀归类 skill；MCP 条目通过 npm / PyPI 元数据反查来源仓库。
+- **接管已有配置** — 点击刷新会重新检测本机全局 Agent，把已有全局 skill 与 MCP 条目导入为包和配置，并按 `.skill-lock.json`、GitHub 仓库内容或名称前缀归类 skill；MCP 条目通过 npm / PyPI 元数据反查来源仓库。含 Git 元数据、链接或无法读取内容的 skill 留在原处。
 - **项目级 Agent** — 一个项目只需绑定一次配置。icydog 只向实际打开过该项目的客户端（Claude Code、Kimi Code）写入，未用过的客户端不会出现多余的 `.claude` 或 `.mcp.json`。
 - **只动托管内容** — 已有同名非托管条目绝不覆盖，记为 `conflict`。apply 幂等并清理多余的托管产物；托管内容没变化时不重写配置文件，未托管条目、注释和其他字段原样保留。
-- **内置 MCP 服务** — 桌面端启动后自动把自身注册为保留的 `icydog` MCP 包，Agent 可通过 MCP 查询状态、导入包、管理绑定、刷新、apply 和体检；若已有不同命令的手工 `icydog` 条目，则保留原条目并提示冲突。
+- **内置 MCP 服务** — 桌面端启动后自动把自身注册为保留的 `icydog` MCP 包，Agent 可通过 MCP 查询状态、导入包、管理绑定、刷新、apply 和体检；若手动修改过 `icydog` 条目（包括添加环境变量），则保留原条目并提示冲突。
 - **CLI 能力对齐** — 所有操作只在 `crates/core` 实现一次，桌面端、`icydog` CLI 与 MCP 工具共享同一份逻辑与文件锁。
-- **插件快捷开关与一键还原** — Agent 抽屉可列出并启停受支持客户端的原生插件。卸载 icydog 前使用设置里的「还原所有配置」，会把托管 skill 链接复制回实体目录、移除托管 MCP 条目、清理项目 `.git/info/exclude` 并清空绑定，但保留包、配置和 store 快照。
+- **插件快捷开关与一键还原** — Agent 抽屉可列出并启停受支持客户端的原生插件。卸载 icydog 前使用设置里的「还原所有配置」，会把托管 skill 链接复制回实体目录、移除托管 MCP 条目、仅清理项目 `.git/info/exclude` 中带标记的规则。还原成功的 Agent 解除绑定，失败的保留绑定以便重试。包、配置和 store 快照均保留。
 
 ## 支持的 Agent
 

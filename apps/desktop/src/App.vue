@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineComponent, h, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, defineComponent, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { storeToRefs } from "pinia";
 import { toast } from "vue-sonner";
 import {
@@ -283,6 +283,15 @@ const refreshingAgents = ref(false);
 
 const applying = ref(false);
 const flowRef = ref<any>(null);
+// Measure fresh nodes after Vue commits the DOM. Letting the first
+// ResizeObserver callback initialize them can cause a re-observation loop.
+watch(
+  () => nodes.value.filter((node) => !node.measured?.width).map((node) => node.id),
+  (ids) => {
+    if (ids.length) void nextTick(() => flowRef.value?.updateNodeInternals(ids));
+  },
+  { flush: "post" },
+);
 const connecting = ref(false);
 const connectingNodeId = ref<string | null>(null);
 const panPressed = ref(false);
@@ -1569,38 +1578,6 @@ async function checkDoctor() {
       </DialogContent>
     </Dialog>
 
-    <Dialog
-      :open="restoreConfirmOpen"
-      @update:open="(navOpen: boolean) => { if (!navOpen && !restoring) restoreConfirmOpen = false }"
-    >
-      <DialogContent class="sm:max-w-md">
-        <DialogHeader>
-          <DialogTitle>{{ t("settings.restoreConfirmTitle") }}</DialogTitle>
-          <DialogDescription>{{ t("settings.restoreConfirmDescription") }}</DialogDescription>
-        </DialogHeader>
-        <DialogFooter>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            :disabled="restoring"
-            @click="restoreConfirmOpen = false"
-          >
-            {{ t("inspector.cancel") }}
-          </Button>
-          <Button
-            type="button"
-            variant="destructive"
-            size="sm"
-            :disabled="restoring"
-            @click="confirmRestoreAll"
-          >
-            {{ restoring ? t("settings.restoring") : t("settings.restoreButton") }}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-
     <Sheet v-model:open="settingsOpen">
       <SheetContent side="right" class="w-[420px] gap-0 p-0 sm:max-w-[420px]">
         <SheetHeader class="border-b border-border p-5">
@@ -1829,6 +1806,39 @@ async function checkDoctor() {
         </div>
       </SheetContent>
     </Sheet>
+
+    <!-- Keep this dialog after Settings so its portal sits above the sheet overlay. -->
+    <Dialog
+      :open="restoreConfirmOpen"
+      @update:open="(navOpen: boolean) => { if (!navOpen && !restoring) restoreConfirmOpen = false }"
+    >
+      <DialogContent class="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>{{ t("settings.restoreConfirmTitle") }}</DialogTitle>
+          <DialogDescription>{{ t("settings.restoreConfirmDescription") }}</DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            :disabled="restoring"
+            @click="restoreConfirmOpen = false"
+          >
+            {{ t("inspector.cancel") }}
+          </Button>
+          <Button
+            type="button"
+            variant="destructive"
+            size="sm"
+            :disabled="restoring"
+            @click="confirmRestoreAll"
+          >
+            {{ restoring ? t("settings.restoring") : t("settings.restoreButton") }}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
 
     <Sheet v-model:open="logsOpen">
       <SheetContent side="right" class="w-[560px] gap-0 p-0 sm:max-w-[560px]">
