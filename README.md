@@ -44,10 +44,10 @@ Skills are linked from the store with directory links. MCP servers are merged in
 - **Atomic configs** — A config belongs to exactly one package, can be enabled or disabled, and can be bound to any number of agents. Skill configs can toggle individual skills; an MCP package always has a single config named after the package.
 - **Visual control plane** — A Tauri v2 + Vue 3 desktop app renders packages, configs, and agents as a node graph. Drag from a node handle to bind, inspect status in the side panel, watch managed artifacts update on apply, and see external `state.toml` edits refresh automatically.
 - **13 supported agents** — Claude Code, Kimi Code, Codex, Gemini CLI, Grok Build, OpenCode, Hermes Agent, Pi, MiniMax Code, DeepSeek Harness, Antigravity, Oh My Pi, and ZCode. Each client gets its native MCP format: JSON, JSONC, TOML, YAML, or DeepSeek Harness profile patches.
-- **Adopt existing setups** — Refresh detects installed agents, adopts existing global skills and MCP entries into packages and configs, classifies skills by `.skill-lock.json`, GitHub repository contents, or shared name prefixes, and detects the original repository of MCP entries via npm / PyPI metadata. Skills containing Git metadata, links or unreadable entries stay in place.
+- **Adopt existing setups** — A connected agent calls `refresh` on request. It checks all detected global agents, adopts existing global skills and MCP entries into packages and configs, classifies skills by `.skill-lock.json`, GitHub repository contents, or shared name prefixes, and detects the original repository of MCP entries via npm / PyPI metadata. Skills containing Git metadata, links or unreadable entries stay in place.
 - **Project-level agents** — Bind a config to a folder once. icydog applies it to Claude Code and Kimi Code if they have opened that folder, and to Codex if you have explicitly trusted it.
 - **Safe by construction** — Existing unmanaged entries are never overwritten; conflicts are reported as `conflict`. Apply is idempotent, removes stale managed artifacts, leaves config files untouched when nothing changed, and preserves comments and unmanaged content.
-- **Built-in MCP server** — By default, icydog registers itself on launch as the reserved `icydog` MCP package so agents can query status, import packages, manage bindings, refresh, apply, and run diagnostics through MCP. Manual changes to the `icydog` entry, including extra environment variables, are preserved and reported as conflicts.
+- **Built-in MCP server** — The desktop registers icydog MCP only with the agents you select. User edits to an existing entry are preserved and reported as conflicts.
 - **CLI parity** — Every operation is implemented once in `crates/core` and shared by the desktop app, the `icydog` CLI, and the MCP server.
 - **Plugin shortcuts and recovery** — Toggle supported native plugins from the agent drawer. In Settings, **Restore all configs** keeps distributed skills as ordinary directories and removes managed MCP entries. **Uninstall cleanup** restores the original items and plugin settings in each client and removes items distributed later.
 
@@ -81,10 +81,10 @@ Global agents are detected automatically. See [docs/development.md](docs/develop
 
 | Platform | Architecture | Installer |
 | --- | --- | --- |
-| Windows | x64 | [`icydog_0.1.5_x64-setup.exe`](https://icydog.wylong.uno/download/v0.1.5/icydog_0.1.5_x64-setup.exe) |
-| macOS | Universal (Apple Silicon + Intel) | [`icydog_0.1.5_universal.dmg`](https://icydog.wylong.uno/download/v0.1.5/icydog_0.1.5_universal.dmg) |
+| Windows | x64 | [`icydog_0.1.6_x64-setup.exe`](https://icydog.wylong.uno/download/v0.1.6/icydog_0.1.6_x64-setup.exe) |
+| macOS | Universal (Apple Silicon + Intel) | [`icydog_0.1.6_universal.dmg`](https://icydog.wylong.uno/download/v0.1.6/icydog_0.1.6_universal.dmg) |
 
-SHA-256 checksums: [`SHA256SUMS.txt`](https://icydog.wylong.uno/download/v0.1.5/SHA256SUMS.txt).
+SHA-256 checksums: [`SHA256SUMS.txt`](https://icydog.wylong.uno/download/v0.1.6/SHA256SUMS.txt).
 
 > The installers are currently unsigned. On Windows, choose “More info → Run anyway” if SmartScreen appears. On macOS, right-click the app and choose “Open”, or run `xattr -dr com.apple.quarantine /Applications/icydog.app`.
 
@@ -120,14 +120,16 @@ The desktop app follows the host OS for window controls, shortcuts and path exam
 | Windows | `%USERPROFILE%\.icydog` | File Explorer | PowerShell |
 | macOS | `~/.icydog` | Finder | Terminal |
 
-1. **Launch icydog.** It detects global agents on this machine and registers itself as the `icydog` MCP server.
-2. **Add packages.** Right-click the canvas to import a local folder, a GitHub repository, or a launch command. Skills and MCP servers are stored once under `~/.icydog/store/`.
-3. **Create a config and connect it.** Create an atomic config, then drag from the config node to a global agent or a project to create an `apply` edge.
-4. **Refresh to adopt existing content.** Click refresh to import skills and MCP servers already installed in your global agent directories. Existing managed artifacts are reconciled idempotently.
+1. **Open Agent guide** and select **Connect** next to a global agent. Quit and reopen that client after connecting or upgrading.
+2. **Copy the prompt** into the connected agent’s chat. Ask it to use icydog’s `refresh` tool to organize skills and MCP entries across all detected global agents. The graph updates automatically. **Apply** only syncs existing bindings.
+3. **Add packages.** Right-click the canvas to import a local folder, a GitHub repository, or a launch command. Skills and MCP servers are stored once under `~/.icydog/store/`.
+4. **Create a config and connect it.** Create an atomic config, then drag from the config node to a global agent or a project to create an `apply` edge.
 
-On Windows, leave the launch option selected and choose Finish to open icydog. Import, update and refresh run helper commands in the background. **Update package** fetches the latest content and syncs bound agents. This action is available for repositories and independent local source folders. **Diagnose** checks without writing. Select **Reapply and recheck** to sync enabled configurations and review remaining issues.
+Codex discovery checks `~/.agents/skills/` and `$CODEX_HOME/skills/` (default `~/.codex/skills/`). Shared skills link back in place. Built-ins, hidden folders, links and duplicate names across both roots are skipped.
 
-Refresh repairs overlapping or reversed connections. Use **Arrange nodes** to reset the three columns. A paused MCP configuration keeps its bindings and removes managed entries from client files. If an open client still lists its old tools, reconnect MCP or restart the client. Refresh leaves Codex Desktop’s bundled `node_repl` alone. An unchanged, verified automatic takeover from a previous release is returned to Codex on refresh.
+On Windows, leave the launch option selected and choose Finish to open icydog. Import, update and agent discovery run helper commands in the background. **Update package** fetches the latest content and syncs bound agents. This action is available for repositories and independent local source folders. **Diagnose** checks without writing. Select **Reapply and recheck** to sync enabled configurations and review remaining issues.
+
+Agent discovery repairs overlapping or reversed connections. Use **Arrange nodes** to reset the three columns. A paused MCP configuration keeps its bindings and removes managed entries from client files. If an open client still lists its old tools, reconnect MCP or restart the client. Agent discovery leaves Codex Desktop’s bundled `node_repl` alone. An unchanged, verified automatic takeover from a previous release is returned to Codex on agent discovery.
 
 ## Uninstalling icydog
 
@@ -136,15 +138,15 @@ Quit all agents first. Version 0.1.3 adds **Uninstall cleanup** in Settings. If 
 - **Windows** — Uninstall icydog from **Settings → Apps → Installed apps**. The uninstaller asks for confirmation and runs cleanup before removing the app. In-place updates and reinstalls skip cleanup.
 - **macOS** — In icydog, open **Settings → Uninstall cleanup → Review uninstall cleanup** and choose **Clean up and quit**. After the app quits, move `icydog.app` from Applications to the Trash in Finder. Dragging it to the Trash alone skips cleanup.
 
-Cleanup restores skills and MCP entries adopted by Refresh to their original global clients. It clears bindings and removes managed skill links, MCP registrations (including icydog itself), and marked project Git exclusions.
+Cleanup restores skills and MCP entries adopted by Agent discovery to their original global clients. It clears bindings and removes managed skill links, MCP registrations (including icydog itself), and marked project Git exclusions.
 
 For each native plugin you toggled through icydog v0.1.3 or later, cleanup restores its enabled or disabled state from before the first toggle. It skips plugins that are gone or already in their original state. It never removes plugins.
 
-For DeepSeek Harness, cleanup checks each profile separately. Refresh leaves the original server alone if profiles disagree or a profile is missing the entry.
+For DeepSeek Harness, cleanup checks each profile separately. Agent discovery leaves the original server alone if profiles disagree or a profile is missing the entry.
 
 **To keep using skills or MCP servers added through icydog, configure them yourself in each client after uninstalling.**
 
-After cleanup, icydog keeps a local backup in `uninstalled-<timestamp>/` inside its configuration directory. Reinstalling leaves previous packages, configs, projects, and bindings off the canvas and keeps automatic MCP registration paused. To use icydog again, register its MCP server manually in Settings and set up your configs again.
+After cleanup the local `uninstalled-<timestamp>/` backup remains inactive. To start again, open **Agent guide**, reconnect an agent and set up your configs.
 
 Older versions may lack records of the original clients, so only identifiable originals can be restored. If cleanup reports a conflict or a write error, fix it and retry before removing the app.
 
@@ -183,11 +185,10 @@ icydog agent list | add --project <path> | bind <agent-id> <config> | unbind <ag
 icydog apply [--agent <agent-id>]
 icydog status [--json]
 icydog doctor [--fix] [--json]
-icydog refresh
 icydog mcp
 ```
 
-`icydog mcp` (and `icydog-desktop mcp`) serves a stdio MCP endpoint with tools for status, refresh, package import, config management, binding, apply, and diagnostics. All operations share the same state lock as the desktop app.
+`icydog mcp` starts a stdio server. Only an enabled global agent with a matching desktop registration can run `refresh`. Direct CLI scans are unavailable.
 
 ## Documentation
 

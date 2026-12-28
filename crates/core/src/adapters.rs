@@ -9,6 +9,20 @@ use std::path::{Path, PathBuf};
 pub const CLIENT_KIMI: &str = "kimi-code";
 pub const CLIENT_CLAUDE: &str = "claude-code";
 pub const CLIENT_CODEX: &str = "codex";
+/// Recovery key only, never a separate Agent.
+pub(crate) const CODEX_SHARED: &str = "codex-shared";
+
+fn shared_skills(env: &AdapterEnv) -> PathBuf {
+    env.home.join(".agents").join("skills")
+}
+
+pub(crate) fn skill_origin<'a>(env: &AdapterEnv, client: &'a str, path: &Path) -> &'a str {
+    if client == CLIENT_CODEX && path.parent() == Some(shared_skills(env).as_path()) {
+        CODEX_SHARED
+    } else {
+        client
+    }
+}
 pub const CLIENT_GEMINI: &str = "gemini-cli";
 pub const CLIENT_GROK: &str = "grok-build";
 pub const CLIENT_OPENCODE: &str = "opencode";
@@ -325,10 +339,30 @@ fn is_link_entry(path: &Path) -> bool {
 pub fn unmanaged_global_skills(env: &AdapterEnv, client: &str) -> Result<Vec<(String, PathBuf)>> {
     let agent = global_agent(client);
     let dir = skill_dir_for(env, &agent, client)?;
-    let store_dir = env.paths.store_dir();
     let mut out = Vec::new();
-    let Ok(entries) = fs::read_dir(&dir) else {
-        return Ok(out);
+    read_unmanaged_skills(&dir, None, &mut out)?;
+    if client == CLIENT_CODEX {
+        let shared = shared_skills(env);
+        // Never take ownership through a redirected shared directory. Either
+        // location can also contain a manual link or a same-named user skill.
+        if !shared.is_symlink() && !env.home.join(".agents").is_symlink() {
+            out.retain(|(name, _)| !path_lexists(&shared.join(name)));
+            read_unmanaged_skills(&shared, Some(&dir), &mut out)?;
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(out)
+}
+
+fn read_unmanaged_skills(
+    dir: &Path,
+    other: Option<&Path>,
+    out: &mut Vec<(String, PathBuf)>,
+) -> Result<()> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err.into()),
     };
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -336,15 +370,14 @@ pub fn unmanaged_global_skills(env: &AdapterEnv, client: &str) -> Result<Vec<(St
             continue;
         }
         let path = entry.path();
-        if is_link_entry(&path) || managed_link_target(&path, &store_dir).is_some() {
+        if is_link_entry(&path) || other.is_some_and(|root| path_lexists(&root.join(&name))) {
             continue;
         }
         if path.is_dir() && store::is_skill_dir(&path) {
             out.push((name, path));
         }
     }
-    out.sort_by(|a, b| a.0.cmp(&b.0));
-    Ok(out)
+    Ok(())
 }
 
 /// MCP servers already configured in the client's global MCP file that icydog
@@ -369,12 +402,37 @@ pub fn unmanaged_global_mcps(
         .collect())
 }
 
-fn matches_self_mcp(style: EntryStyle, existing: &serde_json::Value, command: &Path) -> bool {
-    let manifest = serde_json::json!({"command": store::path_string(command), "args": ["mcp"]});
+/// The launcher selects the binding, never a tools/call argument. Project
+/// registrations retain their local scope and cannot run a global scan.
+pub(crate) fn scoped_self(mut entry: serde_json::Value, client: &str) -> serde_json::Value {
+    if entry["args"] == serde_json::json!(["mcp"]) {
+        entry["args"] = serde_json::json!(["mcp", "--agent", client]);
+    }
+    entry
+}
+
+fn for_agent(entry: serde_json::Value, agent: &Agent) -> serde_json::Value {
+    if agent.scope == AgentScope::Global {
+        scoped_self(entry, &agent.client)
+    } else {
+        entry
+    }
+}
+
+fn matches_self_mcp(
+    client: &str,
+    style: EntryStyle,
+    existing: &serde_json::Value,
+    command: &Path,
+) -> bool {
+    let manifest = scoped_self(
+        serde_json::json!({"command": store::path_string(command), "args": ["mcp"]}),
+        client,
+    );
     mcp_config::render_entry(style, SELF_MCP_KEY, &manifest).as_ref().ok() == Some(existing)
 }
 
-fn self_mcp_for_client(env: &AdapterEnv, client: &str, command: &Path) -> SelfMcpStatus {
+pub(crate) fn self_mcp_for_client(env: &AdapterEnv, client: &str, command: &Path) -> SelfMcpStatus {
     let mut status = SelfMcpStatus {
         client: client.to_string(),
         client_label: client_label(client).to_string(),
@@ -399,7 +457,7 @@ fn self_mcp_for_client(env: &AdapterEnv, client: &str, command: &Path) -> SelfMc
         }
     };
     match entries.get(SELF_MCP_KEY) {
-        Some(entry) if matches_self_mcp(target.style, entry, command) => {
+        Some(entry) if matches_self_mcp(client, target.style, entry, command) => {
             status.state = "ok".to_string();
         }
         Some(entry) => {
@@ -589,10 +647,37 @@ fn mcp_target_for(env: &AdapterEnv, agent: &Agent, client: &str) -> Result<Nativ
 pub(crate) struct TargetPaths {
     pub(crate) client: &'static str,
     pub(crate) skill_dir: PathBuf,
+    pub(crate) shared_dir: Option<PathBuf>,
     pub(crate) mcp: NativeMcp,
     /// Wildcard project targets only write to clients that actually opened the
     /// project; inactive targets only clean leftover managed artifacts.
     active: bool,
+}
+
+impl TargetPaths {
+    fn skill_root(&self, item: &DesiredSkill) -> &Path {
+        match &self.shared_dir {
+            Some(dir) if item.shared => dir,
+            _ => &self.skill_dir,
+        }
+    }
+
+    pub(crate) fn managed_shared_dir(&self, state: &State) -> Result<Option<&Path>> {
+        let Some(dir) = self.shared_dir.as_deref() else { return Ok(None) };
+        if !state.adopted_skills.contains_key(CODEX_SHARED) {
+            return Ok(None);
+        }
+        if dir.is_symlink() || dir.parent().is_some_and(Path::is_symlink) {
+            return Err(CoreError::msg(format!(
+                "refusing to overwrite unmanaged skill entry: {}", dir.display()
+            )));
+        }
+        Ok(Some(dir))
+    }
+
+    fn skill_dirs(&self, state: &State) -> Result<impl Iterator<Item = &Path>> {
+        Ok(std::iter::once(self.skill_dir.as_path()).chain(self.managed_shared_dir(state)?))
+    }
 }
 
 fn normalize_path(raw: &str) -> String {
@@ -765,6 +850,8 @@ pub(crate) fn target_paths(env: &AdapterEnv, agent: &Agent) -> Result<Vec<Target
         targets.push(TargetPaths {
             client,
             skill_dir: skill_dir_for(env, agent, client)?,
+            shared_dir: (client == CLIENT_CODEX && agent.scope == AgentScope::Global)
+                .then(|| shared_skills(env)),
             mcp,
             active: true,
         });
@@ -809,6 +896,7 @@ fn validate_client(client: &str) -> Result<()> {
 }
 
 struct DesiredSkill {
+    shared: bool,
     name: String,
     version_dir: PathBuf,
 }
@@ -866,6 +954,10 @@ fn desired_for_agent(env: &AdapterEnv, state: &State, agent: &Agent) -> Result<D
                         )));
                     }
                     skills.push(DesiredSkill {
+                        shared: agent.scope == AgentScope::Global
+                            && agent.client == CLIENT_CODEX
+                            && state.adopted_skills.get(CODEX_SHARED)
+                                .and_then(|items| items.get(&name)) == Some(&config.package),
                         name,
                         version_dir: dir,
                     });
@@ -875,7 +967,11 @@ fn desired_for_agent(env: &AdapterEnv, state: &State, agent: &Agent) -> Result<D
                 let entry = store::mcp_manifest(&version_dir)?;
                 mcps.push(DesiredMcp {
                     key: mcp_key_for(&config.package),
-                    entry,
+                    entry: if config.package == SELF_MCP_PACKAGE {
+                        for_agent(entry, agent)
+                    } else {
+                        entry
+                    },
                 });
             }
         }
@@ -999,13 +1095,16 @@ impl Status {
 }
 
 fn scan_stale_links(
+    target: &TargetPaths,
     skills_dir: &Path,
     desired: &Desired,
     store_dir: &Path,
     dir_status: &mut Status,
     messages: &mut Vec<String>,
 ) {
-    let desired_names: Vec<&str> = desired.skills.iter().map(|s| s.name.as_str()).collect();
+    let desired_names: Vec<&str> = desired.skills.iter()
+        .filter(|item| target.skill_root(item) == skills_dir)
+        .map(|s| s.name.as_str()).collect();
     if let Ok(entries) = fs::read_dir(skills_dir) {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -1024,6 +1123,7 @@ fn scan_stale_links(
 }
 
 fn inspect_skill_entries(
+    state: &State,
     target: &TargetPaths,
     desired: &Desired,
     store_dir: &Path,
@@ -1032,7 +1132,7 @@ fn inspect_skill_entries(
 ) {
     let mut dir_status = Status::Ok;
     for item in &desired.skills {
-        let link_path = target.skill_dir.join(&item.name);
+        let link_path = target.skill_root(item).join(&item.name);
         let (item_status, message) = inspect_skill_link(&link_path, &item.version_dir, store_dir);
         if item_status > dir_status {
             dir_status = item_status;
@@ -1042,31 +1142,37 @@ fn inspect_skill_entries(
         }
     }
     if dir_status < Status::Conflict {
-        scan_stale_links(
-            &target.skill_dir,
-            desired,
-            store_dir,
-            &mut dir_status,
-            messages,
-        );
+        let dirs = match target.skill_dirs(state) {
+            Ok(dirs) => dirs,
+            Err(err) => {
+                *status = Status::Conflict;
+                messages.push(err.to_string());
+                return;
+            }
+        };
+        for dir in dirs {
+            scan_stale_links(target, dir, desired, store_dir, &mut dir_status, messages);
+        }
     }
     if dir_status > *status {
         *status = dir_status;
     }
 }
 
-fn self_mcp_manifest(env: &AdapterEnv, state: &State) -> Option<serde_json::Value> {
+fn self_mcp_manifest(env: &AdapterEnv, state: &State, agent: &Agent) -> Option<serde_json::Value> {
     if state.packages.get(SELF_MCP_PACKAGE)?.kind != PackageKind::Mcp {
         return None;
     }
-    store::mcp_manifest(&env.paths.store_dir().join(SELF_MCP_PACKAGE)).ok()
+    store::mcp_manifest(&env.paths.store_dir().join(SELF_MCP_PACKAGE))
+        .ok()
+        .map(|entry| for_agent(entry, agent))
 }
 
 /// Remove icydog's own MCP entry from an agent's targets when it matches the
 /// managed self package manifest. Used after unbinding the self config, where
 /// apply no longer sees a binding and leaves the bare `icydog` key alone.
 pub fn remove_self_mcp_entry(env: &AdapterEnv, state: &State, agent: &Agent) -> Result<()> {
-    let Some(manifest) = self_mcp_manifest(env, state) else {
+    let Some(manifest) = self_mcp_manifest(env, state, agent) else {
         return Ok(());
     };
     let Ok(targets) = target_paths(env, agent) else {
@@ -1250,7 +1356,7 @@ pub(crate) fn inspect_agent_with_clients(
         .iter()
         .any(|name| state.configs.get(name).is_some_and(|config| config.package == SELF_MCP_PACKAGE))
     {
-        self_mcp_manifest(env, state)
+        self_mcp_manifest(env, state, agent)
     } else {
         None
     };
@@ -1264,7 +1370,7 @@ pub(crate) fn inspect_agent_with_clients(
             project_clients.push(client_label(target.client).to_owned());
         }
         let target_desired = if target.active { &desired } else { &empty };
-        inspect_skill_entries(target, target_desired, &store_dir, &mut status, &mut messages);
+        inspect_skill_entries(state, target, target_desired, &store_dir, &mut status, &mut messages);
         inspect_mcp_config(
             env,
             state,
@@ -1334,8 +1440,9 @@ pub(crate) fn apply_agent_with_previous_self(
     let mut mcp_snapshots = Vec::with_capacity(targets.len());
     for target in &targets {
         let target_desired = if target.active { &desired } else { &empty };
+        target.managed_shared_dir(state)?;
         for item in &target_desired.skills {
-            let link_path = target.skill_dir.join(&item.name);
+            let link_path = target.skill_root(item).join(&item.name);
             if path_lexists(&link_path) && managed_link_target(&link_path, &store_dir).is_none() {
                 return Err(CoreError::msg(format!(
                     "refusing to overwrite unmanaged skill entry: {}",
@@ -1367,10 +1474,17 @@ pub(crate) fn apply_agent_with_previous_self(
                 && let Some(existing) = old_mcp.as_ref().and_then(|m| m.get(SELF_MCP_KEY))
                 && existing != &expected
             {
-                let previous = previous_self.and_then(|manifest| {
-                    mcp_config::render_entry(target.mcp.style, SELF_MCP_KEY, manifest).ok()
+                // Only migrate an exact previous registration of our own
+                // executable. Changed args, env or other user edits conflict.
+                let owned = previous_self.is_some_and(|manifest| {
+                    [manifest.clone(), for_agent(manifest.clone(), agent)]
+                        .iter()
+                        .any(|entry| {
+                            mcp_config::render_entry(target.mcp.style, SELF_MCP_KEY, entry)
+                                .is_ok_and(|value| &value == existing)
+                        })
                 });
-                if previous.as_ref() != Some(existing) {
+                if !owned {
                     return Err(CoreError::msg(format!(
                         "refusing to overwrite unmanaged MCP entry: {SELF_MCP_KEY}"
                     )));
@@ -1389,7 +1503,7 @@ pub(crate) fn apply_agent_with_previous_self(
         .iter()
         .any(|name| state.configs.get(name).is_some_and(|config| config.package == SELF_MCP_PACKAGE))
     {
-        self_mcp_manifest(env, state)
+        self_mcp_manifest(env, state, agent)
     } else {
         None
     };
@@ -1398,12 +1512,10 @@ pub(crate) fn apply_agent_with_previous_self(
         let mut removed_skill = false;
         let target_desired = if target.active { &desired } else { &empty };
         let skills_dir = &target.skill_dir;
-        if !target_desired.skills.is_empty() || skills_dir.exists() {
-            fs::create_dir_all(skills_dir)?;
-        }
-
         for item in &target_desired.skills {
-            let link_path = skills_dir.join(&item.name);
+            let dir = target.skill_root(item);
+            fs::create_dir_all(dir)?;
+            let link_path = dir.join(&item.name);
             let expected = fs::canonicalize(&item.version_dir)?;
             let needs_create = match managed_link_target(&link_path, &store_dir) {
                 Some(existing) => existing != expected,
@@ -1421,11 +1533,13 @@ pub(crate) fn apply_agent_with_previous_self(
             }
         }
 
-        // Remove stale managed skill links.
-        if let Ok(entries) = fs::read_dir(skills_dir) {
+        // Remove stale managed skill links in the same root they came from.
+        for dir in target.skill_dirs(state)? {
+            let Ok(entries) = fs::read_dir(dir) else { continue };
             let desired_names: Vec<&str> = target_desired
                 .skills
                 .iter()
+                .filter(|item| target.skill_root(item) == dir)
                 .map(|s| s.name.as_str())
                 .collect();
             for entry in entries.flatten() {
@@ -1436,7 +1550,7 @@ pub(crate) fn apply_agent_with_previous_self(
                 let path = entry.path();
                 if managed_link_target(&path, &store_dir).is_some() {
                     remove_dir_link(&path)?;
-                    removed_skill = true;
+                    removed_skill |= dir == skills_dir;
                     if let Some(rel) = relative_link_path(agent, &path) {
                         removed_relative_links.push(rel);
                     }
@@ -1539,10 +1653,18 @@ pub(crate) fn restore_agent(env: &AdapterEnv, state: &State, agent: &Agent) -> A
         }
     };
     let store_dir = env.paths.store_dir();
-    let self_manifest = self_mcp_manifest(env, state);
+    let self_manifest = self_mcp_manifest(env, state, agent);
     let mut restored_relative: Vec<String> = Vec::new();
     for target in &targets {
-        if let Ok(entries) = fs::read_dir(&target.skill_dir) {
+        let dirs = match target.skill_dirs(state) {
+            Ok(dirs) => dirs,
+            Err(err) => {
+                report.errors.push(err.to_string());
+                continue;
+            }
+        };
+        for dir in dirs {
+            let Ok(entries) = fs::read_dir(dir) else { continue };
             for entry in entries.flatten() {
                 let link_path = entry.path();
                 let Some(link_target) = managed_link_target(&link_path, &store_dir) else {

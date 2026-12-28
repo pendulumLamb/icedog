@@ -133,17 +133,19 @@ fn apply_to_report(
     }
 }
 
-fn apply_all_state(
+fn apply_state(
     env: &AdapterEnv,
     state: &mut State,
     previous_self: Option<&serde_json::Value>,
+    include: impl Fn(&Agent) -> bool,
 ) -> Result<ApplyReport> {
-    let missing = artifacts::absent(env, state.agents.values());
+    let selected = state.agents.iter().filter(|(_, agent)| include(agent));
+    let missing = artifacts::absent(env, selected.clone().map(|(_, agent)| agent));
     let mut report = ApplyReport {
         changed: Vec::new(),
         errors: Vec::new(),
     };
-    for (id, agent) in &state.agents {
+    for (id, agent) in selected {
         apply_to_report(env, state, id, agent, previous_self, &mut report);
     }
     if !report.changed.is_empty() || !report.errors.is_empty() {
@@ -163,19 +165,10 @@ fn apply_all_state(
 /// 保存 state 后按需 apply：调用方必须持有 state 锁，保证“保存 + 写入 Agent 产物”原子串行。
 /// apply 的单项错误记录在 `state.apply_errors` 里随快照返回，不阻止其他 Agent 继续应用。
 fn save_and_apply(env: &AdapterEnv, state: &mut State, auto_apply: bool) -> Result<()> {
-    save_and_apply_with_previous_self(env, state, auto_apply, None)
-}
-
-fn save_and_apply_with_previous_self(
-    env: &AdapterEnv,
-    state: &mut State,
-    auto_apply: bool,
-    previous_self: Option<&serde_json::Value>,
-) -> Result<()> {
     state::save_state_to(&env.paths, state)?;
     state.apply_errors.clear();
     if auto_apply {
-        state.apply_errors = apply_all_state(env, state, previous_self)?.errors;
+        state.apply_errors = apply_state(env, state, None, |_| true)?.errors;
     }
     Ok(())
 }
@@ -253,13 +246,36 @@ pub fn set_agent_plugin_enabled(
 /// entries are rewritten under their `icydog-` keys. Skills and MCP servers are
 /// matched to their original repositories (see `classify`) so packages keep a
 /// GitHub source. A second run is a no-op.
-pub fn refresh_agents(env: &AdapterEnv) -> Result<GraphSnapshot> {
-    refresh_agents_with(env, &classify::curl_get)
+pub(crate) fn refresh_from_mcp(env: &AdapterEnv, client: &str) -> Result<GraphSnapshot> {
+    let exe = std::env::current_exe()?;
+    refresh_inner(env, &classify::curl_get, Some((client, &exe)))
 }
 
-/// Same as [`refresh_agents`] with an injected HTTP fetcher for tests.
+/// Inject a deterministic, offline classifier in isolated integration tests.
+#[doc(hidden)]
 pub fn refresh_agents_with(env: &AdapterEnv, fetch: classify::Fetch) -> Result<GraphSnapshot> {
+    if env.sandbox.as_ref() != Some(&env.home) {
+        return Err(CoreError::msg("Unbound discovery requires an isolated test sandbox."));
+    }
+    refresh_inner(env, fetch, None)
+}
+
+fn refresh_inner(
+    env: &AdapterEnv,
+    fetch: classify::Fetch,
+    caller: Option<(&str, &Path)>,
+) -> Result<GraphSnapshot> {
     let state = state::with_state_lock(&env.paths, |state| {
+        // Check the live binding on every request, inside the write lock.
+        // A long-lived stdio server may have been paused or disconnected.
+        if let Some((client, exe)) = caller
+            && (state.uninstall_prepared
+                || !active_self_binding(state, client)
+                || !adapters::detect_global_clients(env).contains(&client)
+                || adapters::self_mcp_for_client(env, client, exe).state != "ok")
+        {
+            return Err(CoreError::msg("Bind and enable icydog MCP for this Agent in the desktop app, then restart the Agent."));
+        }
         legacy::retire(env, state)?;
         let release_error = crate::codex_repl::release_on_refresh(env, state).err();
         let packages_before = state.packages.len();
@@ -400,23 +416,25 @@ fn adopt_skill_group(
     // before moving the directory. A failed rename (including across volumes)
     // leaves the user's original in place instead of deleting it.
     let client = state.agents[agent_id].client.clone();
-    let backup = env.paths.root.join("original-skills").join(&client);
     let mut removed = 0usize;
     for (name, path) in &group.items {
+        // One repository may contribute skills from both Codex roots.
+        let origin = adapters::skill_origin(env, &client, path);
+        let backup = env.paths.root.join("original-skills").join(origin);
         let original = backup.join(name);
         if store::validate_package_name(name).is_err()
             || fs::create_dir_all(&backup).is_err()
             || fs::symlink_metadata(&original).is_ok()
-            || state.adopted_skills.get(&client).is_some_and(|m| m.contains_key(name))
+            || state.adopted_skills.get(origin).is_some_and(|m| m.contains_key(name))
         {
             continue;
         }
-        state.adopted_skills.entry(client.clone()).or_default()
+        state.adopted_skills.entry(origin.to_owned()).or_default()
             .insert(name.clone(), package_name.to_owned());
         if state::save_state_to(&env.paths, state).is_err()
             || fs::rename(path, &original).is_err()
         {
-            state.adopted_skills.get_mut(&client).unwrap().remove(name);
+            state.adopted_skills.get_mut(origin).unwrap().remove(name);
             tracing::warn!("refresh: could not preserve original skill {name} for {client}");
             continue;
         }
@@ -1212,7 +1230,12 @@ fn verify_global_mcp(env: &AdapterEnv, client: &str, package: &str, enabled: boo
     let key = adapters::mcp_key_for(package);
     let expected = if enabled {
         let manifest = store::mcp_manifest(&env.paths.store_dir().join(package))?;
-        Some(mcp_config::render_entry(target.style, &key, &manifest)?)
+        let entry = if package == adapters::SELF_MCP_PACKAGE {
+            adapters::scoped_self(manifest, client)
+        } else {
+            manifest
+        };
+        Some(mcp_config::render_entry(target.style, &key, &entry)?)
     } else {
         None
     };
@@ -1592,7 +1615,7 @@ pub fn connect_config_to_project(
 pub fn apply_all(env: &AdapterEnv) -> Result<ApplyReport> {
     state::with_state_lock(&env.paths, |state| {
         ensure_detected_agents(env, state);
-        apply_all_state(env, state, None)
+        apply_state(env, state, None, |_| true)
     })
 }
 
@@ -1657,7 +1680,41 @@ pub fn save_layout(env: &AdapterEnv, value: &serde_json::Value) -> Result<()> {
 /// Read-only check whether each detected global agent has icydog's own MCP
 /// entry (`icydog mcp`) pointing at `command`.
 pub fn self_mcp_status(env: &AdapterEnv, command: &Path) -> Vec<adapters::SelfMcpStatus> {
-    adapters::self_mcp_status(env, command)
+    let mut statuses = adapters::self_mcp_status(env, command);
+    let state = state::load_state_from(&env.paths).ok();
+    for item in &mut statuses {
+        if item.state == "ok"
+            && !state.as_ref().is_some_and(|s| active_self_binding(s, &item.client))
+        {
+            item.state = "missing".to_owned();
+        }
+    }
+    statuses
+}
+
+fn active_self_binding(state: &State, client: &str) -> bool {
+    state.packages.get(adapters::SELF_MCP_PACKAGE).is_some_and(|p| p.kind == PackageKind::Mcp)
+        && state.agents.get(&format!("{client}:global")).is_some_and(|agent| {
+            agent.scope == AgentScope::Global && agent.client == client
+                && agent.configs.iter().any(|name| state.configs.get(name)
+                    .is_some_and(|cfg| cfg.enabled && cfg.package == adapters::SELF_MCP_PACKAGE))
+        })
+}
+
+/// Explicit desktop opt-in. Never silently add other clients.
+pub fn bind_self_mcp(env: &AdapterEnv, command: &Path, client: &str) -> Result<Vec<adapters::SelfMcpStatus>> {
+    ensure_self_mcp_package_inner(env, command, Registration::One(client))?;
+    let statuses = self_mcp_status(env, command);
+    if !statuses.iter().any(|item| item.client == client && item.state == "ok") {
+        return Err(CoreError::msg(format!("MCP configuration not synchronized: {client}")));
+    }
+    Ok(statuses)
+}
+
+enum Registration<'a> {
+    Maintain,
+    One(&'a str),
+    All,
 }
 
 /// Ensure icydog's own MCP server (`command mcp`) exists as a managed MCP
@@ -1665,17 +1722,21 @@ pub fn self_mcp_status(env: &AdapterEnv, command: &Path) -> Vec<adapters::SelfMc
 /// Idempotent; agents that have an unmanaged `icydog` entry with a different
 /// command are left untouched and reported as conflicts.
 pub fn ensure_self_mcp_package(env: &AdapterEnv, command: &Path) -> Result<()> {
-    ensure_self_mcp_package_inner(env, command, false)
+    ensure_self_mcp_package_inner(env, command, Registration::All)
 }
 
-/// Starting the desktop after cleanup must not put the MCP entries back.
-pub fn auto_register_self_mcp(env: &AdapterEnv, command: &Path) {
-    if let Err(err) = ensure_self_mcp_package_inner(env, command, true) {
-        tracing::warn!("automatic self mcp registration failed: {err}");
+/// Upgrade only existing bindings. A clean start, disconnect or uninstall
+/// must never opt the user in to a client.
+pub fn maintain_self_mcp(env: &AdapterEnv, command: &Path) {
+    if env.paths.state_file().exists()
+        && let Err(err) = ensure_self_mcp_package_inner(env, command, Registration::Maintain)
+    {
+        tracing::warn!("self mcp maintenance failed: {err}");
     }
 }
 
-fn ensure_self_mcp_package_inner(env: &AdapterEnv, command: &Path, automatic: bool) -> Result<()> {
+fn ensure_self_mcp_package_inner(env: &AdapterEnv, command: &Path, mode: Registration<'_>) -> Result<()> {
+    let automatic = matches!(mode, Registration::Maintain);
     let command_str = store::path_string(command);
     let manifest = serde_json::json!({ "command": command_str, "args": ["mcp"] });
     let mut table = toml::value::Table::new();
@@ -1690,7 +1751,20 @@ fn ensure_self_mcp_package_inner(env: &AdapterEnv, command: &Path, automatic: bo
         if automatic && state.uninstall_prepared {
             return Ok(());
         }
+        if let Registration::One(client) = mode {
+            if !adapters::detect_global_clients(env).contains(&client) {
+                return Err(CoreError::msg(format!("agent not found: {client}")));
+            }
+            state.ignored_agents.remove(&format!("{client}:global"));
+        }
+        let had_legacy = state.packages.contains_key(legacy::OLD);
         legacy::retire(env, state)?;
+        if automatic && !state.packages.contains_key(adapters::SELF_MCP_PACKAGE) {
+            if had_legacy && !state.packages.contains_key(legacy::OLD) {
+                state::save_state_to(&env.paths, state)?;
+            }
+            return Ok(());
+        }
         state.uninstall_prepared = false;
         ensure_detected_agents(env, state);
         if state
@@ -1716,6 +1790,26 @@ fn ensure_self_mcp_package_inner(env: &AdapterEnv, command: &Path, automatic: bo
         let previous = store::mcp_manifest(&dest).ok();
         let needs_write = previous.as_ref() != Some(&manifest);
         let had_package = state.packages.contains_key(adapters::SELF_MCP_PACKAGE);
+        if automatic && !needs_write {
+            // Migrate the old unscoped launch command in place. No re-apply
+            // here: missing registrations and unrelated files stay untouched.
+            for client in adapters::detect_global_clients(env) {
+                if active_self_binding(state, client)
+                    && let Err(err) = upgrade_self_entry(env, client, &manifest)
+                {
+                    tracing::warn!("self mcp migration skipped {client}: {err}");
+                }
+            }
+            if had_legacy && !state.packages.contains_key(legacy::OLD) {
+                state::save_state_to(&env.paths, state)?;
+            }
+            return Ok(());
+        }
+        if let Registration::One(client) = mode
+            && blocked.iter().any(|item| item == client)
+        {
+            return Err(CoreError::msg(format!("refusing to overwrite unmanaged MCP entry: {client}")));
+        }
         if needs_write {
             fs::create_dir_all(&dest)?;
             fs::write(dest.join("mcp.toml"), &text)?;
@@ -1734,7 +1828,8 @@ fn ensure_self_mcp_package_inner(env: &AdapterEnv, command: &Path, automatic: bo
                 },
             );
         }
-        // Explicit "Enable and register" must resume a paused configuration.
+        let resuming = state.configs.get(&config_name).is_some_and(|cfg| !cfg.enabled);
+        // Explicit opt-in resumes a paused shared configuration.
         // Launching the desktop must never undo the user's pause.
         if let Some(config) = state.configs.get_mut(&config_name) {
             if !automatic {
@@ -1752,7 +1847,9 @@ fn ensure_self_mcp_package_inner(env: &AdapterEnv, command: &Path, automatic: bo
         }
         let mut to_bind: Vec<String> = Vec::new();
         for (agent_id, agent) in &state.agents {
-            if agent.scope != AgentScope::Global {
+            if automatic || agent.scope != AgentScope::Global
+                || matches!(mode, Registration::One(client) if agent.client != client)
+            {
                 continue;
             }
             let bound = agent.configs.iter().any(|name| {
@@ -1777,10 +1874,34 @@ fn ensure_self_mcp_package_inner(env: &AdapterEnv, command: &Path, automatic: bo
             tracing::info!("bound self mcp config {config_name} to {agent_id}");
         }
         let previous = previous.as_ref().filter(|_| had_package && needs_write);
-        save_and_apply_with_previous_self(env, state, true, previous)?;
+        // Connecting one client must not reapply other agents or projects.
+        // A resumed config or a moved executable affects its existing bindings.
+        save_and_apply(env, state, false)?;
+        state.apply_errors = apply_state(env, state, previous, |agent| {
+            let selected = match mode {
+                Registration::One(client) => agent.scope == AgentScope::Global && agent.client == client,
+                Registration::All => true,
+                Registration::Maintain => false,
+            };
+            selected || ((resuming || needs_write) && agent.configs.contains(&config_name))
+        })?.errors;
         tracing::info!("ensured self mcp package {} at {}", adapters::SELF_MCP_PACKAGE, command_str);
         Ok(())
     })
+}
+
+fn upgrade_self_entry(env: &AdapterEnv, client: &str, manifest: &serde_json::Value) -> Result<()> {
+    let target = adapters::global_mcp_target(env, client)?;
+    let Some(old) = mcp_config::read_entries(&target)? else { return Ok(()) };
+    let key = adapters::SELF_MCP_KEY;
+    let previous = mcp_config::render_entry(target.style, key, manifest)?;
+    if old.get(key) == Some(&previous) {
+        let scoped = adapters::scoped_self(manifest.clone(), client);
+        let mut new = old.clone();
+        new.insert(key.into(), mcp_config::render_entry(target.style, key, &scoped)?);
+        mcp_config::write_entries(&target, Some(&old), &new)?;
+    }
+    Ok(())
 }
 
 /// Ensure icydog's own MCP package is created and bound, then report each

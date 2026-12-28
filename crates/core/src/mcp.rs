@@ -7,15 +7,18 @@ use std::error::Error;
 use std::io::{BufRead, Write};
 
 pub fn serve(env: &AdapterEnv) -> Result<(), Box<dyn Error>> {
-    let stdin = std::io::stdin();
-    let stdout = std::io::stdout();
-    serve_io(env, stdin.lock(), stdout.lock())
+    serve_for_agent(env, None)
+}
+
+pub fn serve_for_agent(env: &AdapterEnv, client: Option<&str>) -> Result<(), Box<dyn Error>> {
+    serve_io(env, client, std::io::stdin().lock(), std::io::stdout().lock())
 }
 
 /// 处理换行分隔的 JSON-RPC 2.0 消息（MCP stdio 传输）。
 /// 无 `id` 的通知不回复；工具调用失败包装成 `isError` 结果而不是协议错误，便于 Agent 读到原因。
 pub fn serve_io<R: BufRead, W: Write>(
     env: &AdapterEnv,
+    client: Option<&str>,
     mut reader: R,
     mut writer: W,
 ) -> Result<(), Box<dyn Error>> {
@@ -30,7 +33,7 @@ pub fn serve_io<R: BufRead, W: Write>(
             continue;
         }
         let response = match serde_json::from_str::<Value>(trimmed) {
-            Ok(request) => handle_request(env, &request),
+            Ok(request) => handle_request(env, client, &request),
             Err(err) => Some(error_response(
                 Value::Null,
                 -32700,
@@ -57,7 +60,7 @@ fn error_response(id: Value, code: i64, message: &str) -> Value {
     })
 }
 
-fn handle_request(env: &AdapterEnv, request: &Value) -> Option<Value> {
+fn handle_request(env: &AdapterEnv, client: Option<&str>, request: &Value) -> Option<Value> {
     // Notifications (no id) never get a response.
     let id = request.get("id")?.clone();
     let method = request
@@ -88,7 +91,7 @@ fn handle_request(env: &AdapterEnv, request: &Value) -> Option<Value> {
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            match call_tool(env, name, &arguments) {
+            match call_tool(env, client, name, &arguments) {
                 Ok(text) => Ok(json!({
                     "content": [{ "type": "text", "text": text }],
                     "isError": false
@@ -124,10 +127,15 @@ fn pretty<T: Serialize>(value: &T) -> Result<String, CoreError> {
     Ok(serde_json::to_string_pretty(value)?)
 }
 
-fn call_tool(env: &AdapterEnv, name: &str, args: &Value) -> Result<String, CoreError> {
+fn call_tool(env: &AdapterEnv, client: Option<&str>, name: &str, args: &Value) -> Result<String, CoreError> {
     match name {
         "get_status" => pretty(&ops::get_graph(env)?),
-        "refresh" => pretty(&ops::refresh_agents(env)?),
+        "refresh" => {
+            let client = client.ok_or_else(|| CoreError::msg(
+                "Bind icydog MCP to a global Agent in the desktop app, then restart that Agent."
+            ))?;
+            pretty(&ops::refresh_from_mcp(env, client)?)
+        }
         "import_package" => {
             let source = required_str(args, "source")?;
             let package_name = args
@@ -185,7 +193,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "refresh",
-            "description": "Re-scan this machine: restore deleted global agents, adopt unmanaged global skills and MCP entries into icydog, then apply. Safe to call repeatedly.",
+            "description": "Only on user request from a bound global Agent. Scan all detected global clients, adopt eligible skills and MCP entries, restore ignored global agents and apply. Includes Codex user .agents/skills and .codex/skills.",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
@@ -317,7 +325,7 @@ mod tests {
         .join("\n")
             + "\n";
         let mut out = Vec::new();
-        serve_io(&env, input.as_bytes(), &mut out).unwrap();
+        serve_io(&env, None, input.as_bytes(), &mut out).unwrap();
         let lines: Vec<Value> = String::from_utf8(out)
             .unwrap()
             .lines()
@@ -330,7 +338,7 @@ mod tests {
         assert!(tools.iter().any(|tool| tool["name"] == "refresh"));
         assert_eq!(lines[2]["result"]["isError"], false);
         assert_eq!(lines[3]["result"]["isError"], true);
-        assert_eq!(lines[4]["result"]["isError"], false);
+        assert_eq!(lines[4]["result"]["isError"], true);
         assert_eq!(lines[5]["error"]["code"], -32601);
     }
 }

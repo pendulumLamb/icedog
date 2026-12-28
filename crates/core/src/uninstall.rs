@@ -39,6 +39,10 @@ pub(crate) fn restore(env: &AdapterEnv, state: &mut State) -> Result<()> {
         }
         let registered = state.agents.get(&format!("{client}:global"));
         for mut target in adapters::target_paths(env, &agent)? {
+            if let Some(dir) = target.managed_shared_dir(state)? {
+                let originals = original_skills(env, state, adapters::CODEX_SHARED, dir)?;
+                restore_skills(env, dir, &originals)?;
+            }
             for native in mcp_config::cleanup_targets(&target.mcp) {
                 target.mcp = native;
                 let originals = originals_for(env, state, &target)?;
@@ -128,10 +132,31 @@ fn timestamp() -> u128 {
 }
 
 fn originals_for(env: &AdapterEnv, state: &State, target: &TargetPaths) -> Result<Originals> {
-    let mut originals = Originals::default();
-    let saved = env.paths.root.join("original-skills").join(target.client);
+    let mut originals = Originals {
+        skills: original_skills(env, state, target.client, &target.skill_dir)?,
+        mcps: Map::new(),
+    };
+    let origin = adapters::mcp_origin_key(target.client, &target.mcp);
+    if let Some(mcps) = state.adopted_mcps.get(&origin) {
+        for (key, raw) in mcps {
+            store::validate_package_name(key)?;
+            originals.mcps.insert(key.clone(), serde_json::from_str(raw)?);
+        }
+    }
+    legacy_originals(env, state, target, &mut originals)?;
+    Ok(originals)
+}
+
+fn original_skills(
+    env: &AdapterEnv,
+    state: &State,
+    origin: &str,
+    dir: &Path,
+) -> Result<BTreeMap<String, PathBuf>> {
+    let mut originals = BTreeMap::new();
+    let saved = env.paths.root.join("original-skills").join(origin);
     let mut edited_packages = BTreeMap::new();
-    if let Some(skills) = state.adopted_skills.get(target.client) {
+    if let Some(skills) = state.adopted_skills.get(origin) {
         for (name, package) in skills {
             store::validate_package_name(name)?;
             store::validate_package_name(package)?;
@@ -156,33 +181,23 @@ fn originals_for(env: &AdapterEnv, state: &State, target: &TargetPaths) -> Resul
                     };
                 edited_packages.insert(package.clone(), edited);
             }
-            if let Some(dir) = edited_packages
+            if let Some(edited) = edited_packages
                 .get(package)
                 .and_then(|items| items.get(name))
             {
-                let path = target.skill_dir.join(name);
+                let path = dir.join(name);
                 // A retry after a later target failed sees a physical copy
                 // instead of the original link to the edited snapshot.
                 if adapters::managed_link_target(&path, &env.paths.store_dir())
-                    == Some(fs::canonicalize(dir)?)
-                    || same_skill(&path, dir)?
+                    == Some(fs::canonicalize(edited)?)
+                    || same_skill(&path, edited)?
                 {
-                    source = dir.clone();
+                    source = edited.clone();
                 }
             }
-            originals.skills.insert(name.clone(), source);
+            originals.insert(name.clone(), source);
         }
     }
-    let origin = adapters::mcp_origin_key(target.client, &target.mcp);
-    if let Some(mcps) = state.adopted_mcps.get(&origin) {
-        for (key, raw) in mcps {
-            store::validate_package_name(key)?;
-            originals
-                .mcps
-                .insert(key.clone(), serde_json::from_str(raw)?);
-        }
-    }
-    legacy_originals(env, state, target, &mut originals)?;
     Ok(originals)
 }
 
@@ -333,34 +348,20 @@ fn restore_target(
             {
                 store::validate_package_name(package)?;
                 let manifest = store::mcp_manifest(&env.paths.store_dir().join(package))?;
-                if mcp_config::render_entry(native.style, key, &manifest)
-                    .is_ok_and(|expected| expected == *existing)
+                let matches = |entry: &Value| {
+                    mcp_config::render_entry(native.style, key, entry)
+                        .is_ok_and(|expected| expected == *existing)
+                };
+                if matches(&manifest)
+                    || (key == adapters::SELF_MCP_KEY
+                        && matches(&adapters::scoped_self(manifest, target.client)))
                 {
                     entries.remove(key);
                 }
             }
         }
     }
-    // Unbinding can remove an empty skills directory. Recreate that one leaf
-    // only if a saved original needs it and the client root still exists.
-    if !originals.skills.is_empty()
-        && !target.skill_dir.try_exists()?
-        && target.skill_dir.parent().is_some_and(Path::is_dir)
-    {
-        fs::create_dir(&target.skill_dir)?;
-    }
-    if target.skill_dir.try_exists()? {
-        let store_dir = env.paths.store_dir();
-        for (name, source) in &originals.skills {
-            restore_skill(&target.skill_dir.join(name), source, &store_dir)?;
-        }
-        for entry in fs::read_dir(&target.skill_dir)? {
-            let path = entry?.path();
-            if adapters::managed_link_target(&path, &store_dir).is_some() {
-                adapters::remove_dir_link(&path)?;
-            }
-        }
-    }
+    restore_skills(env, &target.skill_dir, &originals.skills)?;
     let changed = old
         .as_ref()
         .map_or(!entries.is_empty(), |previous| previous != &entries);
@@ -373,6 +374,30 @@ fn restore_target(
             )));
         }
         mcp_config::write_entries(native, old.as_ref(), &entries)?;
+    }
+    Ok(())
+}
+
+fn restore_skills(env: &AdapterEnv, dir: &Path, skills: &BTreeMap<String, PathBuf>) -> Result<()> {
+    // Unbinding can remove an empty skills directory. Recreate that one leaf
+    // only if a saved original needs it and the client root still exists.
+    if !skills.is_empty()
+        && !dir.try_exists()?
+        && dir.parent().is_some_and(Path::is_dir)
+    {
+        fs::create_dir(dir)?;
+    }
+    if dir.try_exists()? {
+        let store_dir = env.paths.store_dir();
+        for (name, source) in skills {
+            restore_skill(&dir.join(name), source, &store_dir)?;
+        }
+        for entry in fs::read_dir(dir)? {
+            let path = entry?.path();
+            if adapters::managed_link_target(&path, &store_dir).is_some() {
+                adapters::remove_dir_link(&path)?;
+            }
+        }
     }
     Ok(())
 }

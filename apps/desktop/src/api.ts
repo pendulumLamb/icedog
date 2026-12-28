@@ -105,10 +105,6 @@ export function fetchGraph(): Promise<GraphSnapshot> {
   return invoke<GraphSnapshot>("get_graph");
 }
 
-export function refreshAgents(): Promise<GraphSnapshot> {
-  return invoke<GraphSnapshot>("refresh_agents");
-}
-
 export function getStateDir(): Promise<string> {
   return invoke<string>("get_state_dir");
 }
@@ -254,16 +250,12 @@ export interface SelfMcpStatus {
   message: string | null;
 }
 
-export function selfMcpCommand(): Promise<string> {
-  return invoke<string>("self_mcp_command");
-}
-
 export function selfMcpStatus(): Promise<SelfMcpStatus[]> {
   return invoke<SelfMcpStatus[]>("self_mcp_status");
 }
 
-export function registerSelfMcp(): Promise<SelfMcpStatus[]> {
-  return invoke<SelfMcpStatus[]>("register_self_mcp");
+export function registerSelfMcp(client: string): Promise<SelfMcpStatus[]> {
+  return invoke<SelfMcpStatus[]>("register_self_mcp", { client });
 }
 
 export interface AgentPlugin {
