@@ -73,14 +73,14 @@ Project agents write only to Claude Code and Kimi Code projects that have been o
 
 ## Installation
 
-[Download icydog for Windows or macOS](https://icydog.wylong.uno/en#download). The v0.1.0 installers predate the rename. The app may still display the previous name.
+[Download icydog for Windows or macOS](https://icydog.wylong.uno/en#download). Version 0.1.1 is the first build under the new name. It stores data in `~/.icydog` and does not automatically migrate settings from the previous release.
 
 | Platform | Architecture | Installer |
 | --- | --- | --- |
-| Windows | x64 | [`icydog_0.1.0_x64-setup.exe`](https://icydog.wylong.uno/download/v0.1.0/icydog_0.1.0_x64-setup.exe) |
-| macOS | Universal (Apple Silicon + Intel) | [`icydog_0.1.0_universal.dmg`](https://icydog.wylong.uno/download/v0.1.0/icydog_0.1.0_universal.dmg) |
+| Windows | x64 | [`icydog_0.1.1_x64-setup.exe`](https://icydog.wylong.uno/download/v0.1.1/icydog_0.1.1_x64-setup.exe) |
+| macOS | Universal (Apple Silicon + Intel) | [`icydog_0.1.1_universal.dmg`](https://icydog.wylong.uno/download/v0.1.1/icydog_0.1.1_universal.dmg) |
 
-SHA-256 checksums: [`SHA256SUMS.txt`](https://icydog.wylong.uno/download/v0.1.0/SHA256SUMS.txt).
+SHA-256 checksums: [`SHA256SUMS.txt`](https://icydog.wylong.uno/download/v0.1.1/SHA256SUMS.txt).
 
 > The installers are currently unsigned. On Windows, choose “More info → Run anyway” if SmartScreen appears. On macOS, right-click the app and choose “Open”, or run `xattr -dr com.apple.quarantine /Applications/icydog.app`.
 

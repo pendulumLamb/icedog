@@ -73,14 +73,14 @@ skill 透過目錄連結分發到各用戶端；MCP 合併寫入各用戶端原�
 
 ## 安裝
 
-[下載 Windows 或 macOS 版 icydog](https://icydog.wylong.uno/#download)。v0.1.0 安裝檔在更名前發布，安裝後的應用程式可能仍顯示原名稱。
+[下載 Windows 或 macOS 版 icydog](https://icydog.wylong.uno/#download)。v0.1.1 是更名後首次重新編譯的版本，使用獨立的 `~/.icydog` 資料目錄，不會自動移轉舊版設定。
 
 | 平台 | 架構 | 安裝檔 |
 | --- | --- | --- |
-| Windows | x64 | [`icydog_0.1.0_x64-setup.exe`](https://icydog.wylong.uno/download/v0.1.0/icydog_0.1.0_x64-setup.exe) |
-| macOS | Universal（Apple Silicon + Intel） | [`icydog_0.1.0_universal.dmg`](https://icydog.wylong.uno/download/v0.1.0/icydog_0.1.0_universal.dmg) |
+| Windows | x64 | [`icydog_0.1.1_x64-setup.exe`](https://icydog.wylong.uno/download/v0.1.1/icydog_0.1.1_x64-setup.exe) |
+| macOS | Universal（Apple Silicon + Intel） | [`icydog_0.1.1_universal.dmg`](https://icydog.wylong.uno/download/v0.1.1/icydog_0.1.1_universal.dmg) |
 
-SHA-256 校驗碼：[`SHA256SUMS.txt`](https://icydog.wylong.uno/download/v0.1.0/SHA256SUMS.txt)。
+SHA-256 校驗碼：[`SHA256SUMS.txt`](https://icydog.wylong.uno/download/v0.1.1/SHA256SUMS.txt)。
 
 > 目前安裝檔未簽章。Windows 如遇 SmartScreen 提示請選擇「更多資訊 → 仍要執行」；macOS 請右鍵應用程式選擇「開啟」，或執行 `xattr -dr com.apple.quarantine /Applications/icydog.app`。
 

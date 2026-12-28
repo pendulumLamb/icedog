@@ -14,7 +14,7 @@ Use a merge commit to promote `dev` to `main`. Before the next promotion, merge 
 
 ## Build and release
 
-macOS jobs use the Intel runner pool on the first attempt. If GitHub cannot allocate a runner, select **Re-run failed jobs** to retry on Apple Silicon. Both builds target a universal DMG. A retry runs the same commit and keeps the same PR requirements.
+macOS jobs use Apple Silicon first. If the runner fails, select **Re-run failed jobs** to retry on Intel. Both builds produce a universal DMG. Before upload, the workflow checks the Windows installer metadata and mounts the DMG to verify the app identifier, version and both CPU architectures. A retry runs the same commit and keeps the same PR requirements.
 
 1. Align the version in `Cargo.toml`, `apps/desktop/package.json` and `apps/desktop/src-tauri/tauri.conf.json`. Refresh the lockfile as needed and submit the change through `dev`.
 2. For a rehearsal, run **Build installers and release** manually on `dev`. Download the `release-bundle` Actions artifact. This path never publishes a GitHub Release.
