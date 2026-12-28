@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "icedog",
+  "productName": "icydog",
   "version": "0.1.0",
-  "identifier": "com.icedog.app",
+  "identifier": "com.icydog.app",
   "build": {
     "beforeDevCommand": "pnpm dev",
     "devUrl": "http://localhost:1420",
@@ -14,7 +14,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "icedog",
+        "title": "icydog",
         "width": 1280,
         "height": 800,
         "minWidth": 960,

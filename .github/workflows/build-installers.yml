@@ -105,8 +105,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$(find . -type f | wc -l)" -eq 2
-          win="icedog_${VERSION}_x64-setup.exe"
-          mac="icedog_${VERSION}_universal.dmg"
+          win="icydog_${VERSION}_x64-setup.exe"
+          mac="icydog_${VERSION}_universal.dmg"
           test -s "$win" && test -s "$mac"
           sha256sum --binary "$win" "$mac" > SHA256SUMS.txt
           sha256sum --check --strict SHA256SUMS.txt
@@ -118,7 +118,7 @@ jobs:
           retention-days: 14
 
   publish:
-    if: github.event_name == 'push' && github.ref_type == 'tag' && github.repository == 'pendulumLamb/icedog'
+    if: github.event_name == 'push' && github.ref_type == 'tag' && github.repository == 'pendulumLamb/icydog'
     needs: [version, checksums]
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -146,7 +146,7 @@ jobs:
             exit 1
           fi
           (cd bundle && sha256sum --check --strict SHA256SUMS.txt)
-          gh release create "$tag" --draft --verify-tag --title "icedog $tag" --generate-notes bundle/*
+          gh release create "$tag" --draft --verify-tag --title "icydog $tag" --generate-notes bundle/*
           gh release download "$tag" --dir readback
           cmp bundle/SHA256SUMS.txt readback/SHA256SUMS.txt
           (cd readback && sha256sum --check --strict SHA256SUMS.txt)

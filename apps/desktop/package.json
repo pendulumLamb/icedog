@@ -1,12 +1,12 @@
 {
-  "name": "icedog-desktop",
+  "name": "icydog-desktop",
   "private": true,
   "version": "0.1.0",
   "license": "Apache-2.0",
-  "homepage": "https://icedog.wylong.uno",
+  "homepage": "https://icydog.wylong.uno",
   "repository": {
     "type": "git",
-    "url": "https://github.com/pendulumLamb/icedog.git"
+    "url": "https://github.com/pendulumLamb/icydog.git"
   },
   "type": "module",
   "scripts": {

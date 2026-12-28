@@ -108,8 +108,8 @@ jobs:
     runs-on: ${{ matrix.platform == 'Windows' && 'windows-latest' || (github.run_attempt == 1 && 'macos-26-intel' || 'macos-26') }}
     timeout-minutes: 40
     env:
-      ICEDOG_HOME: ${{ github.workspace }}/.icedog-dev/state
-      ICEDOG_ALLOW_REAL_TARGETS: '0'
+      ICYDOG_HOME: ${{ github.workspace }}/.icydog-dev/state
+      ICYDOG_ALLOW_REAL_TARGETS: '0'
       CARGO_PROFILE_TEST_DEBUG: '0'
       CARGO_PROFILE_DEV_DEBUG: '0'
     steps:

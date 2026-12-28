@@ -135,7 +135,7 @@ onBeforeUnmount(() => {
     <div ref="panel">
       <div class="flex shrink-0 items-center gap-2 px-4 pb-2 pt-3">
         <img :src="logoUrl" alt="" class="size-4 shrink-0 rounded-[3px] object-cover" />
-        <span class="text-[15px] font-semibold">icedog</span>
+        <span class="text-[15px] font-semibold">icydog</span>
         <span class="ml-auto text-[11px] tabular-nums text-muted-foreground">
           {{ agents.length }}
         </span>

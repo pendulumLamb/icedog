@@ -19,7 +19,7 @@ concurrency:
 
 jobs:
   guard:
-    if: github.repository == 'pendulumLamb/icedog' && (github.event_name != 'workflow_run' || github.event.workflow_run.event == 'pull_request')
+    if: github.repository == 'pendulumLamb/icydog' && (github.event_name != 'workflow_run' || github.event.workflow_run.event == 'pull_request')
     runs-on: ubuntu-latest
     timeout-minutes: 4
     steps:

@@ -1534,17 +1534,17 @@ dependencies = [
 ]
 
 [[package]]
-name = "icedog-cli"
+name = "icydog-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
- "icedog-core",
+ "icydog-core",
  "serde_json",
  "tracing",
 ]
 
 [[package]]
-name = "icedog-core"
+name = "icydog-core"
 version = "0.1.0"
 dependencies = [
  "dirs",
@@ -1565,10 +1565,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "icedog-desktop"
+name = "icydog-desktop"
 version = "0.1.0"
 dependencies = [
- "icedog-core",
+ "icydog-core",
  "serde",
  "serde_json",
  "tauri",

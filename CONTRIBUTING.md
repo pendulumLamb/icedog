@@ -1,4 +1,4 @@
-# Contributing to icedog
+# Contributing to icydog
 
 Open a topic branch from `dev` and choose `dev` as the pull request base. Direct pushes to either protected branch are blocked. Only a release PR from this repository's own `dev` can target `main`. Other PRs targeting `main` may appear briefly before the guard closes them.
 

@@ -70,7 +70,7 @@ fn handle_request(env: &AdapterEnv, request: &Value) -> Option<Value> {
             Ok(json!({
                 "protocolVersion": version,
                 "capabilities": { "tools": {} },
-                "serverInfo": { "name": "icedog", "version": env!("CARGO_PKG_VERSION") }
+                "serverInfo": { "name": "icydog", "version": env!("CARGO_PKG_VERSION") }
             }))
         }
         "ping" => Ok(json!({})),
@@ -176,12 +176,12 @@ fn tool_definitions() -> Value {
     json!([
         {
             "name": "get_status",
-            "description": "Show the current icedog graph: packages, configs, agents, statuses and diagnostics.",
+            "description": "Show the current icydog graph: packages, configs, agents, statuses and diagnostics.",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
             "name": "refresh",
-            "description": "Re-scan this machine: restore deleted global agents, adopt unmanaged global skills and MCP entries into icedog, then apply. Safe to call repeatedly.",
+            "description": "Re-scan this machine: restore deleted global agents, adopt unmanaged global skills and MCP entries into icydog, then apply. Safe to call repeatedly.",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
@@ -321,7 +321,7 @@ mod tests {
             .collect();
         assert_eq!(lines.len(), 6);
         assert_eq!(lines[0]["result"]["protocolVersion"], "2025-06-18");
-        assert_eq!(lines[0]["result"]["serverInfo"]["name"], "icedog");
+        assert_eq!(lines[0]["result"]["serverInfo"]["name"], "icydog");
         let tools = lines[1]["result"]["tools"].as_array().unwrap();
         assert!(tools.iter().any(|tool| tool["name"] == "refresh"));
         assert_eq!(lines[2]["result"]["isError"], false);

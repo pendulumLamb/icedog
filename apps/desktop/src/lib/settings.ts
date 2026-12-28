@@ -3,7 +3,7 @@ import { ref, watch } from "vue";
 export type Locale = "zh" | "en";
 export type Theme = "system" | "dark" | "light";
 
-const STORAGE_KEY = "icedog-settings";
+const STORAGE_KEY = "icydog-settings";
 
 function loadStored(): { locale?: Locale; theme?: Theme } {
   try {

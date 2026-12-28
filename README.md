@@ -1,12 +1,12 @@
 <div align="center">
-  <img src="docs/assets/logo.webp" alt="icedog logo" width="112" />
-  <h1>icedog</h1>
+  <img src="docs/assets/logo.webp" alt="icydog logo" width="112" />
+  <h1>icydog</h1>
   <p><strong>One home for every coding agent's skills and MCP servers.</strong></p>
   <p>Install once into a central store, route through <code>Package → Config → Agent</code>,<br/>and manage all 13 local coding agents on a visual canvas.</p>
 </div>
 
 <p align="center">
-  <a href="https://icedog.wylong.uno"><img alt="Website" src="https://img.shields.io/badge/website-icedog.wylong.uno-2563eb?style=flat-square" /></a>
+  <a href="https://icydog.wylong.uno"><img alt="Website" src="https://img.shields.io/badge/website-icydog.wylong.uno-2563eb?style=flat-square" /></a>
   <img alt="Platforms" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS-111827?style=flat-square" />
   <img alt="Rust" src="https://img.shields.io/badge/Rust-2024-dea584?style=flat-square&logo=rust&logoColor=white" />
   <img alt="Tauri" src="https://img.shields.io/badge/Tauri-2-24C8DB?style=flat-square" />
@@ -19,24 +19,24 @@
 </p>
 
 <p align="center">
-  <a href="https://icedog.wylong.uno"><strong>Website</strong></a> ·
+  <a href="https://icydog.wylong.uno"><strong>Website</strong></a> ·
   <a href="#installation"><strong>Download</strong></a> ·
   <a href="docs/development.md"><strong>Documentation</strong></a>
 </p>
 
-![icedog desktop application](docs/assets/app.webp)
+![icydog desktop application](docs/assets/app.webp)
 
-## Why icedog
+## Why icydog
 
 Coding agents each keep their own copy of skills and MCP servers under different directories and file formats. Installing the same skill or MCP server five times wastes disk space, drifts out of sync, and leaves stray links and config entries behind.
 
-icedog keeps a single copy of every package in a central store and treats everything else as a projection:
+icydog keeps a single copy of every package in a central store and treats everything else as a projection:
 
 ```text
 Package (content snapshot) ──▶ Config (atomic switch) ──▶ Agent (global / project)
 ```
 
-Skills are linked from the store with directory links. MCP servers are merged into each client's native config format, and only icedog-managed entries are ever touched.
+Skills are linked from the store with directory links. MCP servers are merged into each client's native config format, and only icydog-managed entries are ever touched.
 
 ## Features
 
@@ -45,11 +45,11 @@ Skills are linked from the store with directory links. MCP servers are merged in
 - **Visual control plane** — A Tauri v2 + Vue 3 desktop app renders packages, configs, and agents as a node graph. Drag from a node handle to bind, inspect status in the side panel, watch managed artifacts update on apply, and see external `state.toml` edits refresh automatically.
 - **13 supported agents** — Claude Code, Kimi Code, Codex, Gemini CLI, Grok Build, OpenCode, Hermes Agent, Pi, MiniMax Code, DeepSeek Harness, Antigravity, Oh My Pi, and ZCode. Each client gets its native MCP format: JSON, JSONC, TOML, YAML, or DeepSeek Harness profile patches.
 - **Adopt existing setups** — Refresh detects installed agents, adopts existing global skills and MCP entries into packages and configs, classifies skills by `.skill-lock.json`, GitHub repository contents, or shared name prefixes, and detects the original repository of MCP entries via npm / PyPI metadata.
-- **Project-level agents** — Bind configs to a project directory once. icedog only writes to project-capable clients that have actually opened the project (Claude Code and Kimi Code), so unused agents never get stray `.claude` or `.mcp.json` files.
+- **Project-level agents** — Bind configs to a project directory once. icydog only writes to project-capable clients that have actually opened the project (Claude Code and Kimi Code), so unused agents never get stray `.claude` or `.mcp.json` files.
 - **Safe by construction** — Existing unmanaged entries are never overwritten; conflicts are reported as `conflict`. Apply is idempotent, removes stale managed artifacts, leaves config files untouched when nothing changed, and preserves comments and unmanaged content.
-- **Built-in MCP server** — On launch, icedog registers itself as the reserved `icedog` MCP package so agents can query status, import packages, manage bindings, refresh, apply, and run diagnostics through MCP. If a manual `icedog` entry with a different command already exists, icedog leaves it untouched and reports a conflict.
-- **CLI parity** — Every operation is implemented once in `crates/core` and shared by the desktop app, the `icedog` CLI, and the MCP server.
-- **Plugin shortcuts & one-click restore** — View and toggle native plugins for supported clients from the agent drawer. Before uninstalling icedog, “Restore all” converts managed skill links back into real directories, removes managed MCP entries, cleans project `.git/info/exclude`, and clears bindings without deleting your packages or configs.
+- **Built-in MCP server** — On launch, icydog registers itself as the reserved `icydog` MCP package so agents can query status, import packages, manage bindings, refresh, apply, and run diagnostics through MCP. If a manual `icydog` entry with a different command already exists, icydog leaves it untouched and reports a conflict.
+- **CLI parity** — Every operation is implemented once in `crates/core` and shared by the desktop app, the `icydog` CLI, and the MCP server.
+- **Plugin shortcuts & one-click restore** — View and toggle native plugins for supported clients from the agent drawer. Before uninstalling icydog, “Restore all” converts managed skill links back into real directories, removes managed MCP entries, cleans project `.git/info/exclude`, and clears bindings without deleting your packages or configs.
 
 ## Supported agents
 
@@ -73,16 +73,16 @@ Project agents write only to Claude Code and Kimi Code projects that have been o
 
 ## Installation
 
-Prebuilt installers are stored in [`releases/`](releases/):
+[Download icydog for Windows or macOS](https://icydog.wylong.uno/en#download). The v0.1.0 installers predate the rename. The app may still display the previous name.
 
 | Platform | Architecture | Installer |
 | --- | --- | --- |
-| Windows | x64 | [`releases/v0.1.0/icedog_0.1.0_x64-setup.exe`](releases/v0.1.0/icedog_0.1.0_x64-setup.exe) |
-| macOS | Universal (Apple Silicon + Intel) | [`releases/v0.1.0/icedog_0.1.0_universal.dmg`](releases/v0.1.0/icedog_0.1.0_universal.dmg) |
+| Windows | x64 | [`icydog_0.1.0_x64-setup.exe`](https://icydog.wylong.uno/download/v0.1.0/icydog_0.1.0_x64-setup.exe) |
+| macOS | Universal (Apple Silicon + Intel) | [`icydog_0.1.0_universal.dmg`](https://icydog.wylong.uno/download/v0.1.0/icydog_0.1.0_universal.dmg) |
 
-SHA-256 checksums: [`releases/v0.1.0/SHA256SUMS.txt`](releases/v0.1.0/SHA256SUMS.txt).
+SHA-256 checksums: [`SHA256SUMS.txt`](https://icydog.wylong.uno/download/v0.1.0/SHA256SUMS.txt).
 
-> The installers are currently unsigned. On Windows, choose “More info → Run anyway” if SmartScreen appears. On macOS, right-click the app and choose “Open”, or run `xattr -dr com.apple.quarantine /Applications/icedog.app`.
+> The installers are currently unsigned. On Windows, choose “More info → Run anyway” if SmartScreen appears. On macOS, right-click the app and choose “Open”, or run `xattr -dr com.apple.quarantine /Applications/icydog.app`.
 
 Windows requires [WebView2](https://developer.microsoft.com/microsoft-edge/webview2/) (preinstalled on Windows 11 and current Windows 10).
 
@@ -109,11 +109,11 @@ cd apps/desktop && pnpm build
 
 ## Quick start
 
-1. **Launch icedog.** It detects global agents on this machine and registers itself as the `icedog` MCP server.
-2. **Add packages.** Right-click the canvas to import a local folder, a GitHub repository, or a launch command. Skills and MCP servers are stored once under `~/.icedog/store/`.
+1. **Launch icydog.** It detects global agents on this machine and registers itself as the `icydog` MCP server.
+2. **Add packages.** Right-click the canvas to import a local folder, a GitHub repository, or a launch command. Skills and MCP servers are stored once under `~/.icydog/store/`.
 3. **Create a config and connect it.** Create an atomic config, then drag from the config node to a global agent or a project to create an `apply` edge.
 4. **Refresh to adopt existing content.** Click refresh to import skills and MCP servers already installed in your global agent directories. Existing managed artifacts are reconciled idempotently.
-5. **Before uninstalling icedog**, run **Restore all** in Settings to turn managed links back into real directories and remove managed MCP entries.
+5. **Before uninstalling icydog**, run **Restore all** in Settings to turn managed links back into real directories and remove managed MCP entries.
 
 ## How it works
 
@@ -130,36 +130,36 @@ flowchart LR
   C -->|apply| J[Project agent]
 ```
 
-- **State:** `~/.icedog/state.toml` stores packages, configs, agents, and bindings; `~/.icedog/ui-layout.json` stores canvas positions only.
-- **Content:** `~/.icedog/store/<package>/` holds one snapshot per package. Skills are linked into each target; MCP servers are rendered into each client's native config.
-- **Managed entries:** Skill links must point into the store, and MCP keys starting with `icedog-` (plus the reserved `icedog` self entry) belong to icedog. Everything else is user content and is preserved verbatim.
-- **Isolation:** release builds use `~/.icedog`; debug builds use `~/.icedog-dev` and sandbox global agent targets unless `ICEDOG_ALLOW_REAL_TARGETS=1` is set. Override the state directory with `ICEDOG_HOME`.
-- **Conflicts & errors:** A pre-existing unmanaged skill or MCP entry with the same name is reported as a conflict and never overwritten. Apply errors keep the saved state, surface in the UI and `apply_errors`, and are logged under `~/.icedog/logs/`.
+- **State:** `~/.icydog/state.toml` stores packages, configs, agents, and bindings; `~/.icydog/ui-layout.json` stores canvas positions only.
+- **Content:** `~/.icydog/store/<package>/` holds one snapshot per package. Skills are linked into each target; MCP servers are rendered into each client's native config.
+- **Managed entries:** Skill links must point into the store, and MCP keys starting with `icydog-` (plus the reserved `icydog` self entry) belong to icydog. Everything else is user content and is preserved verbatim.
+- **Isolation:** release builds use `~/.icydog`; debug builds use `~/.icydog-dev` and sandbox global agent targets unless `ICYDOG_ALLOW_REAL_TARGETS=1` is set. Override the state directory with `ICYDOG_HOME`.
+- **Conflicts & errors:** A pre-existing unmanaged skill or MCP entry with the same name is reported as a conflict and never overwritten. Apply errors keep the saved state, surface in the UI and `apply_errors`, and are logged under `~/.icydog/logs/`.
 
 ## CLI and MCP
 
 The desktop app and CLI share the same binary core and state directory:
 
 ```text
-icedog add <path-or-git-url> [--name <name>] [--path <subpath>]
-icedog package list | delete <package>
-icedog config create <name> <package> | enable <name> | disable <name> | delete <name>
-icedog agent list | add --project <path> | bind <agent-id> <config> | unbind <agent-id> <config>
-icedog apply [--agent <agent-id>]
-icedog status [--json]
-icedog doctor [--fix] [--json]
-icedog refresh
-icedog mcp
+icydog add <path-or-git-url> [--name <name>] [--path <subpath>]
+icydog package list | delete <package>
+icydog config create <name> <package> | enable <name> | disable <name> | delete <name>
+icydog agent list | add --project <path> | bind <agent-id> <config> | unbind <agent-id> <config>
+icydog apply [--agent <agent-id>]
+icydog status [--json]
+icydog doctor [--fix] [--json]
+icydog refresh
+icydog mcp
 ```
 
-`icedog mcp` (and `icedog-desktop mcp`) serves a stdio MCP endpoint with tools for status, refresh, package import, config management, binding, apply, and diagnostics. All operations share the same state lock as the desktop app.
+`icydog mcp` (and `icydog-desktop mcp`) serves a stdio MCP endpoint with tools for status, refresh, package import, config management, binding, apply, and diagnostics. All operations share the same state lock as the desktop app.
 
 ## Documentation
 
-- [Website](https://icedog.wylong.uno)
+- [Website](https://icydog.wylong.uno)
 - [Development guide](docs/development.md) — architecture, disk layout, write rules, client adapters, and the complete CLI/MCP reference
 - [AGENTS.md](AGENTS.md) — contributor and coding-agent conventions
-- [Releases](releases/) — prebuilt Windows and macOS installers
+- [Releases](https://icydog.wylong.uno/en#download) — prebuilt Windows and macOS installers
 
 ## Contributing
 
@@ -169,8 +169,8 @@ Issues and pull requests are welcome. Keep business logic in `crates/core` so th
 
 ## License
 
-icedog is licensed under the [Apache License, Version 2.0](LICENSE).
+icydog is licensed under the [Apache License, Version 2.0](LICENSE).
 
 <div align="center">
-  <sub>Built with Rust, Tauri, and Vue. <a href="https://icedog.wylong.uno">icedog.wylong.uno</a></sub>
+  <sub>Built with Rust, Tauri, and Vue. <a href="https://icydog.wylong.uno">icydog.wylong.uno</a></sub>
 </div>
