@@ -37,6 +37,11 @@ jobs:
           cd bundle
           gh release download "$tag" -p "icydog_${v}_x64-setup.exe" -p "icydog_${v}_universal.dmg" -p SHA256SUMS.txt
           sha256sum --binary "icydog_${v}_x64-setup.exe" "icydog_${v}_universal.dmg" | cmp - SHA256SUMS.txt
+          if [[ "$(printf '%s\n' 0.1.8 "$v" | sort -V | head -n1)" == 0.1.8 ]]; then
+            gh release download "$tag" -p latest.json -p "icydog_${v}_x64-setup.exe.sig" \
+              -p "icydog_${v}_universal.app.tar.gz" -p "icydog_${v}_universal.app.tar.gz.sig"
+            jq -e --arg v "$v" '.version == $v' latest.json >/dev/null
+          fi
           echo "version=$v" >> "$GITHUB_OUTPUT"
       - name: Trigger the download mirror and compare public files
         if: steps.release.outputs.version != ''
@@ -54,6 +59,10 @@ jobs:
           done
           jq -e --arg v "$VERSION" '.version == $v' release.json >/dev/null
           mkdir readback
+          if [[ -f bundle/latest.json ]]; then
+            curl -fsS --max-time 60 --retry 3 "$origin/latest.json" -o latest.json
+            cmp bundle/latest.json latest.json
+          fi
           for path in bundle/*; do
             name=$(basename "$path")
             curl -fsS --max-time 120 --retry 3 "$origin/download/v$VERSION/$name" -o "readback/$name"

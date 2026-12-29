@@ -83,12 +83,14 @@ Global agents are detected automatically. See [docs/development.md](docs/develop
 
 | Platform | Architecture | Installer |
 | --- | --- | --- |
-| Windows | x64 | [`icydog_0.1.7_x64-setup.exe`](https://icydog.wylong.uno/download/v0.1.7/icydog_0.1.7_x64-setup.exe) |
-| macOS | Universal (Apple Silicon + Intel) | [`icydog_0.1.7_universal.dmg`](https://icydog.wylong.uno/download/v0.1.7/icydog_0.1.7_universal.dmg) |
+| Windows | x64 | [`icydog_0.1.8_x64-setup.exe`](https://icydog-downloads.wylong.uno/download/v0.1.8/icydog_0.1.8_x64-setup.exe) |
+| macOS | Universal (Apple Silicon + Intel) | [`icydog_0.1.8_universal.dmg`](https://icydog-downloads.wylong.uno/download/v0.1.8/icydog_0.1.8_universal.dmg) |
 
-SHA-256 checksums: [`SHA256SUMS.txt`](https://icydog.wylong.uno/download/v0.1.7/SHA256SUMS.txt).
+SHA-256 checksums: [`SHA256SUMS.txt`](https://icydog-downloads.wylong.uno/download/v0.1.8/SHA256SUMS.txt).
 
-> The installers are currently unsigned. On Windows, choose “More info → Run anyway” if SmartScreen appears. On macOS, right-click the app and choose “Open”, or run `xattr -dr com.apple.quarantine /Applications/icydog.app`.
+Install v0.1.8 manually once if you use an older version. After that, the desktop app checks for stable updates at startup and under Settings → General. Save your work and close connected agents before choosing Install and restart. The app verifies the signed version and package before installing.
+
+> Windows installers lack Authenticode signing. macOS builds lack Developer ID signing and notarization. Compare the SHA-256 checksum before opening a manual download.
 
 Windows requires [WebView2](https://developer.microsoft.com/microsoft-edge/webview2/) (preinstalled on Windows 11 and current Windows 10).
 

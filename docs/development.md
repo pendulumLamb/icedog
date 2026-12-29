@@ -43,6 +43,7 @@
 桌面端在挂载前通过 `desktop_platform` 获取目标平台。Windows 使用右侧窗口按钮，macOS 通过 `src-tauri/tauri.macos.conf.json` 叠加原生标题栏并给左侧系统按钮预留空间。修改窗口尺寸或最小尺寸时，同步检查两份配置中的主窗口。官网演示通过模拟 IPC 提供平台并绘制窗口按钮。程序只按平台调整内置示例与操作文案，保留后端返回的实际目录、用户输入和 URL。
 
 - 优先使用非空环境变量 `ICYDOG_HOME`；
+- 从 v0.1.8 起，桌面端在发布构建启动后异步查询 `https://icydog-downloads.wylong.uno/latest.json`。用户在「设置 → 常规」可检查更新，确认后才下载、验签并安装。调试构建和网页演示不检查更新。更新与卸载清理互斥。版本、签名及发布流程见 [CI/CD](ci-cd.md)。
 - release 构建默认 `~/.icydog`；
 - debug 构建默认 `~/.icydog-dev`，避免开发调试污染真实的 Agent 配置与 skill 链接；
 - debug 构建下各客户端的全局配置目录默认映射到 `<state_dir>/targets` 沙箱中；只有显式设置 `ICYDOG_ALLOW_REAL_TARGETS=1` 才允许指向真实全局配置。
@@ -392,4 +393,4 @@ pnpm build
 ## 9. 已知限制 / 后续
 
 - 没有版本历史/回滚界面；重复导入同名包会更新到仓库最新 tag（或默认分支 HEAD）。
-- 链接创建失败时的复制模式回退、安装包发布脚本、cc-switch 之外的 IDE 适配器（Cursor 等）尚未实现。
+- 链接创建失败时的复制模式回退、cc-switch 之外的 IDE 适配器（Cursor 等）尚未实现。

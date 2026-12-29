@@ -21,10 +21,16 @@ macOS jobs use Apple Silicon first. If the runner fails, select **Re-run failed 
 1. Align the version in `Cargo.toml`, `apps/desktop/package.json` and `apps/desktop/src-tauri/tauri.conf.json`. Refresh the lockfile as needed and submit the change through `dev`.
 2. For a rehearsal, run **Build installers and release** manually on `dev`. Download the `release-bundle` Actions artifact. This path never publishes a GitHub Release.
 3. After a reviewed promotion to `main`, tag the current main commit with `vX.Y.Z` and push that single tag. The tag, main commit and package versions must match.
-4. The [release workflow](../.github/workflows/build-installers.yml) runs CI again and builds Windows x64 NSIS and universal macOS DMG installers. It checks the filenames, computes SHA-256 checksums and stages the three files as a draft. Only the publication job can write release contents. It downloads the draft, compares checksums and publishes a prerelease after verification.
+4. The [release workflow](../.github/workflows/build-installers.yml) runs CI again and builds Windows x64 NSIS and universal macOS DMG installers. It validates both installers and writes their SHA-256 checksums. A separate signing job prepares the Windows installer and a universal app archive taken from the mounted DMG. The draft contains both installers, SHA256SUMS.txt, the app archive, two signatures and latest.json. Only the publication job can write release contents. It downloads the draft, compares checksums and publishes a prerelease after verification.
 5. If verification fails, inspect the draft and artifacts. Existing releases and drafts are never overwritten. Do not move a published tag. Use a new version for a correction.
 6. Install and verify the prerelease before promoting it in GitHub Releases. Clear the prerelease flag and make it the latest stable release. [Sync stable downloads](../.github/workflows/sync-downloads.yml) runs on this promotion and can also be run manually. It verifies the latest release, requests the public mirror manifest and compares each public file with the GitHub asset. Publishing an older release does not replace the latest downloads.
 7. The website uses `https://icydog-downloads.wylong.uno/release.json` as its version source. The download Worker can mirror the verified assets into R2 when a bucket is bound. The public GitHub release remains the fallback. No Cloudflare write token is shared with the source repository.
+
+## Desktop updater
+
+Use a dedicated Tauri signing key. Put its public half in the updater configuration and the private half in the `TAURI_SIGNING_PRIVATE_KEY` environment secret in `icydog-updater`. Restrict environment deployments to version tags matching `v*`. Only the sign step receives that secret. Keep a separate encrypted key backup. Changing the public key without a transition release will break installed clients.
+
+The sign job checks the npm package hashes against values pinned from the desktop pnpm lockfile before running the standalone Tauri CLI. Update both hashes and the CLI version together. The trusted signature comment must include the app version. A Windows x64 installer and a universal macOS archive serve all three platform keys. The app only installs after user confirmation, an exact stable URL check and successful signature verification. A manual upgrade to v0.1.8 is required for older versions.
 
 ## Optional Apple signing
 

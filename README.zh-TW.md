@@ -83,12 +83,14 @@ icydog 只讀取 Codex 使用者層級設定檔 `$CODEX_HOME/config.toml`（預�
 
 | 平台 | 架構 | 安裝檔 |
 | --- | --- | --- |
-| Windows | x64 | [`icydog_0.1.7_x64-setup.exe`](https://icydog.wylong.uno/download/v0.1.7/icydog_0.1.7_x64-setup.exe) |
-| macOS | Universal（Apple Silicon + Intel） | [`icydog_0.1.7_universal.dmg`](https://icydog.wylong.uno/download/v0.1.7/icydog_0.1.7_universal.dmg) |
+| Windows | x64 | [`icydog_0.1.8_x64-setup.exe`](https://icydog-downloads.wylong.uno/download/v0.1.8/icydog_0.1.8_x64-setup.exe) |
+| macOS | Universal（Apple Silicon + Intel） | [`icydog_0.1.8_universal.dmg`](https://icydog-downloads.wylong.uno/download/v0.1.8/icydog_0.1.8_universal.dmg) |
 
-SHA-256 校驗碼：[`SHA256SUMS.txt`](https://icydog.wylong.uno/download/v0.1.7/SHA256SUMS.txt)。
+SHA-256 校驗碼：[`SHA256SUMS.txt`](https://icydog-downloads.wylong.uno/download/v0.1.8/SHA256SUMS.txt)。
 
-> 目前安裝檔未簽章。Windows 如遇 SmartScreen 提示請選擇「更多資訊 → 仍要執行」；macOS 請右鍵應用程式選擇「開啟」，或執行 `xattr -dr com.apple.quarantine /Applications/icydog.app`。
+舊版使用者需先手動安裝 v0.1.8。之後，桌面版會在啟動時檢查正式版更新，也可在「設定 → 一般」手動檢查。儲存工作並關閉已連線的 Agent 後，選擇「安裝並重新啟動」。應用程式會驗證更新檔及其簽章中的版本號。
+
+> Windows 安裝檔尚無 Authenticode 簽章，macOS 版尚無 Developer ID 簽章與公證。手動下載後請先核對 SHA-256 校驗碼。
 
 Windows 需要 [WebView2](https://developer.microsoft.com/microsoft-edge/webview2/)（Windows 11 與較新的 Windows 10 已內建）。
 

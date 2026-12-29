@@ -1,3 +1,5 @@
+mod updates;
+
 use icydog_core::adapters::AdapterEnv;
 use icydog_core::error::CoreError;
 use icydog_core::model::GraphSnapshot;
@@ -218,17 +220,16 @@ async fn restore_all() -> Result<RestoreReport, String> {
     run_blocking(|| ops::restore_all(&AdapterEnv::current())).await
 }
 
-// Protect cleanup from duplicate requests, tray Quit, or Cmd+Q while the
-// blocking operation owns the state lock. Failed attempts stay open for retry.
-static PREPARING_UNINSTALL: AtomicBool = AtomicBool::new(false);
+// Serialize updates and uninstall cleanup, and block Quit during either operation.
+static MAINTENANCE_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 #[tauri::command]
 async fn prepare_uninstall(app: tauri::AppHandle) -> Result<(), String> {
-    if PREPARING_UNINSTALL.swap(true, Ordering::AcqRel) {
-        return Err("uninstall cleanup is already running".to_string());
+    if MAINTENANCE_ACTIVE.swap(true, Ordering::AcqRel) {
+        return Err("update or uninstall cleanup is already running".to_string());
     }
     let result = run_blocking(|| ops::prepare_uninstall(&AdapterEnv::current())).await;
-    PREPARING_UNINSTALL.store(false, Ordering::Release);
+    MAINTENANCE_ACTIVE.store(false, Ordering::Release);
     result?;
     app.exit(0);
     Ok(())
@@ -589,7 +590,7 @@ fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
     window.on_window_event(move |event| {
         if let WindowEvent::CloseRequested { api, .. } = event {
             api.prevent_close();
-            if !PREPARING_UNINSTALL.load(Ordering::Acquire) {
+            if !MAINTENANCE_ACTIVE.load(Ordering::Acquire) {
                 let _ = hide_on_close.hide();
             }
         }
@@ -605,6 +606,7 @@ pub fn run() {
     tracing::info!("icydog desktop started");
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             #[cfg(target_os = "macos")]
@@ -652,6 +654,8 @@ pub fn run() {
             apply_all,
             doctor,
             restore_all,
+            updates::check_desktop_update,
+            updates::install_desktop_update,
             prepare_uninstall,
             load_layout,
             save_layout,
@@ -663,7 +667,7 @@ pub fn run() {
         .expect("error while building tauri application")
         .run(|_app, _event| {
             if let tauri::RunEvent::ExitRequested { api, .. } = &_event
-                && PREPARING_UNINSTALL.load(Ordering::Acquire)
+                && MAINTENANCE_ACTIVE.load(Ordering::Acquire)
             {
                 api.prevent_exit();
             }

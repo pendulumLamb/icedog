@@ -83,12 +83,14 @@ Codex の信頼状態はユーザー設定ファイル `$CODEX_HOME/config.toml`
 
 | プラットフォーム | アーキテクチャ | インストーラー |
 | --- | --- | --- |
-| Windows | x64 | [`icydog_0.1.7_x64-setup.exe`](https://icydog.wylong.uno/download/v0.1.7/icydog_0.1.7_x64-setup.exe) |
-| macOS | Universal（Apple Silicon + Intel） | [`icydog_0.1.7_universal.dmg`](https://icydog.wylong.uno/download/v0.1.7/icydog_0.1.7_universal.dmg) |
+| Windows | x64 | [`icydog_0.1.8_x64-setup.exe`](https://icydog-downloads.wylong.uno/download/v0.1.8/icydog_0.1.8_x64-setup.exe) |
+| macOS | Universal（Apple Silicon + Intel） | [`icydog_0.1.8_universal.dmg`](https://icydog-downloads.wylong.uno/download/v0.1.8/icydog_0.1.8_universal.dmg) |
 
-SHA-256 チェックサム：[`SHA256SUMS.txt`](https://icydog.wylong.uno/download/v0.1.7/SHA256SUMS.txt)。
+SHA-256 チェックサム：[`SHA256SUMS.txt`](https://icydog-downloads.wylong.uno/download/v0.1.8/SHA256SUMS.txt)。
 
-> 現在のインストーラーは未署名です。Windows で SmartScreen が表示された場合は「詳細情報 → 実行」を選択してください。macOS ではアプリを右クリックして「開く」を選ぶか、`xattr -dr com.apple.quarantine /Applications/icydog.app` を実行してください。
+旧バージョンからは一度 v0.1.8 を手動でインストールしてください。以後は起動時または設定画面で安定版の更新を確認できます。作業を保存し、接続中の Agent を終了してからインストールと再起動を選択してください。アプリが更新ファイルと署名に含まれるバージョンを検証します。
+
+> Windows 版は Authenticode 署名なし、macOS 版は Developer ID 署名と公証なしで配布しています。手動でダウンロードした場合は SHA-256 を確認してください。
 
 Windows では [WebView2](https://developer.microsoft.com/microsoft-edge/webview2/) が必要です（Windows 11 と最新の Windows 10 には同梱）。
 
