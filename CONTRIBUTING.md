@@ -13,7 +13,7 @@ Open a topic branch from `dev` and choose `dev` as the pull request base. Direct
 
 - **PR policy** checks the base and head branches.
 - **Anti Slop** checks the description, template, diff size and file changes. Keep the PR within 80 files and 10,000 changed lines. Publish new installers through the [release process](docs/ci-cd.md). Do not add them to `releases/`. Contributor account age and profile details are not scored.
-- **CI gate** requires the policy, Anti Slop and the Windows and macOS test jobs to pass. Resolve review threads and keep your branch up to date with `dev`.
+- **CI gate** requires the policy, Anti Slop and the checks selected by the [CI scope rules](docs/ci-cd.md#verification) to pass. All release PRs run Windows and macOS tests. Resolve review threads and keep your branch up to date with `dev`.
 
 If a check fails, read the job summary and correct the PR description or push a fix. Both actions trigger another check. If a maintainer reopens a PR and Anti Slop reports a skipped result, update the description to run a fresh check.
 
