@@ -57,7 +57,7 @@ skill はディレクトリリンクで配布し、MCP は各クライアント�
 | --- | :---: | :---: | :---: |
 | Claude Code | ✅ | ✅ | ✅ |
 | Kimi Code | ✅ | ✅ | ✅ |
-| Codex | ✅ | ✅ | — |
+| Codex | ✅ | ✅ | ✅ |
 | Gemini CLI | ✅ | — | ✅ |
 | Grok Build | ✅ | — | — |
 | OpenCode | ✅ | — | ✅ |
@@ -68,6 +68,8 @@ skill はディレクトリリンクで配布し、MCP は各クライアント�
 | Antigravity | ✅ | — | — |
 | Oh My Pi | ✅ | — | ✅ |
 | ZCode | ✅ | — | ✅ |
+
+**Codex プラグイン** — グローバルの Codex ノードを選び、プラグインを名前や ID で検索して切り替えます。ユーザー設定の既存の `plugins."名前@マーケットプレイス".enabled` にすぐに保存されます。必要に応じて新しいチャットを開始するか Codex を再起動してください。インストール、削除、アカウントのプラグインは Codex で管理します。プロジェクトやワークスペースのポリシーが優先される場合があります。
 
 Codex の信頼状態はユーザー設定ファイル `$CODEX_HOME/config.toml`（既定は `~/.codex/config.toml`）だけで判定します。該当する `[projects."<path>"]` セクションに `trust_level = "trusted"` が必要です。icydog がプロジェクトを自動で信頼することはありません。信頼済みのプロジェクトでは、`.agents/skills/` に skill のリンクを作成し、`.codex/config.toml` に MCP エントリを書き込みます。
 
@@ -81,10 +83,10 @@ Codex の信頼状態はユーザー設定ファイル `$CODEX_HOME/config.toml`
 
 | プラットフォーム | アーキテクチャ | インストーラー |
 | --- | --- | --- |
-| Windows | x64 | [`icydog_0.1.6_x64-setup.exe`](https://icydog.wylong.uno/download/v0.1.6/icydog_0.1.6_x64-setup.exe) |
-| macOS | Universal（Apple Silicon + Intel） | [`icydog_0.1.6_universal.dmg`](https://icydog.wylong.uno/download/v0.1.6/icydog_0.1.6_universal.dmg) |
+| Windows | x64 | [`icydog_0.1.7_x64-setup.exe`](https://icydog.wylong.uno/download/v0.1.7/icydog_0.1.7_x64-setup.exe) |
+| macOS | Universal（Apple Silicon + Intel） | [`icydog_0.1.7_universal.dmg`](https://icydog.wylong.uno/download/v0.1.7/icydog_0.1.7_universal.dmg) |
 
-SHA-256 チェックサム：[`SHA256SUMS.txt`](https://icydog.wylong.uno/download/v0.1.6/SHA256SUMS.txt)。
+SHA-256 チェックサム：[`SHA256SUMS.txt`](https://icydog.wylong.uno/download/v0.1.7/SHA256SUMS.txt)。
 
 > 現在のインストーラーは未署名です。Windows で SmartScreen が表示された場合は「詳細情報 → 実行」を選択してください。macOS ではアプリを右クリックして「開く」を選ぶか、`xattr -dr com.apple.quarantine /Applications/icydog.app` を実行してください。
 

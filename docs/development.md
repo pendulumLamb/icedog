@@ -238,6 +238,7 @@ docs/development.md
 - `adapters` 负责 13 种受支持客户端的路径解析、全局探测、项目客户端检测、链接、MCP 配置合并和状态检查。
 - `mcp_config`：各客户端原生 MCP 配置文件的读写（JSON / JSONC / TOML / YAML / DSH profile patch）与条目格式投影（`render_entry` / `parse_entry`）。
 - `plugins` 直接读写 Agent 的原生插件注册表。启停时在状态文件中记录插件原有的启停状态，插件本身仍由客户端管理（`ops::agent_plugins` / `ops::set_agent_plugin_enabled`，Tauri 命令 `agent_plugins` / `set_agent_plugin_enabled`）。已支持全局客户端：
+  - `codex` 通过 `adapters::client_root` 读取 `$CODEX_HOME/config.toml`（默认 `~/.codex/config.toml`）。仅列出有显式布尔开关的 `plugins."name@marketplace".enabled`，按完整 ID 区分同名插件。`plugins/cache/<marketplace>/<name>/<version>/.codex-plugin/plugin.json` 只补充显示名、版本和简介。忽略 `_default`、仅含 MCP 设置的插件和缓存残留。切换时只替换布尔值的原始字节区间，保留 UTF-8 BOM、换行、注释和其他设置。解析失败、文件非普通文件或写前发现内容变化时停止写入。项目级覆盖、账号插件与工作区策略由 Codex 管理。参见 [Codex 配置参考](https://developers.openai.com/codex/config-reference/)。
   - `claude-code`：读 `~/.claude/plugins/installed_plugins.json`，启停写 `~/.claude/settings.json` 的 `enabledPlugins[id]`。
   - `kimi-code`：读 `~/.kimi-code/plugins/installed.json` 的 `plugins[]`，启停写同级 `enabled`。
   - `opencode`：读 `~/.config/opencode/opencode.json(c)` 的 `plugins` 数组，按官方顺序语义计算启停：字符串是指令（`-` 前缀禁用，支持 `*` 与 `.*` 通配，后者覆盖前者），对象条目（`{package, options}`）视为启用声明且保留 `options`；启停时移除该插件的显式指令并在末尾追加启用/禁用指令（压过前面的通配指令），通配指令本身不列成插件（`shortcut:` JSONC 写回按纯 JSON 输出，不保留注释）。
@@ -246,7 +247,7 @@ docs/development.md
   - `hermes`：扫描 `~/.hermes/plugins/<name>/plugin.yaml`（或 `plugin.json`），启停改 `~/.hermes/config.yaml` 的 `plugins.enabled` / `plugins.disabled`（`shortcut:` YAML 重写不保留注释）。
   - `oh-my-pi`：读 `~/.omp/agent/config.yml`（或已有 `config.yaml`）的 `extensions` 数组，启停改 `disabledExtensions` / `enabledExtensions`（`shortcut:` YAML 重写不保留注释）。
   - `zcode`：按官方文档的插件结构扫描 `~/.zcode/cli/plugins/cache/<marketplace>/<plugin>/<version>/`（取最新版本，清单优先 `.zcode-plugin/plugin.json`，回退 `.claude-plugin/plugin.json`），id 为 `<plugin>@<marketplace>`；启停写 `~/.zcode/cli/config.json` 的 `enabledPlugins[id]`，未设置视为启用（与 ZCode 内置插件默认启用一致；`shortcut:` 开关键名按 Claude 兼容格式推断，官方文档只说明开关存于 `config.json`，待安装 ZCode 后核实）。
-  - 未接入（没有可验证的原生插件注册表）：`codex`、`grok-build`、`minimax-code`、`deepseek-harness`、`antigravity`；它们与项目级 Agent 返回 `supported = false`，抽屉里显示「暂不支持插件管理」。
+  - 未接入（没有可验证的原生插件注册表）：`grok-build`、`minimax-code`、`deepseek-harness`、`antigravity`；它们与项目级 Agent 返回 `supported = false`，抽屉里显示「暂不支持插件管理」。
 - `graph`（在 ops 中）：由 state 与适配器检查结果生成完整图快照。
 
 ### 5.3 CLI
@@ -343,7 +344,7 @@ v0.1.2 及更早版本缺少完整接管记录。对于 `legacy_packages`，可�
   - 包：新建配置、查看详情
   - 配置节点可启用或停用配置、打开配置面板、连接到项目或连接到 Agent。「连接到项目」会为所选目录创建或复用项目 Agent 并绑定配置，按第 4.1 节的规则检测可用客户端。「连接到 Agent」弹窗列出可绑定的全局 Agent。「重新检测」只读，不接管内容。绑定后对该 Agent 全局生效。
   - 拖到目标节点上松开时，菜单顶部优先给出“配置 → Agent 绑定”等直达操作。
-- 点击节点或连线打开右侧 Sheet 抽屉：展示详情、状态、绑定列表、启停开关等；配置抽屉中按包内 skill 列出名称与描述，每个 skill 一个开关决定是否启用；配置名旁的铅笔按钮可重命名配置（同步更新已绑定 Agent 的引用）；每个节点抽屉底部有删除按钮，点击后先弹出确认对话框再执行；连线抽屉中 apply 连线可解除绑定。Agent 抽屉在「已绑定配置」下方展示「插件管理」（所有 Agent 都会显示，未接入的客户端显示暂不支持）：列出该 Agent 自身注册表里已安装的插件（名称、版本、id、描述），开关直接改写客户端原生插件配置（Claude Code `settings.json` 的 `enabledPlugins` / Kimi Code `installed.json` 的 `enabled` / OpenCode `plugins` 数组 / Gemini CLI `extension-enablement.json` / Pi `settings.json` 的 `packages` / Hermes `config.yaml` 的 `plugins.enabled` / Oh My Pi `config.yml` 的 `disabledExtensions` / ZCode `config.json` 的 `enabledPlugins`），与用户在 Agent 内手动启停一致，不走 icydog 的 state / apply 流程。
+- 点击节点或连线打开右侧 Sheet 抽屉：展示详情、状态、绑定列表、启停开关等；配置抽屉中按包内 skill 列出名称与描述，每个 skill 一个开关决定是否启用；配置名旁的铅笔按钮可重命名配置（同步更新已绑定 Agent 的引用）；每个节点抽屉底部有删除按钮，点击后先弹出确认对话框再执行；连线抽屉中 apply 连线可解除绑定。Agent 抽屉在「已绑定配置」下方展示「插件管理」（所有 Agent 都会显示，未接入的客户端显示暂不支持）：列出该 Agent 自身注册表里已安装的插件（名称、版本、id、描述），开关直接改写客户端原生插件配置（Codex 用户级 `config.toml` 的 `plugins."name@marketplace".enabled` / Claude Code `settings.json` 的 `enabledPlugins` / Kimi Code `installed.json` 的 `enabled` / OpenCode `plugins` 数组 / Gemini CLI `extension-enablement.json` / Pi `settings.json` 的 `packages` / Hermes `config.yaml` 的 `plugins.enabled` / Oh My Pi `config.yml` 的 `disabledExtensions` / ZCode `config.json` 的 `enabledPlugins`），保存后回读开关并确认结果。插件较多时可按名称或 ID 搜索，读取失败可在抽屉中重试。通过 state 保存首次切换前的值供卸载清理恢复，无需 apply。
 - 首次启动显示绑定引导。「设置」提供界面偏好、配置中心、icydog MCP 绑定、还原与卸载清理。无客户端时提示安装并打开一次，冲突时保留条目，成功后提供可复制的指令。
 
 ### 6.3 节点与边
@@ -384,7 +385,7 @@ pnpm build
 
 - core 单元测试：目录/沙箱解析、junction 往返、非托管目录识别。
 - 项目客户端检测应覆盖 Claude Code 和 Kimi Code 的打开记录、Codex 的用户级显式信任与项目内声明无效、`pending` 之后重新应用、`projectClients` 列表、未打开客户端的遗留配置与空目录清理，以及检测记录损坏时保留托管内容。
-- 集成测试（临时目录）：本地 skill/MCP 完整流程（导入、建配置、项目 Agent、绑定、写入、停用清理、重新启用、冲突、引用保护）、按相对引用自动合并多 skill 包并多链接写入、同名包重导更新、删除 Agent 清理并隐藏全局 Agent（含自身 `icydog` MCP 条目移除）、还原所有配置（托管链接还原为实体目录、托管 MCP 条目移除、项目 exclude 清理、绑定清空、幂等）、单客户端配置损坏时整理仍保留已接管的 skill、已下线客户端 Agent 从 state 清理、旧版四层 state 迁移、原生插件的列出与启停（Claude Code、Kimi Code、OpenCode 含通配与对象选项、Gemini CLI、Pi、Hermes、Oh My Pi、ZCode，保留配置文件其余字段）、不支持客户端的 `supported = false`。
+- 集成测试（临时目录）：本地 skill/MCP 完整流程（导入、建配置、项目 Agent、绑定、写入、停用清理、重新启用、冲突、引用保护）、按相对引用自动合并多 skill 包并多链接写入、同名包重导更新、删除 Agent 清理并隐藏全局 Agent（含自身 `icydog` MCP 条目移除）、还原所有配置（托管链接还原为实体目录、托管 MCP 条目移除、项目 exclude 清理、绑定清空、幂等）、单客户端配置损坏时整理仍保留已接管的 skill、已下线客户端 Agent 从 state 清理、旧版四层 state 迁移、原生插件的列出与启停（Codex 含同名插件、格式保留、拒写无效配置和卸载还原、Claude Code、Kimi Code、OpenCode 含通配与对象选项、Gemini CLI、Pi、Hermes、Oh My Pi、ZCode，保留配置文件其余字段）、不支持客户端的 `supported = false`。
 - 卸载测试使用 `AdapterEnv::for_test` 和临时目录，覆盖原件恢复、跨客户端分发、项目清理、插件开关复原与已移除插件跳过、仅移除新增的空 MCP 区段、保留用户改动、冲突后重试与旧版迁移。Windows 安装包验证应在隔离环境分别检查普通卸载、静默卸载、清理失败、更新和同版本重装。
 - 前端：`pnpm build`（vue-tsc + vite build）验证类型与打包。
 
