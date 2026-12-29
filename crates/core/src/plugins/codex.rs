@@ -3,7 +3,8 @@
 mod inventory;
 
 use super::{
-    AgentPlugin, AgentPlugins, latest_version_dir, manifest_str, msg, plugin, read_manifest,
+    AccountIssue, AgentPlugin, AgentPlugins, latest_version_dir, manifest_str, msg, plugin,
+    read_manifest,
 };
 use crate::adapters::{self, AdapterEnv};
 use crate::error::Result;
@@ -153,9 +154,15 @@ pub(super) fn include_account(env: &AdapterEnv, out: &mut AgentPlugins) -> Resul
     let installed = if env.sandbox.is_none() {
         inventory::installed(&root)
     } else {
-        None
+        Err(AccountIssue::Isolated)
     };
-    merge_account(&root, out, installed.as_ref());
+    match installed {
+        Ok(value) => merge_account(&root, out, Some(&value)),
+        Err(issue) => {
+            out.partial = true;
+            out.account_issue = Some(issue);
+        }
+    }
     Ok(())
 }
 
@@ -166,13 +173,15 @@ fn merge_account(root: &Path, out: &mut AgentPlugins, inventory: Option<&Value>)
     out.partial = installed.is_none();
     let mut seen = std::collections::BTreeSet::new();
     for row in installed.into_iter().flatten() {
-        // The desktop's plugin tab excludes runtime and implicitly distributed
-        // components. Disabled user installs still belong to the tab.
-        if row["installed"] != true
-            || row["marketplaceName"] != REMOTE
-            || row["installPolicy"] != "AVAILABLE"
-            || row["installPolicySource"] == "IMPLICIT_CANONICAL_APP"
-        {
+        if !row["installed"].is_boolean() || !row["marketplaceName"].is_string() {
+            out.partial = true;
+            continue;
+        }
+        if row["installed"] != true || row["marketplaceName"] != REMOTE {
+            continue;
+        }
+        if !row["installPolicy"].is_string() {
+            out.partial = true;
             continue;
         }
         let (Some(id), Some(enabled)) = (row["pluginId"].as_str(), row["enabled"].as_bool()) else {
@@ -183,19 +192,39 @@ fn merge_account(root: &Path, out: &mut AgentPlugins, inventory: Option<&Value>)
             out.partial = true;
             continue;
         };
+        // Codex Desktop exposes Sound on its Plugins tab even though the
+        // service distributes it as a default app. Never infer an installation
+        // from the package name or a cached directory alone.
+        let visible_default = name == "audiogen"
+            && row["installPolicy"] == "INSTALLED_BY_DEFAULT"
+            && row["installPolicySource"] != "WORKSPACE_SETTING";
+        let user_plugin = row["installPolicy"] == "AVAILABLE"
+            && row["installPolicySource"] != "IMPLICIT_CANONICAL_APP";
+        if !visible_default && !user_plugin {
+            continue;
+        }
         if !valid_part(name) || !seen.insert(id) {
             continue;
         }
-        out.plugins.push(describe(
-            root,
-            name,
-            REMOTE,
-            row["version"].as_str(),
-            enabled,
-        ));
+        let mut item = describe(root, name, REMOTE, row["version"].as_str(), enabled);
+        // Account installations can exist before materialization on this machine.
+        if let Some(interface) = row.get("interface") {
+            if let Some(display) =
+                manifest_str(Some(interface), "displayName").filter(|text| !text.trim().is_empty())
+            {
+                item.name = display;
+            }
+            if let Some(description) = manifest_str(Some(interface), "shortDescription")
+                .filter(|text| !text.trim().is_empty())
+            {
+                item.description = Some(description);
+            }
+        }
+        out.plugins.push(item);
     }
     out.plugins
         .sort_by_cached_key(|p| (p.name.to_lowercase(), p.id.clone()));
+    out.account_issue = out.partial.then_some(AccountIssue::InvalidResponse);
 }
 
 pub(super) fn set_enabled(env: &AdapterEnv, id: &str, enabled: bool) -> Result<()> {
@@ -273,6 +302,7 @@ mod tests {
         AgentPlugins {
             supported: true,
             partial: false,
+            account_issue: None,
             plugins: vec![],
         }
     }
@@ -351,6 +381,42 @@ mod tests {
             result.plugins[6].description.as_deref(),
             Some("About UX Prototype")
         );
+    }
+
+    #[test]
+    fn desktop_sound_is_listed_only_when_codex_reports_it_installed() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut audio = row("audiogen");
+        audio["installPolicy"] = json!("INSTALLED_BY_DEFAULT");
+        audio["installPolicySource"] = json!("IMPLICIT_CANONICAL_APP");
+        audio["enabled"] = json!(false);
+        audio["interface"] = json!({"displayName":"Sound","shortDescription":"Generate sound"});
+        let mut other = audio.clone();
+        other["pluginId"] = json!("system@openai-curated-remote");
+        let mut out = empty();
+        merge_account(
+            temp.path(),
+            &mut out,
+            Some(&json!({"installed":[other,audio]})),
+        );
+        assert!(!out.partial);
+        assert_eq!(out.plugins.len(), 1);
+        assert_eq!(out.plugins[0].name, "Sound");
+        assert_eq!(
+            out.plugins[0].description.as_deref(),
+            Some("Generate sound")
+        );
+        assert!(out.plugins[0].read_only && !out.plugins[0].enabled);
+        for (field, value) in [
+            ("installed", json!(false)),
+            ("installPolicySource", json!("WORKSPACE_SETTING")),
+        ] {
+            let mut skipped = audio.clone();
+            skipped[field] = value;
+            let mut out = empty();
+            merge_account(temp.path(), &mut out, Some(&json!({"installed":[skipped]})));
+            assert!(out.plugins.is_empty());
+        }
     }
 
     #[test]

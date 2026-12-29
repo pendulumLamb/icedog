@@ -279,6 +279,8 @@ export interface AgentPlugins {
   supported: boolean;
   plugins: AgentPlugin[];
   partial?: boolean;
+  accountIssue?: "isolated" | "cliMissing" | "cliUnsupported" | "loginRequired"
+    | "disabled" | "network" | "timeout" | "invalidResponse" | "unavailable";
 }
 
 export function getAgentPlugins(agentId: string): Promise<AgentPlugins> {

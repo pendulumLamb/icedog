@@ -32,7 +32,25 @@ pub struct AgentPlugin {
 pub struct AgentPlugins {
     pub supported: bool,
     pub partial: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_issue: Option<AccountIssue>,
     pub plugins: Vec<AgentPlugin>,
+}
+
+/// Never expose CLI output to the UI. Diagnostics may contain local paths,
+/// configuration snippets or private endpoint details.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AccountIssue {
+    Isolated,
+    CliMissing,
+    CliUnsupported,
+    LoginRequired,
+    Disabled,
+    Network,
+    Timeout,
+    InvalidResponse,
+    Unavailable,
 }
 
 fn plugin(
@@ -1088,6 +1106,7 @@ pub(crate) fn local_list(env: &AdapterEnv, agent: &Agent) -> Result<AgentPlugins
         return Ok(AgentPlugins {
             supported: false,
             partial: false,
+            account_issue: None,
             plugins: Vec::new(),
         });
     }
@@ -1105,6 +1124,7 @@ pub(crate) fn local_list(env: &AdapterEnv, agent: &Agent) -> Result<AgentPlugins
             return Ok(AgentPlugins {
                 supported: false,
                 partial: false,
+                account_issue: None,
                 plugins: Vec::new(),
             });
         }
@@ -1112,6 +1132,7 @@ pub(crate) fn local_list(env: &AdapterEnv, agent: &Agent) -> Result<AgentPlugins
     Ok(AgentPlugins {
         supported: true,
         partial: agent.client == adapters::CLIENT_CODEX,
+        account_issue: None,
         plugins,
     })
 }

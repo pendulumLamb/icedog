@@ -3269,6 +3269,20 @@ fn codex_plugins_read_native_switches_and_keep_user_settings() {
 }
 
 #[test]
+fn codex_account_isolated_mode_keeps_cached_files_out_of_the_installed_count() {
+    let (_tmp, env) = make_env();
+    fs::create_dir_all(env.real_home.join(".codex")).unwrap();
+    let root = env.home.join(".codex");
+    let cached = root.join("plugins/cache/openai-curated-remote/audiogen/1.0/.codex-plugin");
+    fs::create_dir_all(&cached).unwrap();
+    fs::write(cached.join("plugin.json"), r#"{"name":"audiogen"}"#).unwrap();
+    let listing = ops::agent_plugins(&env, "codex:global").unwrap();
+    assert!(listing.supported && listing.partial && listing.plugins.is_empty());
+    assert_eq!(serde_json::to_value(listing).unwrap()["accountIssue"], "isolated");
+    assert!(!root.join("config.toml").exists());
+}
+
+#[test]
 fn codex_plugins_hide_managed_entries_and_block_direct_writes() {
     let (_tmp, env) = make_env();
     fs::create_dir_all(env.real_home.join(".codex")).unwrap();
