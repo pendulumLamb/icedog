@@ -334,8 +334,13 @@ const visiblePlugins = computed(() => {
 });
 const pluginCount = computed(() => {
   const total = agentPlugins.value?.plugins.length ?? 0;
+  if (agentPlugins.value?.partial && !total) return t("inspector.pluginCountUnknown");
   const count = pluginQuery.value.trim() ? `${visiblePlugins.value.length} / ${total}` : total;
   return agentPlugins.value?.partial ? t("inspector.partialPluginCount", { count }) : count;
+});
+const pluginIssue = computed(() => {
+  const issue = agentPlugins.value?.accountIssue;
+  return issue ? t(`inspector.pluginIssue.${issue}`) : t("inspector.codexPluginsPartial");
 });
 
 async function loadPlugins() {
@@ -379,6 +384,7 @@ async function toggleAgentPlugin(plugin: AgentPlugin, enabled: boolean) {
           a.name.localeCompare(b.name) || a.id.localeCompare(b.id),
         );
         result.partial = current.partial;
+        result.accountIssue = current.accountIssue;
       }
       agentPlugins.value = result;
     }
@@ -783,10 +789,10 @@ async function removeApplyEdge() {
               </div>
               <template v-if="agentPlugins?.supported">
                 <div v-if="agentPlugins.partial" class="space-y-2 rounded-md border border-border bg-muted/40 p-3">
-                  <p role="status" class="text-xs leading-relaxed">{{ t("inspector.codexPluginsPartial") }}</p>
-                  <Button type="button" size="xs" variant="outline" :disabled="loadingPlugins || store.busy" @click="loadPlugins">
+                  <p v-if="!loadingPlugins" role="status" class="text-xs leading-relaxed">{{ pluginIssue }}</p>
+                  <Button v-if="agentPlugins.accountIssue !== 'isolated'" type="button" size="xs" variant="outline" :disabled="loadingPlugins || store.busy" @click="loadPlugins">
                     <RefreshCw class="size-3" :class="{ 'animate-spin': loadingPlugins }" aria-hidden="true" />
-                    {{ t(loadingPlugins ? "actions.loading" : "inspector.pluginRetry") }}
+                    {{ t(loadingPlugins ? "inspector.loadingPlugins" : "inspector.pluginRetry") }}
                   </Button>
                 </div>
                 <p v-if="hasPluginSwitches" class="text-xs leading-relaxed text-muted-foreground">
@@ -851,7 +857,7 @@ async function removeApplyEdge() {
                   {{ t("inspector.pluginRetry") }}
                 </Button>
               </div>
-              <p v-else role="status" class="text-xs text-muted-foreground">{{ t("actions.loading") }}</p>
+              <p v-else role="status" class="text-xs text-muted-foreground">{{ t("inspector.loadingPlugins") }}</p>
             </div>
 
             <div v-if="agentBindableConfigs.length > 0" class="space-y-2">
