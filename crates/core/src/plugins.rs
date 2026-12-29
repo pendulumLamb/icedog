@@ -1,8 +1,10 @@
 //! 各 Agent 原生插件注册表：列出已安装插件，并直接在客户端自己的配置里切换启停。
-//! 与 skill/MCP 不同，插件不进入 icydog state，也不走 apply —— 只镜像用户在
-//! Agent 内部手动操作开关的效果。支持范围见各客户端分段与 `list`。
+//! 原生插件不走 apply，state 仅保留卸载恢复所需的初始开关。
+//! 支持范围见各客户端分段与 `list`。
 //! 约定：修改用户配置一律经 `state::atomic_write`（保留权限、原子替换），
 //! 解析失败或结构不符时报错而不写回，避免覆盖用户的手写配置。
+
+mod codex;
 
 use crate::adapters::{self, AdapterEnv};
 use crate::error::{CoreError, Result};
@@ -1076,6 +1078,7 @@ pub fn list(env: &AdapterEnv, agent: &Agent) -> Result<AgentPlugins> {
         });
     }
     let plugins = match agent.client.as_str() {
+        adapters::CLIENT_CODEX => codex::list(env)?,
         adapters::CLIENT_CLAUDE => claude_plugins(env)?,
         adapters::CLIENT_KIMI => kimi_plugins(env)?,
         adapters::CLIENT_OPENCODE => opencode_plugins(env)?,
@@ -1111,6 +1114,7 @@ pub fn set_enabled(
         )));
     }
     match agent.client.as_str() {
+        adapters::CLIENT_CODEX => codex::set_enabled(env, plugin_id, enabled)?,
         adapters::CLIENT_CLAUDE => set_claude_enabled(env, plugin_id, enabled)?,
         adapters::CLIENT_KIMI => set_kimi_enabled(env, plugin_id, enabled)?,
         adapters::CLIENT_OPENCODE => set_opencode_enabled(env, plugin_id, enabled)?,

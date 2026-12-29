@@ -3197,15 +3197,157 @@ fn kimi_plugins_list_and_toggle_native_config() {
 }
 
 #[test]
+fn codex_plugins_read_native_switches_and_keep_user_settings() {
+    let (_tmp, env) = make_env();
+    fs::create_dir_all(env.real_home.join(".codex")).unwrap();
+    let root = env.home.join(".codex");
+    let cache = root.join("plugins/cache/example");
+    for (dir, version) in [
+        ("notes/1.9.0", "1.9.0"),
+        ("notes/1.10.0", "1.10.0"),
+        ("gone/1.0.0", "1.0.0"),
+    ] {
+        let manifest = cache.join(dir).join(".codex-plugin");
+        fs::create_dir_all(&manifest).unwrap();
+        fs::write(
+            manifest.join("plugin.json"),
+            serde_json::json!({
+                "name": dir.split('/').next().unwrap(), "version": version,
+                "interface": {"displayName": "Notes"}, "description": "Take notes"
+            })
+            .to_string(),
+        )
+        .unwrap();
+    }
+    let path = root.join("config.toml");
+    let empty = ops::agent_plugins(&env, "codex:global").unwrap();
+    assert!(empty.supported && empty.plugins.is_empty());
+    assert!(!path.exists());
+
+    let text = concat!(
+        "\u{feff}# 用户偏好\r\n",
+        "plugins.'notes@other'.enabled=false # local\r\n",
+        "[plugins._default]\r\nenabled = false\r\n",
+        "[plugins.\"notes@example\"]\r\nenabled  = true  # toggle\r\n",
+        "[plugins.\"notes@example\".mcp_servers.test]\r\nenabled = false\r\n",
+        "[plugins.'inherited@example'.mcp_servers.test]\r\nenabled = true\r\n",
+        "[mcp_servers.node_repl]\r\ncommand = 'node'"
+    );
+    fs::write(&path, text).unwrap();
+    let plugins = ops::agent_plugins(&env, "codex:global").unwrap().plugins;
+    assert_eq!(plugins.len(), 2);
+    let notes = plugins.iter().find(|p| p.id == "notes@example").unwrap();
+    assert_eq!(notes.name, "Notes");
+    assert_eq!(notes.description.as_deref(), Some("Take notes"));
+    assert_eq!(notes.version.as_deref(), Some("1.10.0"));
+    assert!(notes.enabled);
+    assert!(plugins.iter().any(|p| p.id == "notes@other" && !p.enabled));
+    let set =
+        |id, enabled| ops::set_agent_plugin_enabled(&env, "codex:global", id, enabled).unwrap();
+    set("notes@example", true);
+    assert!(ops::get_state(&env).unwrap().original_plugins.is_empty());
+    assert!(
+        set("notes@example", false)
+            .plugins
+            .iter()
+            .all(|p| !p.enabled)
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        text.replace("= true  #", "= false  #")
+    );
+    set("notes@example", true);
+    set("notes@other", true);
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        text.replace("=false #", "=true #")
+    );
+    set("notes@other", false);
+    assert_eq!(fs::read_to_string(&path).unwrap(), text);
+    assert!(ops::get_state(&env).unwrap().original_plugins.is_empty());
+    assert!(!env.real_home.join(".codex/config.toml").exists());
+}
+
+#[test]
+fn codex_plugins_uninstall_restores_inline_switch_and_skips_removed_entries() {
+    let (_tmp, env) = make_env();
+    fs::create_dir_all(env.real_home.join(".codex")).unwrap();
+    let path = env.home.join(".codex/config.toml");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let original = "[plugins]\n'notes@local' = { enabled = false, extra = 42 }\n";
+    let removed = "'old@local' = { enabled = true }\n";
+    fs::write(&path, format!("{original}{removed}")).unwrap();
+    ops::set_agent_plugin_enabled(&env, "codex:global", "notes@local", true).unwrap();
+    ops::set_agent_plugin_enabled(&env, "codex:global", "old@local", false).unwrap();
+    let changed = fs::read_to_string(&path).unwrap();
+    assert!(changed.contains("enabled = true, extra = 42"));
+    let user_edit = original.replace("42", "77");
+    fs::write(&path, user_edit.replace("false", "true")).unwrap();
+    ops::prepare_uninstall(&env).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), user_edit);
+}
+
+#[test]
+fn codex_plugins_reject_bad_config_and_unregistered_ids_without_writing() {
+    let (_tmp, env) = make_env();
+    fs::create_dir_all(env.real_home.join(".codex")).unwrap();
+    let path = env.home.join(".codex/config.toml");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    for bad in [
+        "[plugins\nkey = 'private'",
+        "plugins = 1",
+        "plugins.'x@m'.enabled = 'private'",
+    ] {
+        fs::write(&path, bad).unwrap();
+        let err = ops::agent_plugins(&env, "codex:global").unwrap_err();
+        assert!(!err.to_string().contains("private"));
+        assert!(ops::set_agent_plugin_enabled(&env, "codex:global", "x@m", false).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), bad);
+    }
+    let text = "[plugins]\n'../x@m' = { enabled = true }\n_default = { enabled = true }\n";
+    fs::write(&path, text).unwrap();
+    for id in ["x@m", "../x@m", "_default"] {
+        assert!(ops::set_agent_plugin_enabled(&env, "codex:global", id, false).is_err());
+    }
+    assert_eq!(fs::read_to_string(&path).unwrap(), text);
+    assert!(ops::get_state(&env).unwrap().original_plugins.is_empty());
+}
+
+#[test]
+fn codex_plugins_leave_project_config_and_non_files_alone() {
+    let (tmp, env) = make_env();
+    fs::create_dir_all(env.real_home.join(".codex")).unwrap();
+    let project = tmp.path().join("project");
+    fs::create_dir_all(project.join(".codex")).unwrap();
+    let path = project.join(".codex/config.toml");
+    let text = "plugins.'notes@example'.enabled = true\n";
+    fs::write(&path, text).unwrap();
+    ops::add_project_agent(&env, project.to_str().unwrap()).unwrap();
+    let state = ops::get_state(&env).unwrap();
+    let id = state
+        .agents
+        .keys()
+        .find(|k| k.starts_with("*:project:"))
+        .unwrap();
+    assert!(!ops::agent_plugins(&env, id).unwrap().supported);
+    assert!(ops::set_agent_plugin_enabled(&env, id, "notes@example", false).is_err());
+    assert_eq!(fs::read_to_string(&path).unwrap(), text);
+    let config = env.home.join(".codex/config.toml");
+    fs::create_dir_all(&config).unwrap();
+    assert!(ops::agent_plugins(&env, "codex:global").is_err());
+    assert!(config.is_dir());
+}
+
+#[test]
 fn unsupported_client_reports_no_plugin_support() {
     let (_tmp, mut env) = make_env();
     env.sandbox = Some(env.home.clone());
-    fs::create_dir_all(env.real_home.join(".codex")).unwrap();
-    let listed = ops::agent_plugins(&env, "codex:global").unwrap();
+    fs::create_dir_all(env.real_home.join(".grok")).unwrap();
+    let listed = ops::agent_plugins(&env, "grok-build:global").unwrap();
     assert!(!listed.supported);
     assert!(listed.plugins.is_empty());
-    let err = ops::set_agent_plugin_enabled(&env, "codex:global", "x", true).unwrap_err();
-    assert!(err.to_string().contains("client does not support plugins: codex"), "{err}");
+    let err = ops::set_agent_plugin_enabled(&env, "grok-build:global", "x", true).unwrap_err();
+    assert!(err.to_string().contains("client does not support plugins: grok-build"), "{err}");
 }
 
 #[test]
