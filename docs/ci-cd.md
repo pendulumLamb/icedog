@@ -4,7 +4,7 @@
 
 The default branch is `dev`. The repository rules in [.github/rulesets](../.github/rulesets) must also be active on GitHub. Committing JSON alone does not activate them. Both rulesets disallow force pushes and deletion, require pull requests, resolved threads, an up-to-date base and three checks from GitHub Actions. There are no bypass actors.
 
-Only a release PR from this repository's own `dev` may target `main`. The guard reacts to PR events targeting `main`. It checks the current base and head again before closing a PR. Maintainers can run a manual sweep. The guard and the area labeler operate on GitHub metadata only and never check out PR code. Required checks prevent merges even if the guard is delayed.
+Only a release PR from this repository's own `dev` may target `main`. [Route and label PRs](../.github/workflows/pr-metadata.yml) uses the default branch workflow when CI is requested for a pull request. It rechecks open PRs to `main` before closing invalid ones, and updates area labels for the matching PR to `dev`. Maintainers can also run a manual sweep. This job reads GitHub metadata only and never checks out PR code, artifacts or caches. It needs neither a schedule nor an exception to the public repository event policy. Required checks prevent merges even if the guard is delayed.
 
 Use a merge commit to promote `dev` to `main`. Before the next promotion, merge the latest `main` into a topic branch off `dev` and land it through a checked PR into `dev`. This keeps the release branch in the history required by strict status checks.
 
