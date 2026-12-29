@@ -57,7 +57,7 @@ skill 透過目錄連結分發到各用戶端；MCP 合併寫入各用戶端原�
 | --- | :---: | :---: | :---: |
 | Claude Code | ✅ | ✅ | ✅ |
 | Kimi Code | ✅ | ✅ | ✅ |
-| Codex | ✅ | ✅ | — |
+| Codex | ✅ | ✅ | ✅ |
 | Gemini CLI | ✅ | — | ✅ |
 | Grok Build | ✅ | — | — |
 | OpenCode | ✅ | — | ✅ |
@@ -68,6 +68,8 @@ skill 透過目錄連結分發到各用戶端；MCP 合併寫入各用戶端原�
 | Antigravity | ✅ | — | — |
 | Oh My Pi | ✅ | — | ✅ |
 | ZCode | ✅ | — | ✅ |
+
+**Codex 外掛** — 點選全域 Codex 節點，在外掛清單依名稱或 ID 搜尋並切換開關。變更會立即寫入使用者設定中既有的 `plugins."名稱@市集".enabled`。必要時開啟新對話或重新啟動 Codex。安裝、移除與帳號外掛由 Codex 管理，專案或工作區原則可能覆寫設定。
 
 icydog 只讀取 Codex 使用者層級設定檔 `$CODEX_HOME/config.toml`（預設為 `~/.codex/config.toml`）來判斷專案是否受信任。該目錄對應的 `[projects."<path>"]` 下必須有 `trust_level = "trusted"`。icydog 不會自動將專案設為受信任。對於受信任的專案，icydog 會將 skill 連結放在專案內的 `.agents/skills/`，將 MCP 項目寫入 `.codex/config.toml`。
 
@@ -81,10 +83,10 @@ icydog 只讀取 Codex 使用者層級設定檔 `$CODEX_HOME/config.toml`（預�
 
 | 平台 | 架構 | 安裝檔 |
 | --- | --- | --- |
-| Windows | x64 | [`icydog_0.1.6_x64-setup.exe`](https://icydog.wylong.uno/download/v0.1.6/icydog_0.1.6_x64-setup.exe) |
-| macOS | Universal（Apple Silicon + Intel） | [`icydog_0.1.6_universal.dmg`](https://icydog.wylong.uno/download/v0.1.6/icydog_0.1.6_universal.dmg) |
+| Windows | x64 | [`icydog_0.1.7_x64-setup.exe`](https://icydog.wylong.uno/download/v0.1.7/icydog_0.1.7_x64-setup.exe) |
+| macOS | Universal（Apple Silicon + Intel） | [`icydog_0.1.7_universal.dmg`](https://icydog.wylong.uno/download/v0.1.7/icydog_0.1.7_universal.dmg) |
 
-SHA-256 校驗碼：[`SHA256SUMS.txt`](https://icydog.wylong.uno/download/v0.1.6/SHA256SUMS.txt)。
+SHA-256 校驗碼：[`SHA256SUMS.txt`](https://icydog.wylong.uno/download/v0.1.7/SHA256SUMS.txt)。
 
 > 目前安裝檔未簽章。Windows 如遇 SmartScreen 提示請選擇「更多資訊 → 仍要執行」；macOS 請右鍵應用程式選擇「開啟」，或執行 `xattr -dr com.apple.quarantine /Applications/icydog.app`。
 

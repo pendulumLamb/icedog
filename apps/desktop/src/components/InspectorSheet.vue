@@ -318,31 +318,47 @@ const selectedAgentId = computed(() => {
 });
 const agentPlugins = ref<AgentPlugins | null>(null);
 const togglingPlugin = ref<string | null>(null);
+const pluginError = ref("");
+const pluginQuery = ref("");
+const isCodex = computed(() => selectedAgentId.value === "codex:global");
+const visiblePlugins = computed(() => {
+  const plugins = agentPlugins.value?.plugins ?? [];
+  const query = pluginQuery.value.trim().toLowerCase();
+  if (!query) return plugins;
+  return plugins.filter(({ name, id }) =>
+    name.toLowerCase().includes(query) || id.toLowerCase().includes(query),
+  );
+});
 
-// 切换选中 Agent 时重新读取其客户端原生插件注册表；加 token 防止慢请求覆盖后选中的 Agent。
-watch(
-  selectedAgentId,
-  async (agentId) => {
-    agentPlugins.value = null;
-    if (!agentId) return;
-    try {
-      const result = await getAgentPlugins(agentId);
-      if (selectedAgentId.value === agentId) agentPlugins.value = result;
-    } catch (err) {
-      if (selectedAgentId.value === agentId) toast.error(localizeError(err));
-    }
-  },
-  { immediate: true },
-);
+let pluginRequest = 0;
+async function loadPlugins() {
+  const request = ++pluginRequest;
+  const agentId = selectedAgentId.value;
+  agentPlugins.value = null;
+  pluginError.value = "";
+  pluginQuery.value = "";
+  if (!agentId) return;
+  try {
+    const result = await getAgentPlugins(agentId);
+    if (request === pluginRequest) agentPlugins.value = result;
+  } catch (err) {
+    if (request === pluginRequest) pluginError.value = localizeError(err);
+  }
+}
+watch(selectedAgentId, loadPlugins, { immediate: true });
 
 async function toggleAgentPlugin(plugin: AgentPlugin, enabled: boolean) {
   const agentId = selectedAgentId.value;
   if (!agentId || togglingPlugin.value !== null || !store.beginAction()) return;
+  let request = pluginRequest;
   togglingPlugin.value = plugin.id;
   try {
     const result = await setAgentPluginEnabled(agentId, plugin.id, enabled);
-    // 等待期间可能已切换到别的节点，避免旧请求的结果覆盖当前抽屉状态。
-    if (selectedAgentId.value === agentId) agentPlugins.value = result;
+    if (request === pluginRequest) agentPlugins.value = result;
+    if (!result.plugins.some((p) => p.id === plugin.id && p.enabled === enabled)) {
+      toast.error(t("inspector.pluginUnconfirmed"));
+      return;
+    }
     toast.success(
       t(enabled ? "inspector.pluginEnabledToast" : "inspector.pluginDisabledToast", {
         name: plugin.name,
@@ -350,9 +366,17 @@ async function toggleAgentPlugin(plugin: AgentPlugin, enabled: boolean) {
     );
   } catch (err) {
     toast.error(localizeError(err));
+    if (request === pluginRequest) {
+      void loadPlugins();
+      request = pluginRequest;
+    }
   } finally {
     togglingPlugin.value = null;
     store.endAction();
+    // If the drawer was closed and reopened, its last read may predate the write.
+    if (request !== pluginRequest && selectedAgentId.value === agentId) {
+      void loadPlugins();
+    }
   }
 }
 
@@ -737,15 +761,28 @@ async function removeApplyEdge() {
                 <Badge v-if="agentPlugins?.supported" variant="secondary">{{ agentPlugins.plugins.length }}</Badge>
               </div>
               <template v-if="agentPlugins?.supported">
-                <p class="text-[11px] text-muted-foreground">{{ t("inspector.pluginsHint") }}</p>
+                <p class="text-xs leading-relaxed text-muted-foreground">
+                  {{ t(isCodex ? "inspector.codexPluginsHint" : "inspector.pluginsHint") }}
+                </p>
+                <Input
+                  v-if="agentPlugins.plugins.length > 4 || pluginQuery"
+                  v-model="pluginQuery"
+                  type="search"
+                  class="h-8 text-xs"
+                  :aria-label="t('inspector.pluginSearch')"
+                  :placeholder="t('inspector.pluginSearch')"
+                />
                 <div
                   v-if="agentPlugins.plugins.length === 0"
                   class="rounded-md border border-dashed border-border px-3 py-4 text-center text-xs text-muted-foreground"
                 >
-                  {{ t("inspector.noPlugins") }}
+                  {{ t(isCodex ? "inspector.noCodexPlugins" : "inspector.noPlugins") }}
                 </div>
+                <p v-else-if="!visiblePlugins.length" class="py-2 text-xs text-muted-foreground">
+                  {{ t("inspector.pluginNoMatch") }}
+                </p>
                 <div
-                  v-for="plugin in agentPlugins.plugins"
+                  v-for="plugin in visiblePlugins"
                   :key="plugin.id"
                   class="flex items-center justify-between gap-1 rounded-md border border-border px-3 py-2"
                 >
@@ -754,15 +791,15 @@ async function removeApplyEdge() {
                       {{ plugin.name }}
                       <span v-if="plugin.version" class="text-[11px] text-muted-foreground">v{{ plugin.version }}</span>
                     </div>
-                    <div class="truncate text-[11px] text-muted-foreground">{{ plugin.id }}</div>
+                    <div class="truncate text-[11px] text-muted-foreground" :title="plugin.id">{{ plugin.id }}</div>
                     <div v-if="plugin.description" class="line-clamp-2 text-[11px] text-muted-foreground">
                       {{ plugin.description }}
                     </div>
                   </div>
                   <Switch
                     :model-value="plugin.enabled"
-                    :disabled="togglingPlugin !== null"
-                    :aria-label="plugin.name"
+                    :disabled="store.busy || togglingPlugin !== null"
+                    :aria-label="plugin.id"
                     @update:model-value="(value: boolean) => toggleAgentPlugin(plugin, value)"
                   />
                 </div>
@@ -773,6 +810,13 @@ async function removeApplyEdge() {
               >
                 {{ t("inspector.pluginsUnsupported") }}
               </div>
+              <div v-else-if="pluginError" role="alert" class="space-y-2 rounded-md border p-3">
+                <p class="break-words text-xs text-destructive">{{ pluginError }}</p>
+                <Button size="sm" variant="outline" @click="loadPlugins">
+                  {{ t("inspector.pluginRetry") }}
+                </Button>
+              </div>
+              <p v-else role="status" class="text-xs text-muted-foreground">{{ t("actions.loading") }}</p>
             </div>
 
             <div v-if="agentBindableConfigs.length > 0" class="space-y-2">

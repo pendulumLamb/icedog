@@ -57,7 +57,7 @@ Skills are linked from the store with directory links. MCP servers are merged in
 | --- | :---: | :---: | :---: |
 | Claude Code | ✅ | ✅ | ✅ |
 | Kimi Code | ✅ | ✅ | ✅ |
-| Codex | ✅ | ✅ | — |
+| Codex | ✅ | ✅ | ✅ |
 | Gemini CLI | ✅ | — | ✅ |
 | Grok Build | ✅ | — | — |
 | OpenCode | ✅ | — | ✅ |
@@ -68,6 +68,8 @@ Skills are linked from the store with directory links. MCP servers are merged in
 | Antigravity | ✅ | — | — |
 | Oh My Pi | ✅ | — | ✅ |
 | ZCode | ✅ | — | ✅ |
+
+**Codex plugins** — Select the global Codex node and open **Plugins**. Search by name or ID and toggle an existing `plugins."name@marketplace".enabled` setting. Changes save immediately to the user config. Start a new chat or restart Codex if needed. Manage installation and account plugins in Codex. Project and workspace policies may override these preferences.
 
 For Codex, icydog checks only your user config at `$CODEX_HOME/config.toml` (default `~/.codex/config.toml`). The project’s `[projects."<path>"]` section must contain `trust_level = "trusted"`. icydog never grants trust. In a trusted project, it links skills under `.agents/skills/` and writes MCP entries to `.codex/config.toml`.
 
@@ -81,10 +83,10 @@ Global agents are detected automatically. See [docs/development.md](docs/develop
 
 | Platform | Architecture | Installer |
 | --- | --- | --- |
-| Windows | x64 | [`icydog_0.1.6_x64-setup.exe`](https://icydog.wylong.uno/download/v0.1.6/icydog_0.1.6_x64-setup.exe) |
-| macOS | Universal (Apple Silicon + Intel) | [`icydog_0.1.6_universal.dmg`](https://icydog.wylong.uno/download/v0.1.6/icydog_0.1.6_universal.dmg) |
+| Windows | x64 | [`icydog_0.1.7_x64-setup.exe`](https://icydog.wylong.uno/download/v0.1.7/icydog_0.1.7_x64-setup.exe) |
+| macOS | Universal (Apple Silicon + Intel) | [`icydog_0.1.7_universal.dmg`](https://icydog.wylong.uno/download/v0.1.7/icydog_0.1.7_universal.dmg) |
 
-SHA-256 checksums: [`SHA256SUMS.txt`](https://icydog.wylong.uno/download/v0.1.6/SHA256SUMS.txt).
+SHA-256 checksums: [`SHA256SUMS.txt`](https://icydog.wylong.uno/download/v0.1.7/SHA256SUMS.txt).
 
 > The installers are currently unsigned. On Windows, choose “More info → Run anyway” if SmartScreen appears. On macOS, right-click the app and choose “Open”, or run `xattr -dr com.apple.quarantine /Applications/icydog.app`.
 
