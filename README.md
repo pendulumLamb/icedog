@@ -69,7 +69,12 @@ Skills are linked from the store with directory links. MCP servers are merged in
 | Oh My Pi | ✅ | — | ✅ |
 | ZCode | ✅ | — | ✅ |
 
-**Codex plugins** — Select the global Codex node and open **Plugins**. Search by name or ID and toggle an existing `plugins."name@marketplace".enabled` setting. Changes save immediately to the user config. Start a new chat or restart Codex if needed. Manage installation and account plugins in Codex. Project and workspace policies may override these preferences.
+**Codex plugins** — Open the global Codex node and search **Plugins** by name or ID. The count includes plugins you installed through your Codex account and local plugins with editable switches. Built-in, runtime and default plugins are excluded. Cached files alone do not count as installations.
+
+- Account plugins show their enabled or disabled status in icydog. Use Codex to change their status, install plugins or remove them.
+- Local switches save immediately to the existing `plugins."name@marketplace".enabled` setting. Start a new chat or restart Codex if needed. Project and workspace policies may override your preferences.
+
+icydog requests the account list only when you open the node or reload the list. If the Codex CLI is unavailable or you are signed out, a notice explains that only local plugins are shown. Check the CLI and sign in, then choose **Retry loading plugins**.
 
 For Codex, icydog checks only your user config at `$CODEX_HOME/config.toml` (default `~/.codex/config.toml`). The project’s `[projects."<path>"]` section must contain `trust_level = "trusted"`. icydog never grants trust. In a trusted project, it links skills under `.agents/skills/` and writes MCP entries to `.codex/config.toml`.
 
@@ -83,10 +88,10 @@ Global agents are detected automatically. See [docs/development.md](docs/develop
 
 | Platform | Architecture | Installer |
 | --- | --- | --- |
-| Windows | x64 | [`icydog_0.1.8_x64-setup.exe`](https://icydog-downloads.wylong.uno/download/v0.1.8/icydog_0.1.8_x64-setup.exe) |
-| macOS | Universal (Apple Silicon + Intel) | [`icydog_0.1.8_universal.dmg`](https://icydog-downloads.wylong.uno/download/v0.1.8/icydog_0.1.8_universal.dmg) |
+| Windows | x64 | [`icydog_0.1.9_x64-setup.exe`](https://icydog-downloads.wylong.uno/download/v0.1.9/icydog_0.1.9_x64-setup.exe) |
+| macOS | Universal (Apple Silicon + Intel) | [`icydog_0.1.9_universal.dmg`](https://icydog-downloads.wylong.uno/download/v0.1.9/icydog_0.1.9_universal.dmg) |
 
-SHA-256 checksums: [`SHA256SUMS.txt`](https://icydog-downloads.wylong.uno/download/v0.1.8/SHA256SUMS.txt).
+SHA-256 checksums: [`SHA256SUMS.txt`](https://icydog-downloads.wylong.uno/download/v0.1.9/SHA256SUMS.txt).
 
 Install v0.1.8 manually once if you use an older version. After that, the desktop app checks for stable updates at startup and under Settings → General. Save your work and close connected agents before choosing Install and restart. The app verifies the signed version and package before installing.
 
