@@ -69,7 +69,12 @@ skill 透過目錄連結分發到各用戶端；MCP 合併寫入各用戶端原�
 | Oh My Pi | ✅ | — | ✅ |
 | ZCode | ✅ | — | ✅ |
 
-**Codex 外掛** — 點選全域 Codex 節點，在外掛清單依名稱或 ID 搜尋並切換開關。變更會立即寫入使用者設定中既有的 `plugins."名稱@市集".enabled`。必要時開啟新對話或重新啟動 Codex。安裝、移除與帳號外掛由 Codex 管理，專案或工作區原則可能覆寫設定。
+**Codex 外掛** — 點選全域 Codex 節點，在外掛清單中依名稱或 ID 搜尋。清單和數量包含你透過 Codex 帳號安裝的外掛，以及有可編輯開關的本機外掛。內建元件、執行環境外掛、預設分發項目與僅有下載快取的項目均不計入。
+
+- 帳號外掛的啟用狀態在 icydog 中僅供檢視。請在 Codex 中切換狀態、安裝或移除外掛。
+- 本機開關會立即寫入使用者設定中既有的 `plugins."名稱@市集".enabled`。必要時開啟新對話或重新啟動 Codex。專案或工作區原則可能覆寫設定。
+
+只有在開啟節點或重新讀取清單時，icydog 才會向 Codex 要求帳號外掛清單。若 Codex CLI 無法使用或尚未登入，畫面會提示目前只顯示本機外掛。確認 CLI 可用並登入後，請重新讀取外掛清單。
 
 icydog 只讀取 Codex 使用者層級設定檔 `$CODEX_HOME/config.toml`（預設為 `~/.codex/config.toml`）來判斷專案是否受信任。該目錄對應的 `[projects."<path>"]` 下必須有 `trust_level = "trusted"`。icydog 不會自動將專案設為受信任。對於受信任的專案，icydog 會將 skill 連結放在專案內的 `.agents/skills/`，將 MCP 項目寫入 `.codex/config.toml`。
 
@@ -83,10 +88,10 @@ icydog 只讀取 Codex 使用者層級設定檔 `$CODEX_HOME/config.toml`（預�
 
 | 平台 | 架構 | 安裝檔 |
 | --- | --- | --- |
-| Windows | x64 | [`icydog_0.1.8_x64-setup.exe`](https://icydog-downloads.wylong.uno/download/v0.1.8/icydog_0.1.8_x64-setup.exe) |
-| macOS | Universal（Apple Silicon + Intel） | [`icydog_0.1.8_universal.dmg`](https://icydog-downloads.wylong.uno/download/v0.1.8/icydog_0.1.8_universal.dmg) |
+| Windows | x64 | [`icydog_0.1.9_x64-setup.exe`](https://icydog-downloads.wylong.uno/download/v0.1.9/icydog_0.1.9_x64-setup.exe) |
+| macOS | Universal（Apple Silicon + Intel） | [`icydog_0.1.9_universal.dmg`](https://icydog-downloads.wylong.uno/download/v0.1.9/icydog_0.1.9_universal.dmg) |
 
-SHA-256 校驗碼：[`SHA256SUMS.txt`](https://icydog-downloads.wylong.uno/download/v0.1.8/SHA256SUMS.txt)。
+SHA-256 校驗碼：[`SHA256SUMS.txt`](https://icydog-downloads.wylong.uno/download/v0.1.9/SHA256SUMS.txt)。
 
 舊版使用者需先手動安裝 v0.1.8。之後，桌面版會在啟動時檢查正式版更新，也可在「設定 → 一般」手動檢查。儲存工作並關閉已連線的 Agent 後，選擇「安裝並重新啟動」。應用程式會驗證更新檔及其簽章中的版本號。
 

@@ -272,11 +272,13 @@ export interface AgentPlugin {
   version: string | null;
   description: string | null;
   enabled: boolean;
+  readOnly?: boolean;
 }
 
 export interface AgentPlugins {
   supported: boolean;
   plugins: AgentPlugin[];
+  partial?: boolean;
 }
 
 export function getAgentPlugins(agentId: string): Promise<AgentPlugins> {

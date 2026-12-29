@@ -218,7 +218,7 @@ pub fn set_agent_plugin_enabled(
             .agents
             .get(agent_id)
             .ok_or_else(|| CoreError::msg(format!("agent not found: {agent_id}")))?;
-        let previous = plugins::list(env, agent)?.plugins.into_iter()
+        let previous = plugins::local_list(env, agent)?.plugins.into_iter()
             .find(|plugin| plugin.id == plugin_id)
             .map(|plugin| plugin.enabled);
         if let Some(before) = previous.filter(|before| *before != enabled) {
