@@ -1,5 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
 
+export function checkDesktopUpdate() {
+  return invoke<string | null>("check_desktop_update");
+}
+
+export function installDesktopUpdate(version: string) {
+  return invoke<void>("install_desktop_update", { version });
+}
+
 export function desktopPlatform(): Promise<string> {
   return invoke<string>("desktop_platform");
 }

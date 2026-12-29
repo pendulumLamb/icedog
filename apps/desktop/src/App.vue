@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, defineComponent, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { version as appVersion } from "../package.json";
 import { storeToRefs } from "pinia";
 import { useWindowSize } from "@vueuse/core";
 import { toast } from "vue-sonner";
@@ -36,6 +37,8 @@ import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
   applyAll,
+  checkDesktopUpdate,
+  installDesktopUpdate,
   bindAgentConfig,
   connectConfigToProject,
   createConfig,
@@ -121,6 +124,44 @@ let unlistenState: (() => void) | null = null;
 let unlistenOpenAgent: (() => void) | null = null;
 
 const settingsOpen = ref(false);
+const updatesEnabled = nativeWindow && !window.__ICYDOG_PREVIEW__ && import.meta.env.PROD;
+const checkingUpdate = ref(false);
+const installingUpdate = ref(false);
+const updateVersion = ref<string | null>(null);
+
+async function checkUpdates(background = false) {
+  if (!updatesEnabled || checkingUpdate.value || installingUpdate.value) return;
+  checkingUpdate.value = true;
+  try {
+    updateVersion.value = await checkDesktopUpdate();
+    if (updateVersion.value && background) {
+      toast.info(t("update.available", { version: updateVersion.value }), {
+        action: { label: t("actions.settings"), onClick: () => { settingsOpen.value = true; } },
+      });
+    } else if (!updateVersion.value && !background) {
+      toast.success(t("update.latest"));
+    }
+  } catch (err) {
+    if (!background) toast.error(localizeError(err));
+  } finally {
+    checkingUpdate.value = false;
+  }
+}
+
+async function installUpdate() {
+  const version = updateVersion.value;
+  if (!version || checkingUpdate.value || !store.beginAction(t("update.installing"))) return;
+  installingUpdate.value = true;
+  try {
+    await installDesktopUpdate(version);
+  } catch (err) {
+    updateVersion.value = null;
+    toast.error(localizeError(err));
+  } finally {
+    installingUpdate.value = false;
+    store.endAction();
+  }
+}
 const helpOpen = ref(false);
 const logsOpen = ref(false);
 const logsLoading = ref(false);
@@ -461,6 +502,7 @@ onMounted(async () => {
     // ignore when not running inside Tauri
   }
   await store.init();
+  void checkUpdates(true);
 });
 
 // Preview IPC returns platform-specific paths, including those in graph nodes.
@@ -1120,6 +1162,7 @@ async function checkDoctor(fix = false) {
             @click.stop="settingsOpen = true"
           >
             <SettingsIcon class="size-3.5" /> {{ t("actions.settings") }}
+            <span v-if="updateVersion" class="size-1.5 rounded-full bg-emerald-500" :aria-label="t('update.available', { version: updateVersion })" />
           </Button>
           <Button size="sm" :disabled="store.busy || store.loading" @click="applyEverything">
             <Play class="size-3.5" /> {{ t(applying ? "actions.applying" : "actions.apply") }}
@@ -1673,6 +1716,21 @@ async function checkDoctor(fix = false) {
                   </Button>
                 </div>
                 <div class="select-text break-all font-mono text-xs leading-relaxed">{{ stateDirLabel }}</div>
+              </div>
+              <div v-if="updatesEnabled" class="space-y-2 py-3" aria-live="polite">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="text-xs font-medium">icydog v{{ appVersion }}</span>
+                  <Button variant="outline" size="sm" :disabled="store.busy || checkingUpdate" @click="checkUpdates()">
+                    {{ t(checkingUpdate ? "update.checking" : "update.check") }}
+                  </Button>
+                </div>
+                <template v-if="updateVersion">
+                  <p class="text-xs font-medium">{{ t("update.available", { version: updateVersion }) }}</p>
+                  <p class="text-xs leading-relaxed text-muted-foreground">{{ t("update.hint") }}</p>
+                  <Button size="sm" :disabled="store.busy || store.loading || checkingUpdate" @click="installUpdate">
+                    {{ t(installingUpdate ? "update.installing" : "update.install") }}
+                  </Button>
+                </template>
               </div>
             </div>
           </section>
