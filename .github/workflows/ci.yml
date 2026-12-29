@@ -5,6 +5,8 @@ on:
     types: [opened, reopened, synchronize, edited, ready_for_review]
   push:
     branches: [dev, main]
+  schedule:
+    - cron: '41 19 * * 0' # Monday 03:41 in China
   workflow_call:
   workflow_dispatch:
 
@@ -94,12 +96,66 @@ jobs:
                   raise SystemExit(f'Fill in the {section} section using the PR template.')
           PY
 
-  test:
-    name: Test (${{ matrix.platform }})
+  changes:
+    name: Determine test scope
     needs: [policy, anti-slop]
     if: >-
       !cancelled() && needs.policy.result == 'success' &&
       (github.event_name != 'pull_request' || needs.anti-slop.result == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      scope: ${{ steps.detect.outputs.scope }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: node --test .github/scripts/*.test.mjs
+      - name: Use the trusted base classifier for incoming PRs
+        id: detect
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            if ! git show "$BASE:.github/scripts/ci-scope.mjs" > "$RUNNER_TEMP/ci-scope.mjs"; then
+              echo 'scope=full' >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            node "$RUNNER_TEMP/ci-scope.mjs" >> "$GITHUB_OUTPUT"
+          else
+            node .github/scripts/ci-scope.mjs >> "$GITHUB_OUTPUT"
+          fi
+
+  frontend:
+    name: Frontend checks
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.scope == 'frontend' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    defaults:
+      run:
+        working-directory: apps/desktop
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 10.34.10
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: node --experimental-strip-types --test tests/layout.test.mjs
+
+  test:
+    name: Test (${{ matrix.platform }})
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.scope == 'full' }}
     strategy:
       fail-fast: false
       matrix:
@@ -144,7 +200,7 @@ jobs:
   gate:
     name: CI gate
     if: always()
-    needs: [policy, anti-slop, test]
+    needs: [policy, anti-slop, changes, frontend, test]
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
@@ -152,6 +208,9 @@ jobs:
         env:
           POLICY: ${{ needs.policy.result }}
           QUALITY: ${{ needs.anti-slop.result }}
+          CHANGES: ${{ needs.changes.result }}
+          SCOPE: ${{ needs.changes.outputs.scope }}
+          FRONTEND: ${{ needs.frontend.result }}
           TESTS: ${{ needs.test.result }}
         run: |
           set -eu
@@ -159,4 +218,10 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             test "$QUALITY" = success
           fi
-          test "$TESTS" = success
+          test "$CHANGES" = success
+          case "$SCOPE" in
+            full) test "$TESTS" = success && test "$FRONTEND" = skipped || exit 1 ;;
+            frontend) test "$FRONTEND" = success && test "$TESTS" = skipped || exit 1 ;;
+            docs) test "$FRONTEND" = skipped && test "$TESTS" = skipped || exit 1 ;;
+            *) exit 1 ;;
+          esac
