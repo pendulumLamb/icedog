@@ -69,12 +69,12 @@ skill 通过目录链接分发到各客户端；MCP 合并写入各客户端原�
 | Oh My Pi | ✅ | — | ✅ |
 | ZCode | ✅ | — | ✅ |
 
-**Codex 插件** — 点击全局 Codex 节点，在「插件」中按名称或 ID 搜索。列表和计数包含你通过 Codex 账号安装的插件，以及有可编辑开关的本地插件。内置组件、运行时插件、默认分发项和仅有下载缓存的条目均不计入。
+**Codex 插件** — 点击全局 Codex 节点，按名称或 ID 搜索账号插件与本地插件。内置组件、运行时工具、默认后台插件和仅有缓存的条目不计入。Sound 即使由服务默认分发，也只在 Codex 确认已安装时显示。
 
 - 账号插件的启停状态在 icydog 中只读。请在 Codex 中切换状态、安装或移除插件。
 - 本地开关会立即写入用户配置中已有的 `plugins."名称@市场".enabled`，无需点击「应用」。必要时新建会话或重启 Codex。项目或工作区策略可能覆盖用户设置。
 
-只有打开节点或重新读取列表时，icydog 才会向 Codex 请求账号插件清单。若 Codex CLI 不可用或未登录，界面会提示当前仅显示本地插件。确认 CLI 可用并登录后，点击「重新读取插件」。
+打开节点或重试时，icydog 向 Codex 查询已安装的插件。查询失败时仍可管理本地开关。「数量未知」表示无法核实账号清单。按提示检查 CLI、登录状态或网络后，点击「重新读取插件」。
 
 icydog 只读取 Codex 用户级配置 `$CODEX_HOME/config.toml`（默认 `~/.codex/config.toml`）来判断信任状态。该目录对应的 `[projects."<path>"]` 下必须有 `trust_level = "trusted"`。icydog 绝不自动授信。对于受信任的项目，icydog 将 skill 链接放在项目内的 `.agents/skills/`，将 MCP 条目写入 `.codex/config.toml`。
 
@@ -88,10 +88,10 @@ icydog 只读取 Codex 用户级配置 `$CODEX_HOME/config.toml`（默认 `~/.co
 
 | 平台 | 架构 | 安装包 |
 | --- | --- | --- |
-| Windows | x64 | [`icydog_0.1.9_x64-setup.exe`](https://icydog-downloads.wylong.uno/download/v0.1.9/icydog_0.1.9_x64-setup.exe) |
-| macOS | Universal（Apple Silicon + Intel） | [`icydog_0.1.9_universal.dmg`](https://icydog-downloads.wylong.uno/download/v0.1.9/icydog_0.1.9_universal.dmg) |
+| Windows | x64 | [`icydog_0.1.10_x64-setup.exe`](https://icydog-downloads.wylong.uno/download/v0.1.10/icydog_0.1.10_x64-setup.exe) |
+| macOS | Universal（Apple Silicon + Intel） | [`icydog_0.1.10_universal.dmg`](https://icydog-downloads.wylong.uno/download/v0.1.10/icydog_0.1.10_universal.dmg) |
 
-SHA-256 校验和：[`SHA256SUMS.txt`](https://icydog-downloads.wylong.uno/download/v0.1.9/SHA256SUMS.txt)。
+SHA-256 校验和：[`SHA256SUMS.txt`](https://icydog-downloads.wylong.uno/download/v0.1.10/SHA256SUMS.txt)。
 
 旧版用户需先手动安装 v0.1.8。此后，桌面端会在启动时检查正式版，也可在「设置 → 常规」手动检查。保存工作并退出已连接的 Agent 后，点击「安装并重启」。应用会验证更新包及其签名中的版本号。
 

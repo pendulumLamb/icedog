@@ -69,12 +69,12 @@ skill はディレクトリリンクで配布し、MCP は各クライアント�
 | Oh My Pi | ✅ | — | ✅ |
 | ZCode | ✅ | — | ✅ |
 
-**Codex プラグイン** — グローバルの Codex ノードを開き、名前や ID でプラグインを検索できます。一覧と件数には、Codex アカウントで自分がインストールしたプラグインと、ローカル設定で有効・無効を切り替えられるプラグインが含まれます。組み込み機能、ランタイム用プラグイン、既定で配布されるもの、キャッシュしか残っていないものは除外されます。
+**Codex プラグイン** — グローバルの Codex ノードを開くと、アカウントとローカルのプラグインを名前や ID で検索できます。組み込み機能、ランタイム、既定のバックグラウンド機能、キャッシュだけの項目は除外します。Sound は既定で配布される場合でも、Codex がインストール済みと確認したときだけ表示します。
 
 - アカウントのプラグインは icydog で有効・無効の状態を確認できます。状態の変更やインストール、削除は Codex で行ってください。
 - ローカルのスイッチを切り替えると、ユーザー設定の既存の `plugins."名前@マーケットプレイス".enabled` にすぐに保存されます。必要に応じて新しいチャットを開始するか Codex を再起動してください。プロジェクトやワークスペースのポリシーが優先される場合があります。
 
-icydog が Codex にアカウントのプラグイン一覧を問い合わせるのは、ノードを開くときと一覧を再読み込みするときだけです。Codex CLI が使えない場合や未ログインの場合は、ローカルのプラグインだけを表示していることを示すメッセージが出ます。CLI を確認し、ログインしてから一覧を再読み込みしてください。
+ノードを開くときと再試行時に、Codex にインストール済みのプラグインを問い合わせます。取得に失敗してもローカルの設定は変更できます。件数が不明な場合は、表示された案内に従って CLI、ログイン状態、ネットワークを確認し、一覧を再読み込みしてください。
 
 Codex の信頼状態はユーザー設定ファイル `$CODEX_HOME/config.toml`（既定は `~/.codex/config.toml`）だけで判定します。該当する `[projects."<path>"]` セクションに `trust_level = "trusted"` が必要です。icydog がプロジェクトを自動で信頼することはありません。信頼済みのプロジェクトでは、`.agents/skills/` に skill のリンクを作成し、`.codex/config.toml` に MCP エントリを書き込みます。
 
@@ -88,10 +88,10 @@ Codex の信頼状態はユーザー設定ファイル `$CODEX_HOME/config.toml`
 
 | プラットフォーム | アーキテクチャ | インストーラー |
 | --- | --- | --- |
-| Windows | x64 | [`icydog_0.1.9_x64-setup.exe`](https://icydog-downloads.wylong.uno/download/v0.1.9/icydog_0.1.9_x64-setup.exe) |
-| macOS | Universal（Apple Silicon + Intel） | [`icydog_0.1.9_universal.dmg`](https://icydog-downloads.wylong.uno/download/v0.1.9/icydog_0.1.9_universal.dmg) |
+| Windows | x64 | [`icydog_0.1.10_x64-setup.exe`](https://icydog-downloads.wylong.uno/download/v0.1.10/icydog_0.1.10_x64-setup.exe) |
+| macOS | Universal（Apple Silicon + Intel） | [`icydog_0.1.10_universal.dmg`](https://icydog-downloads.wylong.uno/download/v0.1.10/icydog_0.1.10_universal.dmg) |
 
-SHA-256 チェックサム：[`SHA256SUMS.txt`](https://icydog-downloads.wylong.uno/download/v0.1.9/SHA256SUMS.txt)。
+SHA-256 チェックサム：[`SHA256SUMS.txt`](https://icydog-downloads.wylong.uno/download/v0.1.10/SHA256SUMS.txt)。
 
 旧バージョンからは一度 v0.1.8 を手動でインストールしてください。以後は起動時または設定画面で安定版の更新を確認できます。作業を保存し、接続中の Agent を終了してからインストールと再起動を選択してください。アプリが更新ファイルと署名に含まれるバージョンを検証します。
 

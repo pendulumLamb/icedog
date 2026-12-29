@@ -239,8 +239,9 @@ docs/development.md
 - `adapters` 负责 13 种受支持客户端的路径解析、全局探测、项目客户端检测、链接、MCP 配置合并和状态检查。
 - `mcp_config`：各客户端原生 MCP 配置文件的读写（JSON / JSONC / TOML / YAML / DSH profile patch）与条目格式投影（`render_entry` / `parse_entry`）。
 - `plugins` 读取 Agent 的原生插件信息。对可编辑的本地开关，首次启停时在状态文件中记录原值，插件安装和移除仍由客户端管理（`ops::agent_plugins` / `ops::set_agent_plugin_enabled`，Tauri 命令 `agent_plugins` / `set_agent_plugin_enabled`）。支持以下全局客户端。
-  - `codex` 将用户通过账号安装的插件与可管理的本地插件合并显示，按完整 ID 区分同名条目。列表与计数都排除内置组件、运行时插件与默认分发项。
-    - 仅在打开全局 Codex 节点或请求重新读取时，才向 Codex 获取账号插件清单和启停状态。账号项只读，用户在 Codex 中管理。Codex CLI 不可用或未登录时，返回本地项并标记为部分列表，界面提供「重新读取插件」。
+  - `codex` 合并账号插件与本地开关，按完整 ID 去重。排除内置组件、运行时插件和默认后台项。Codex 桌面端展示 Sound，但服务可能将 `audiogen` 标为默认分发。仅当远程清单确认已安装且未受工作区默认策略控制时，才将此项列入。
+    - 仅在打开全局节点或重试时，通过隐藏的 `codex app-server --listen stdio://` 子进程发送 `initialize`、`initialized` 和 `plugin/installed`。不传项目路径，不创建会话。账号项的启停由 Codex 管理。缺少账号市场或旧版不支持该方法时，再用限定市场的 `plugin list` 查询。两种请求分别限时 12 秒，输出上限 4 MiB。
+    - 查询失败时保留本地项。仅返回错误分类，不回传 Codex 的原始诊断。无法核实账号清单且没有本地项时显示「数量未知」。隔离环境不会启动 Codex，也不依据缓存推断已安装状态。
     - 本地开关通过 `adapters::client_root` 定位到 `$CODEX_HOME/config.toml`（默认 `~/.codex/config.toml`）。只允许切换已有显式布尔值的 `plugins."name@marketplace".enabled`。忽略 `_default` 和仅含 MCP 设置的条目。下载缓存中的清单仅补充名称、简介或版本，不能单独证明插件已安装。
     - 切换时只替换布尔值的原始字节区间，保留 UTF-8 BOM、换行、注释和其他设置。解析失败、文件非普通文件或写前发现内容变化时停止写入。项目配置和工作区策略可能覆盖用户设置。参见 [Codex 配置参考](https://developers.openai.com/codex/config-reference/)。
   - `claude-code`：读 `~/.claude/plugins/installed_plugins.json`，启停写 `~/.claude/settings.json` 的 `enabledPlugins[id]`。
