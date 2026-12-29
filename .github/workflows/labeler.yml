@@ -1,0 +1,36 @@
+name: Label PRs
+
+on:
+  pull_request_target:
+    branches: [dev]
+    types: [opened, reopened, synchronize, edited]
+
+permissions:
+  pull-requests: write
+
+jobs:
+  label:
+    if: github.repository == 'pendulumLamb/icydog'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      # Never check out code or run a script from the pull request.
+      - name: Apply area labels from changed paths
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY"
+          labels="$(gh api --paginate "$api/pulls/$NUMBER/files?per_page=100" --jq '
+            .[] | .filename |
+            if startswith(".github/") then "area: ci"
+            elif startswith("crates/core/") then "area: core"
+            elif startswith("crates/cli/") then "area: cli"
+            elif startswith("apps/desktop/") then "area: desktop"
+            elif startswith("docs/") or endswith(".md") then "documentation"
+            else empty end' | sort -u)"
+          if [[ -n "$labels" ]]; then
+            printf '%s\n' "$labels" | jq -Rn '{labels: [inputs]}' |
+              gh api --method POST "$api/issues/$NUMBER/labels" --input - --silent
+          fi

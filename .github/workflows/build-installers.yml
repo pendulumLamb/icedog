@@ -79,8 +79,30 @@ jobs:
         run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
       - run: pnpm install --frozen-lockfile
         working-directory: apps/desktop
-      - run: pnpm tauri build ${{ matrix.args }}
+      - name: Build Windows installer
+        if: runner.os == 'Windows'
+        run: pnpm tauri build ${{ matrix.args }}
         working-directory: apps/desktop
+      - name: Build universal macOS installer without Developer ID
+        if: runner.os == 'macOS' && vars.ICYDOG_APPLE_SIGNING != 'enabled'
+        run: pnpm tauri build ${{ matrix.args }}
+        working-directory: apps/desktop
+      - name: Sign and notarize the macOS release
+        if: runner.os == 'macOS' && vars.ICYDOG_APPLE_SIGNING == 'enabled'
+        working-directory: apps/desktop
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          for key in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+            test -n "${!key}" || { echo "::error::Missing $key"; exit 1; }
+          done
+          pnpm tauri build ${{ matrix.args }}
       - name: Check the Windows installer name and version
         if: runner.os == 'Windows'
         env:
@@ -109,6 +131,10 @@ jobs:
           exe="$(plutil -extract CFBundleExecutable raw "$plist")"
           lipo "$app/MacOS/$exe" -verify_arch arm64 x86_64
           lipo "$app/MacOS/$exe" -archs
+          if [[ "${{ vars.ICYDOG_APPLE_SIGNING == 'enabled' }}" == true ]]; then
+            codesign --verify --deep --strict "$volume/icydog.app"
+            xcrun stapler validate "$volume/icydog.app"
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: installer-${{ matrix.platform }}
@@ -174,8 +200,9 @@ jobs:
             exit 1
           fi
           (cd bundle && sha256sum --check --strict SHA256SUMS.txt)
-          gh release create "$tag" --draft --verify-tag --title "icydog $tag" --generate-notes bundle/*
+          gh release create "$tag" --draft --prerelease --verify-tag --title "icydog $tag" --generate-notes bundle/*
           gh release download "$tag" --dir readback
           cmp bundle/SHA256SUMS.txt readback/SHA256SUMS.txt
           (cd readback && sha256sum --check --strict SHA256SUMS.txt)
-          gh release edit "$tag" --draft=false
+          gh release edit "$tag" --draft=false --prerelease
+          echo "Verify the prerelease, then promote $tag to a stable release to sync downloads." >> "$GITHUB_STEP_SUMMARY"

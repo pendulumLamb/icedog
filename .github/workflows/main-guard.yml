@@ -1,25 +1,26 @@
 name: Keep PRs off main
 
-# Works even when pull_request_target is unavailable. The scheduled sweep covers
-# conflicts and fork runs waiting for approval. Required checks gate the merge.
+# The base repository inspects metadata only. Never check out a PR here.
 on:
-  workflow_run:
-    workflows: [CI]
-    types: [requested]
-  schedule:
-    - cron: '17 * * * *'
+  pull_request_target:
+    branches: [main]
+    types: [opened, reopened, edited, synchronize, ready_for_review]
   workflow_dispatch:
 
 permissions:
   pull-requests: write
 
 concurrency:
-  group: main-pr-guard
+  group: main-pr-guard-${{ github.event.pull_request.number || 'manual' }}
   cancel-in-progress: false
 
 jobs:
   guard:
-    if: github.repository == 'pendulumLamb/icydog' && (github.event_name != 'workflow_run' || github.event.workflow_run.event == 'pull_request')
+    if: >-
+      github.repository == 'pendulumLamb/icydog' &&
+      (github.event_name == 'workflow_dispatch' ||
+       github.event.pull_request.head.repo.full_name != github.repository ||
+       github.event.pull_request.head.ref != 'dev')
     runs-on: ubuntu-latest
     timeout-minutes: 4
     steps:
@@ -27,10 +28,16 @@ jobs:
       - name: Close direct PRs to main except this repository's dev branch
         env:
           GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
           api="repos/$GITHUB_REPOSITORY/pulls"
-          numbers="$(gh api --paginate "$api?state=open&base=main&per_page=100" --jq '.[].number')"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            numbers="$(gh api --paginate "$api?state=open&base=main&per_page=100" --jq '.[].number')"
+          else
+            [[ "$NUMBER" =~ ^[0-9]+$ ]]
+            numbers="$NUMBER"
+          fi
           for number in $numbers; do
             pr="$(gh api "$api/$number")"
             if ! jq -e '.state == "open" and .base.ref == "main"' <<< "$pr" >/dev/null; then

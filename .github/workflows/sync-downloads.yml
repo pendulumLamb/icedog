@@ -1,0 +1,62 @@
+name: Sync stable downloads
+
+on:
+  release:
+    types: [released]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stable-downloads
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.repository == 'pendulumLamb/icydog'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Resolve the latest stable release and verify both installers
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          tag=$(gh api "repos/$GH_REPO/releases/latest" --jq 'select(.draft == false and .prerelease == false) | .tag_name')
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [[ -n "$RELEASE_TAG" && "$RELEASE_TAG" != "$tag" ]]; then
+            echo "Leaving latest downloads unchanged for an older release."
+            exit 0
+          fi
+          v="${tag#v}"
+          mkdir bundle
+          cd bundle
+          gh release download "$tag" -p "icydog_${v}_x64-setup.exe" -p "icydog_${v}_universal.dmg" -p SHA256SUMS.txt
+          sha256sum --binary "icydog_${v}_x64-setup.exe" "icydog_${v}_universal.dmg" | cmp - SHA256SUMS.txt
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+      - name: Trigger the download mirror and compare public files
+        if: steps.release.outputs.version != ''
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          set -euo pipefail
+          origin=https://icydog-downloads.wylong.uno
+          for attempt in {1..12}; do
+            if curl -fsS --max-time 45 "$origin/release.json" -o release.json &&
+               jq -e --arg v "$VERSION" '.version == $v' release.json >/dev/null; then
+              break
+            fi
+            sleep 12
+          done
+          jq -e --arg v "$VERSION" '.version == $v' release.json >/dev/null
+          mkdir readback
+          for path in bundle/*; do
+            name=$(basename "$path")
+            curl -fsS --max-time 120 --retry 3 "$origin/download/v$VERSION/$name" -o "readback/$name"
+            cmp "$path" "readback/$name"
+          done
+          echo "Verified v$VERSION from $(jq -r .storage release.json) on the public download domain." >> "$GITHUB_STEP_SUMMARY"
