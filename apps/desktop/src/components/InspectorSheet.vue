@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, reactive, ref, watch } from "vue";
 import { toast } from "vue-sonner";
 import {
   ChevronDown,
@@ -317,10 +317,13 @@ const selectedAgentId = computed(() => {
   return data && data.kind === "agent" ? data.item.id.replace("agent:", "") : null;
 });
 const agentPlugins = ref<AgentPlugins | null>(null);
-const togglingPlugin = ref<string | null>(null);
+const writingPluginsFor = ref<string | null>(null);
+const pendingPluginReads = reactive(new Set<string>());
+const loadingPlugins = computed(() => !!selectedAgentId.value && pendingPluginReads.has(selectedAgentId.value));
 const pluginError = ref("");
 const pluginQuery = ref("");
 const isCodex = computed(() => selectedAgentId.value === "codex:global");
+const hasPluginSwitches = computed(() => agentPlugins.value?.plugins.some((plugin) => !plugin.readOnly));
 const visiblePlugins = computed(() => {
   const plugins = agentPlugins.value?.plugins ?? [];
   const query = pluginQuery.value.trim().toLowerCase();
@@ -329,32 +332,56 @@ const visiblePlugins = computed(() => {
     name.toLowerCase().includes(query) || id.toLowerCase().includes(query),
   );
 });
+const pluginCount = computed(() => {
+  const total = agentPlugins.value?.plugins.length ?? 0;
+  const count = pluginQuery.value.trim() ? `${visiblePlugins.value.length} / ${total}` : total;
+  return agentPlugins.value?.partial ? t("inspector.partialPluginCount", { count }) : count;
+});
 
-let pluginRequest = 0;
 async function loadPlugins() {
-  const request = ++pluginRequest;
   const agentId = selectedAgentId.value;
+  // A pending read or write already returns this agent's list if the drawer reopens.
+  if (!agentId || pendingPluginReads.has(agentId) || writingPluginsFor.value === agentId) return;
+  pendingPluginReads.add(agentId);
+  pluginError.value = "";
+  try {
+    const result = await getAgentPlugins(agentId);
+    if (selectedAgentId.value === agentId) agentPlugins.value = result;
+  } catch (err) {
+    if (selectedAgentId.value === agentId) {
+      agentPlugins.value = null;
+      pluginError.value = localizeError(err);
+    }
+  } finally {
+    pendingPluginReads.delete(agentId);
+  }
+}
+watch(selectedAgentId, () => {
   agentPlugins.value = null;
   pluginError.value = "";
   pluginQuery.value = "";
-  if (!agentId) return;
-  try {
-    const result = await getAgentPlugins(agentId);
-    if (request === pluginRequest) agentPlugins.value = result;
-  } catch (err) {
-    if (request === pluginRequest) pluginError.value = localizeError(err);
-  }
-}
-watch(selectedAgentId, loadPlugins, { immediate: true });
+  void loadPlugins();
+}, { immediate: true });
 
 async function toggleAgentPlugin(plugin: AgentPlugin, enabled: boolean) {
   const agentId = selectedAgentId.value;
-  if (!agentId || togglingPlugin.value !== null || !store.beginAction()) return;
-  let request = pluginRequest;
-  togglingPlugin.value = plugin.id;
+  if (!agentId || plugin.readOnly || loadingPlugins.value || writingPluginsFor.value || !store.beginAction()) return;
+  writingPluginsFor.value = agentId;
   try {
     const result = await setAgentPluginEnabled(agentId, plugin.id, enabled);
-    if (request === pluginRequest) agentPlugins.value = result;
+    if (selectedAgentId.value === agentId) {
+      // A Codex switch writes and reads back local settings only. Keep the
+      // account snapshot without another network call during a local edit.
+      const current = agentPlugins.value;
+      if (isCodex.value && result.partial && current) {
+        const remote = current.plugins.filter((item) => item.readOnly);
+        result.plugins = [...result.plugins, ...remote].sort((a, b) =>
+          a.name.localeCompare(b.name) || a.id.localeCompare(b.id),
+        );
+        result.partial = current.partial;
+      }
+      agentPlugins.value = result;
+    }
     if (!result.plugins.some((p) => p.id === plugin.id && p.enabled === enabled)) {
       toast.error(t("inspector.pluginUnconfirmed"));
       return;
@@ -366,17 +393,11 @@ async function toggleAgentPlugin(plugin: AgentPlugin, enabled: boolean) {
     );
   } catch (err) {
     toast.error(localizeError(err));
-    if (request === pluginRequest) {
-      void loadPlugins();
-      request = pluginRequest;
-    }
+    if (selectedAgentId.value === agentId) agentPlugins.value = null;
   } finally {
-    togglingPlugin.value = null;
+    writingPluginsFor.value = null;
     store.endAction();
-    // If the drawer was closed and reopened, its last read may predate the write.
-    if (request !== pluginRequest && selectedAgentId.value === agentId) {
-      void loadPlugins();
-    }
+    if (selectedAgentId.value === agentId && !agentPlugins.value) void loadPlugins();
   }
 }
 
@@ -758,10 +779,17 @@ async function removeApplyEdge() {
             <div class="space-y-2">
               <div class="flex items-center justify-between">
                 <div class="text-xs font-medium text-muted-foreground">{{ t("inspector.plugins") }}</div>
-                <Badge v-if="agentPlugins?.supported" variant="secondary">{{ agentPlugins.plugins.length }}</Badge>
+                <Badge v-if="agentPlugins?.supported" variant="secondary" aria-live="polite">{{ pluginCount }}</Badge>
               </div>
               <template v-if="agentPlugins?.supported">
-                <p class="text-xs leading-relaxed text-muted-foreground">
+                <div v-if="agentPlugins.partial" class="space-y-2 rounded-md border border-border bg-muted/40 p-3">
+                  <p role="status" class="text-xs leading-relaxed">{{ t("inspector.codexPluginsPartial") }}</p>
+                  <Button type="button" size="xs" variant="outline" :disabled="loadingPlugins || store.busy" @click="loadPlugins">
+                    <RefreshCw class="size-3" :class="{ 'animate-spin': loadingPlugins }" aria-hidden="true" />
+                    {{ t(loadingPlugins ? "actions.loading" : "inspector.pluginRetry") }}
+                  </Button>
+                </div>
+                <p v-if="hasPluginSwitches" class="text-xs leading-relaxed text-muted-foreground">
                   {{ t(isCodex ? "inspector.codexPluginsHint" : "inspector.pluginsHint") }}
                 </p>
                 <Input
@@ -773,12 +801,12 @@ async function removeApplyEdge() {
                   :placeholder="t('inspector.pluginSearch')"
                 />
                 <div
-                  v-if="agentPlugins.plugins.length === 0"
+                  v-if="!agentPlugins.partial && agentPlugins.plugins.length === 0"
                   class="rounded-md border border-dashed border-border px-3 py-4 text-center text-xs text-muted-foreground"
                 >
                   {{ t(isCodex ? "inspector.noCodexPlugins" : "inspector.noPlugins") }}
                 </div>
-                <p v-else-if="!visiblePlugins.length" class="py-2 text-xs text-muted-foreground">
+                <p v-else-if="pluginQuery.trim() && !visiblePlugins.length" class="py-2 text-xs text-muted-foreground">
                   {{ t("inspector.pluginNoMatch") }}
                 </p>
                 <div
@@ -787,7 +815,7 @@ async function removeApplyEdge() {
                   class="flex items-center justify-between gap-1 rounded-md border border-border px-3 py-2"
                 >
                   <div class="min-w-0 flex-1">
-                    <div class="truncate text-sm">
+                    <div class="truncate text-sm" :title="plugin.name">
                       {{ plugin.name }}
                       <span v-if="plugin.version" class="text-[11px] text-muted-foreground">v{{ plugin.version }}</span>
                     </div>
@@ -796,9 +824,16 @@ async function removeApplyEdge() {
                       {{ plugin.description }}
                     </div>
                   </div>
+                  <div v-if="plugin.readOnly" class="flex shrink-0 flex-col items-end gap-1">
+                    <Badge :variant="plugin.enabled ? 'secondary' : 'outline'">
+                      {{ t(plugin.enabled ? "status.enabled" : "status.disabled") }}
+                    </Badge>
+                    <span class="text-[11px] text-muted-foreground">{{ t("inspector.codexPluginManaged") }}</span>
+                  </div>
                   <Switch
+                    v-else
                     :model-value="plugin.enabled"
-                    :disabled="store.busy || togglingPlugin !== null"
+                    :disabled="store.busy || loadingPlugins || writingPluginsFor !== null"
                     :aria-label="plugin.id"
                     @update:model-value="(value: boolean) => toggleAgentPlugin(plugin, value)"
                   />

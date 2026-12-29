@@ -24,12 +24,14 @@ pub struct AgentPlugin {
     pub version: Option<String>,
     pub description: Option<String>,
     pub enabled: bool,
+    pub read_only: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentPlugins {
     pub supported: bool,
+    pub partial: bool,
     pub plugins: Vec<AgentPlugin>,
 }
 
@@ -46,6 +48,7 @@ fn plugin(
         version,
         description,
         enabled,
+        read_only: false,
     }
 }
 
@@ -1071,9 +1074,20 @@ fn set_zcode_enabled(env: &AdapterEnv, id: &str, enabled: bool) -> Result<()> {
 /// 列出某个全局 Agent 客户端的已安装插件（实时读客户端自己的注册表）。
 /// 项目级 Agent 与未接入原生插件格式的客户端返回 `supported = false`。
 pub fn list(env: &AdapterEnv, agent: &Agent) -> Result<AgentPlugins> {
+    let mut result = local_list(env, agent)?;
+    if result.supported && agent.client == adapters::CLIENT_CODEX {
+        codex::include_account(env, &mut result)?;
+    }
+    Ok(result)
+}
+
+// Writes and uninstall cleanup only need the local switches. Never wait for
+// the Codex CLI while holding the icydog state lock.
+pub(crate) fn local_list(env: &AdapterEnv, agent: &Agent) -> Result<AgentPlugins> {
     if agent.scope != AgentScope::Global {
         return Ok(AgentPlugins {
             supported: false,
+            partial: false,
             plugins: Vec::new(),
         });
     }
@@ -1090,17 +1104,21 @@ pub fn list(env: &AdapterEnv, agent: &Agent) -> Result<AgentPlugins> {
         _ => {
             return Ok(AgentPlugins {
                 supported: false,
+                partial: false,
                 plugins: Vec::new(),
             });
         }
     };
     Ok(AgentPlugins {
         supported: true,
+        partial: agent.client == adapters::CLIENT_CODEX,
         plugins,
     })
 }
 
-/// 直接改客户端原生配置切换插件启停，返回重新读取后的插件列表。
+pub(crate) use codex::restore_switches as restore_codex_switches;
+
+/// Read back only local switches after writing. Account plugins are unchanged.
 pub fn set_enabled(
     env: &AdapterEnv,
     agent: &Agent,
@@ -1130,5 +1148,5 @@ pub fn set_enabled(
         }
     }
     tracing::info!("plugin {plugin_id} enabled={enabled} on {}", agent.client);
-    list(env, agent)
+    local_list(env, agent)
 }

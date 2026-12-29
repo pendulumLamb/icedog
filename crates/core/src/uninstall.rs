@@ -25,8 +25,13 @@ pub(crate) fn restore(env: &AdapterEnv, state: &mut State) -> Result<()> {
     // Only global targets can have originals: refresh never adopts projects.
     for client in adapters::supported_clients() {
         let agent = adapters::global_agent(client);
-        if let Some(saved) = state.original_plugins.get(*client) {
-            let mut current = plugins::list(env, &agent)?;
+        if let Some(saved) = state.original_plugins.get(*client)
+            && *client == adapters::CLIENT_CODEX
+        {
+            // Versions through 0.1.8 also allowed toggling built-in components.
+            plugins::restore_codex_switches(env, saved)?;
+        } else if let Some(saved) = state.original_plugins.get(*client) {
+            let mut current = plugins::local_list(env, &agent)?;
             for (id, enabled) in saved {
                 if current
                     .plugins

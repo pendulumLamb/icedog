@@ -238,8 +238,11 @@ docs/development.md
 - `logging`：`tracing` 日志写入 `<state_dir>/logs/icydog.log.<日期>`（按天滚动，默认 `info`，`RUST_LOG` 可覆盖），只写文件不占 stdout/stderr，不影响 CLI JSON 与 MCP stdio；`read_recent` 读取最近的日志行。CLI 与桌面端启动时各初始化一次；桌面端启动时会先清空已有日志文件并写入一条启动记录，保证每次启动看到的是本次会话的日志。
 - `adapters` 负责 13 种受支持客户端的路径解析、全局探测、项目客户端检测、链接、MCP 配置合并和状态检查。
 - `mcp_config`：各客户端原生 MCP 配置文件的读写（JSON / JSONC / TOML / YAML / DSH profile patch）与条目格式投影（`render_entry` / `parse_entry`）。
-- `plugins` 直接读写 Agent 的原生插件注册表。启停时在状态文件中记录插件原有的启停状态，插件本身仍由客户端管理（`ops::agent_plugins` / `ops::set_agent_plugin_enabled`，Tauri 命令 `agent_plugins` / `set_agent_plugin_enabled`）。已支持全局客户端：
-  - `codex` 通过 `adapters::client_root` 读取 `$CODEX_HOME/config.toml`（默认 `~/.codex/config.toml`）。仅列出有显式布尔开关的 `plugins."name@marketplace".enabled`，按完整 ID 区分同名插件。`plugins/cache/<marketplace>/<name>/<version>/.codex-plugin/plugin.json` 只补充显示名、版本和简介。忽略 `_default`、仅含 MCP 设置的插件和缓存残留。切换时只替换布尔值的原始字节区间，保留 UTF-8 BOM、换行、注释和其他设置。解析失败、文件非普通文件或写前发现内容变化时停止写入。项目级覆盖、账号插件与工作区策略由 Codex 管理。参见 [Codex 配置参考](https://developers.openai.com/codex/config-reference/)。
+- `plugins` 读取 Agent 的原生插件信息。对可编辑的本地开关，首次启停时在状态文件中记录原值，插件安装和移除仍由客户端管理（`ops::agent_plugins` / `ops::set_agent_plugin_enabled`，Tauri 命令 `agent_plugins` / `set_agent_plugin_enabled`）。支持以下全局客户端。
+  - `codex` 将用户通过账号安装的插件与可管理的本地插件合并显示，按完整 ID 区分同名条目。列表与计数都排除内置组件、运行时插件与默认分发项。
+    - 仅在打开全局 Codex 节点或请求重新读取时，才向 Codex 获取账号插件清单和启停状态。账号项只读，用户在 Codex 中管理。Codex CLI 不可用或未登录时，返回本地项并标记为部分列表，界面提供「重新读取插件」。
+    - 本地开关通过 `adapters::client_root` 定位到 `$CODEX_HOME/config.toml`（默认 `~/.codex/config.toml`）。只允许切换已有显式布尔值的 `plugins."name@marketplace".enabled`。忽略 `_default` 和仅含 MCP 设置的条目。下载缓存中的清单仅补充名称、简介或版本，不能单独证明插件已安装。
+    - 切换时只替换布尔值的原始字节区间，保留 UTF-8 BOM、换行、注释和其他设置。解析失败、文件非普通文件或写前发现内容变化时停止写入。项目配置和工作区策略可能覆盖用户设置。参见 [Codex 配置参考](https://developers.openai.com/codex/config-reference/)。
   - `claude-code`：读 `~/.claude/plugins/installed_plugins.json`，启停写 `~/.claude/settings.json` 的 `enabledPlugins[id]`。
   - `kimi-code`：读 `~/.kimi-code/plugins/installed.json` 的 `plugins[]`，启停写同级 `enabled`。
   - `opencode`：读 `~/.config/opencode/opencode.json(c)` 的 `plugins` 数组，按官方顺序语义计算启停：字符串是指令（`-` 前缀禁用，支持 `*` 与 `.*` 通配，后者覆盖前者），对象条目（`{package, options}`）视为启用声明且保留 `options`；启停时移除该插件的显式指令并在末尾追加启用/禁用指令（压过前面的通配指令），通配指令本身不列成插件（`shortcut:` JSONC 写回按纯 JSON 输出，不保留注释）。
@@ -345,7 +348,7 @@ v0.1.2 及更早版本缺少完整接管记录。对于 `legacy_packages`，可�
   - 包：新建配置、查看详情
   - 配置节点可启用或停用配置、打开配置面板、连接到项目或连接到 Agent。「连接到项目」会为所选目录创建或复用项目 Agent 并绑定配置，按第 4.1 节的规则检测可用客户端。「连接到 Agent」弹窗列出可绑定的全局 Agent。「重新检测」只读，不接管内容。绑定后对该 Agent 全局生效。
   - 拖到目标节点上松开时，菜单顶部优先给出“配置 → Agent 绑定”等直达操作。
-- 点击节点或连线打开右侧 Sheet 抽屉：展示详情、状态、绑定列表、启停开关等；配置抽屉中按包内 skill 列出名称与描述，每个 skill 一个开关决定是否启用；配置名旁的铅笔按钮可重命名配置（同步更新已绑定 Agent 的引用）；每个节点抽屉底部有删除按钮，点击后先弹出确认对话框再执行；连线抽屉中 apply 连线可解除绑定。Agent 抽屉在「已绑定配置」下方展示「插件管理」（所有 Agent 都会显示，未接入的客户端显示暂不支持）：列出该 Agent 自身注册表里已安装的插件（名称、版本、id、描述），开关直接改写客户端原生插件配置（Codex 用户级 `config.toml` 的 `plugins."name@marketplace".enabled` / Claude Code `settings.json` 的 `enabledPlugins` / Kimi Code `installed.json` 的 `enabled` / OpenCode `plugins` 数组 / Gemini CLI `extension-enablement.json` / Pi `settings.json` 的 `packages` / Hermes `config.yaml` 的 `plugins.enabled` / Oh My Pi `config.yml` 的 `disabledExtensions` / ZCode `config.json` 的 `enabledPlugins`），保存后回读开关并确认结果。插件较多时可按名称或 ID 搜索，读取失败可在抽屉中重试。通过 state 保存首次切换前的值供卸载清理恢复，无需 apply。
+- 点击节点或连线打开右侧 Sheet 抽屉：展示详情、状态、绑定列表、启停开关等；配置抽屉中按包内 skill 列出名称与描述，每个 skill 一个开关决定是否启用；配置名旁的铅笔按钮可重命名配置（同步更新已绑定 Agent 的引用）；每个节点抽屉底部有删除按钮，点击后先弹出确认对话框再执行；连线抽屉中 apply 连线可解除绑定。Agent 抽屉在「已绑定配置」下方展示「插件管理」（所有 Agent 都会显示，未接入的客户端显示暂不支持）：展示插件名称、版本、ID 和描述。全局 Codex 的账号插件显示启停状态和「在 Codex 中管理」提示。可编辑的开关直接改写客户端原生插件配置（Codex 用户级 `config.toml` 的 `plugins."name@marketplace".enabled` / Claude Code `settings.json` 的 `enabledPlugins` / Kimi Code `installed.json` 的 `enabled` / OpenCode `plugins` 数组 / Gemini CLI `extension-enablement.json` / Pi `settings.json` 的 `packages` / Hermes `config.yaml` 的 `plugins.enabled` / Oh My Pi `config.yml` 的 `disabledExtensions` / ZCode `config.json` 的 `enabledPlugins`），保存后回读开关并确认结果。插件较多时可按名称或 ID 搜索，读取失败可在抽屉中重试。通过 state 保存首次切换前的值供卸载清理恢复，无需 apply。
 - 首次启动显示绑定引导。「设置」提供界面偏好、配置中心、icydog MCP 绑定、还原与卸载清理。无客户端时提示安装并打开一次，冲突时保留条目，成功后提供可复制的指令。
 
 ### 6.3 节点与边

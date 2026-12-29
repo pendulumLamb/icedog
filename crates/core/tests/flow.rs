@@ -3269,6 +3269,62 @@ fn codex_plugins_read_native_switches_and_keep_user_settings() {
 }
 
 #[test]
+fn codex_plugins_hide_managed_entries_and_block_direct_writes() {
+    let (_tmp, env) = make_env();
+    fs::create_dir_all(env.real_home.join(".codex")).unwrap();
+    let path = env.home.join(".codex/config.toml");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut config = String::new();
+    let mut ids = Vec::new();
+    for (market, count) in [("openai-bundled", 6), ("openai-primary-runtime", 5)] {
+        for index in 0..count {
+            ids.push(format!("component-{index}@{market}"));
+        }
+    }
+    ids.push("github@openai-curated-remote".to_string());
+    for id in &ids {
+        config.push_str(&format!("[plugins.'{id}']\nenabled = true\n"));
+    }
+    config.push_str("[plugins.'github@studio']\nenabled = false\n");
+    fs::write(&path, &config).unwrap();
+    let listed = ops::agent_plugins(&env, "codex:global").unwrap();
+    assert!(listed.partial);
+    assert_eq!(listed.plugins.len(), 1);
+    assert_eq!(listed.plugins[0].id, "github@studio");
+    assert!(!listed.plugins[0].read_only);
+    for id in &ids {
+        assert!(ops::set_agent_plugin_enabled(&env, "codex:global", id, false).is_err());
+    }
+    assert_eq!(fs::read_to_string(&path).unwrap(), config);
+    assert!(ops::get_state(&env).unwrap().original_plugins.is_empty());
+}
+
+#[test]
+fn codex_uninstall_can_restore_legacy_hidden_switches_without_recreating_entries() {
+    let (_tmp, env) = make_env();
+    fs::create_dir_all(env.real_home.join(".codex")).unwrap();
+    let path = env.home.join(".codex/config.toml");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let original = concat!(
+        "\u{feff}[plugins]\r\n",
+        "'docs@openai-primary-runtime' = {enabled=true} # original\r\n",
+        "'tool@openai-bundled' = {enabled=false}\r\n",
+        "'new@openai-bundled' = {enabled=true} # user\r\n"
+    );
+    fs::write(&path, original.replacen("enabled=false", "enabled=true", 1)
+        .replacen("enabled=true", "enabled=false", 1)).unwrap();
+    let mut state = ops::get_state(&env).unwrap();
+    state.original_plugins.insert("codex".into(), [
+        ("docs@openai-primary-runtime".to_owned(), true),
+        ("tool@openai-bundled".to_owned(), false),
+        ("removed@openai-bundled".to_owned(), true),
+    ].into());
+    icydog_core::state::save_state_to(&env.paths, &state).unwrap();
+    ops::prepare_uninstall(&env).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+}
+
+#[test]
 fn codex_plugins_uninstall_restores_inline_switch_and_skips_removed_entries() {
     let (_tmp, env) = make_env();
     fs::create_dir_all(env.real_home.join(".codex")).unwrap();
