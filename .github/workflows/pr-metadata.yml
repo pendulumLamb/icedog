@@ -1,0 +1,70 @@
+name: Route and label PRs
+
+# Use only trusted metadata. Never check out a pull request or read its
+# artifacts or cache in this workflow.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [requested]
+  workflow_dispatch:
+
+permissions:
+  pull-requests: write
+
+concurrency:
+  group: pr-metadata-${{ github.event.workflow_run.head_sha || 'manual' }}
+  cancel-in-progress: false
+
+jobs:
+  route:
+    if: >-
+      github.repository == 'pendulumLamb/icydog' &&
+      (github.event_name == 'workflow_dispatch' || github.event.workflow_run.event == 'pull_request')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Recheck the current PR base, head and changed paths
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_run ]]; then
+            [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+          fi
+          numbers=$(gh api --paginate "$api/pulls?state=open&per_page=100" --jq '.[].number')
+          for number in $numbers; do
+            [[ "$number" =~ ^[0-9]+$ ]]
+            pr=$(gh api "$api/pulls/$number")
+            if ! jq -e '.state == "open"' <<< "$pr" >/dev/null; then
+              continue
+            fi
+            base=$(jq -r '.base.ref' <<< "$pr")
+            if [[ "$base" == main ]]; then
+              if ! jq -e --arg repo "$GITHUB_REPOSITORY" \
+                '.head.repo.full_name == $repo and .head.ref == "dev"' <<< "$pr" >/dev/null; then
+                gh api -X PATCH "$api/pulls/$number" -f state=closed --silent
+                echo "Closed direct PR #$number to main."
+              else
+                echo "Accepted dev promotion #$number."
+              fi
+              continue
+            fi
+            if [[ "$base" != dev || ( -n "$HEAD_SHA" && "$(jq -r '.head.sha' <<< "$pr")" != "$HEAD_SHA" ) ]]; then
+              continue
+            fi
+            labels="$(gh api --paginate "$api/pulls/$number/files?per_page=100" --jq '
+              .[] | .filename |
+              if startswith(".github/") then "area: ci"
+              elif startswith("crates/core/") then "area: core"
+              elif startswith("crates/cli/") then "area: cli"
+              elif startswith("apps/desktop/") then "area: desktop"
+              elif startswith("docs/") or endswith(".md") then "documentation"
+              else empty end' | sort -u)"
+            if [[ -n "$labels" ]]; then
+              printf '%s\n' "$labels" | jq -Rn '{labels: [inputs]}' |
+                gh api --method POST "$api/issues/$number/labels" --input - --silent
+              echo "Updated area labels for #$number."
+            fi
+          done
