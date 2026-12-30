@@ -436,8 +436,8 @@ async function removeApplyEdge() {
   const config = edge.source.startsWith("cfg:") ? edge.source.slice(4) : "";
   const agent = edge.target.startsWith("agent:") ? edge.target.slice(6) : "";
   if (!config || !agent) return;
-  await store.runAction(() => unbindAgentConfig(agent, config), t("toast.unbound"));
-  store.clearSelection();
+  const ok = await store.runAction(() => unbindAgentConfig(agent, config), t("toast.unbound"));
+  if (ok && selectedEdgeInfo.value?.id === edge.id) store.clearSelection();
 }
 </script>
 

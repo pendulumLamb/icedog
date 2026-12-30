@@ -1474,6 +1474,7 @@ fn imports_launch_command_as_mcp_package() {
     let (_tmp, env) = make_env();
     let outcome = ops::import_package(&env, "npx -y tavily-mcp@latest", None, None).unwrap();
     assert!(outcome.already_imported_into.is_none());
+    assert_eq!(outcome.created_config.as_deref(), Some("tavily-mcp"));
     let graph = ops::get_graph(&env).unwrap();
     assert_eq!(graph.packages.len(), 1);
     let pkg = &graph.packages[0];
@@ -1491,7 +1492,8 @@ fn imports_launch_command_as_mcp_package() {
     assert!(graph.configs[0].enabled);
 
     // Re-importing (updating) does not create a second config.
-    ops::import_package(&env, "npx -y tavily-mcp@latest", None, None).unwrap();
+    let updated = ops::import_package(&env, "npx -y tavily-mcp@latest", None, None).unwrap();
+    assert!(updated.created_config.is_none());
     assert_eq!(ops::get_graph(&env).unwrap().configs.len(), 1);
 }
 
@@ -1782,6 +1784,259 @@ fn project_exclude_supports_gitdir_file() {
     let text = fs::read_to_string(git_dir.join("info/exclude")).unwrap();
     assert!(text.contains("/.claude/skills/demo"), "{text}");
     assert!(text.contains("/.kimi-code/skills/demo"), "{text}");
+}
+
+#[test]
+fn mcp_collision_preserves_existing_codex_entry_on_bind_apply_and_unbind() {
+    let (tmp, env) = make_env();
+    fs::create_dir_all(env.real_home.join(".codex")).unwrap();
+    let file = env.home.join(".codex/config.toml");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let user = "[mcp_servers.icydog-demo]\ncommand = 'manual'\nargs = ['keep']\n";
+    fs::write(&file, user).unwrap();
+    let src = tmp.path().join("demo");
+    write_mcp(&src, "demo");
+    ops::import_package(&env, &src.to_string_lossy(), None, None).unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), user);
+    let graph = ops::bind_agent_config(&env, "codex:global", "demo").unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), user);
+    assert_eq!(graph.agents[0].status, "conflict");
+    assert!(!graph.apply_errors.is_empty());
+    assert!(!ops::doctor(&env, true).unwrap().errors.is_empty());
+    ops::unbind_agent_config(&env, "codex:global", "demo").unwrap();
+    ops::prepare_uninstall(&env).unwrap();
+    assert_eq!(fs::read_to_string(file).unwrap(), user);
+}
+
+#[test]
+fn mcp_collision_import_never_claims_an_identical_unbound_entry() {
+    let (tmp, env) = make_env();
+    fs::create_dir_all(env.real_home.join(".codex")).unwrap();
+    let file = env.home.join(".codex/config.toml");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let user = "[mcp_servers.icydog-demo]\ncommand = 'echo'\nargs = ['hello']\n";
+    fs::write(&file, user).unwrap();
+    let src = tmp.path().join("demo");
+    write_mcp(&src, "demo");
+    assert!(ops::import_package(&env, &src.to_string_lossy(), None, None).is_err());
+    assert!(!env.paths.store_dir().join("demo").exists());
+    assert_eq!(fs::read_to_string(&file).unwrap(), user);
+
+    // A different manifest may be imported but must not claim the manual entry.
+    fs::write(src.join("mcp.toml"), "command = 'other'\n").unwrap();
+    ops::import_package(&env, &src.to_string_lossy(), None, None).unwrap();
+    write_mcp(&src, "demo");
+    assert!(ops::check_package_update(&env, "demo").is_err());
+    assert!(ops::import_package(&env, &src.to_string_lossy(), None, None).is_err());
+    assert!(ops::apply_all(&env).unwrap().errors.is_empty());
+    ops::delete_agent(&env, "codex:global").unwrap();
+    assert!(ops::check_package_update(&env, "demo").is_err());
+    ops::prepare_uninstall(&env).unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), user);
+}
+
+#[test]
+fn mcp_collision_blocks_update_and_reimport_before_any_client_changes() {
+    let (tmp, env) = make_env();
+    fs::create_dir_all(env.real_home.join(".claude")).unwrap();
+    fs::create_dir_all(env.real_home.join(".gemini")).unwrap();
+    // Claude sorts first. A later failure in Gemini must not update Claude.
+    let other = env.home.join(".claude.json");
+    let file = env.home.join(".gemini/settings.json");
+    let src = tmp.path().join("demo");
+    write_mcp(&src, "demo");
+    ops::import_package(&env, &src.to_string_lossy(), None, None).unwrap();
+    ops::bind_agent_config(&env, "claude-code:global", "demo").unwrap();
+    ops::bind_agent_config(&env, "gemini-cli:global", "demo").unwrap();
+    let user = r#"{"mcpServers":{"icydog-demo":{"command":"custom","env":{"KEEP":"1"}}}}"#;
+    let original = fs::read(&file).unwrap();
+    let untouched = fs::read(&other).unwrap();
+    let stored = env.paths.store_dir().join("demo/mcp.toml");
+    let manifest = fs::read(&stored).unwrap();
+    let state = fs::read(env.paths.state_file()).unwrap();
+    fs::write(src.join("mcp.toml"), "command = 'version2'\n").unwrap();
+    for contents in ["not json", user] {
+        fs::write(&file, contents).unwrap();
+        assert!(ops::check_package_update(&env, "demo").is_err());
+        assert!(ops::import_package(&env, &src.to_string_lossy(), None, None).is_err());
+        assert_eq!(fs::read_to_string(&file).unwrap(), contents);
+        assert_eq!(fs::read(&other).unwrap(), untouched);
+        assert_eq!(fs::read(&stored).unwrap(), manifest);
+        assert_eq!(fs::read(env.paths.state_file()).unwrap(), state);
+    }
+    fs::write(&file, original).unwrap();
+    for (reimport, command) in [(false, "version2"), (true, "version3")] {
+        fs::write(src.join("mcp.toml"), format!("command = '{command}'\n")).unwrap();
+        let graph = if reimport {
+            ops::import_package(&env, &src.to_string_lossy(), None, None).unwrap().snapshot
+        } else {
+            ops::check_package_update(&env, "demo").unwrap().snapshot
+        };
+        assert!(graph.apply_errors.is_empty());
+        for path in [&file, &other] {
+            let doc: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+            assert_eq!(doc["mcpServers"]["icydog-demo"]["command"], command);
+        }
+    }
+    fs::write(&file, user).unwrap();
+    ops::set_config_enabled(&env, "demo", false).unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), user);
+    ops::set_config_enabled(&env, "demo", true).unwrap();
+    ops::restore_all(&env).unwrap();
+    assert_eq!(fs::read_to_string(file).unwrap(), user);
+}
+
+#[test]
+fn mcp_collision_update_checks_other_bindings_for_the_same_agent() {
+    let (tmp, env) = make_env();
+    fs::create_dir_all(env.real_home.join(".claude")).unwrap();
+    let file = env.home.join(".claude.json");
+    for name in ["first", "second"] {
+        let src = tmp.path().join(name);
+        write_mcp(&src, name);
+        ops::import_package(&env, &src.to_string_lossy(), None, None).unwrap();
+        ops::bind_agent_config(&env, "claude-code:global", name).unwrap();
+    }
+    let original = fs::read(&file).unwrap();
+    let mut doc: serde_json::Value = serde_json::from_slice(&original).unwrap();
+    doc["mcpServers"]["icydog-second"]["command"] = serde_json::json!("manual");
+    let edited = serde_json::to_vec(&doc).unwrap();
+    fs::write(&file, &edited).unwrap();
+    let first = tmp.path().join("first/mcp.toml");
+    let stored = env.paths.store_dir().join("first/mcp.toml");
+    let manifest = fs::read(&stored).unwrap();
+    fs::write(first, "command = 'version2'\n").unwrap();
+    assert!(ops::check_package_update(&env, "first").is_err());
+    assert_eq!(fs::read(&file).unwrap(), edited);
+    assert_eq!(fs::read(&stored).unwrap(), manifest);
+    fs::write(&file, original).unwrap();
+    assert!(ops::apply_all(&env).unwrap().errors.is_empty());
+    assert!(ops::check_package_update(&env, "first").unwrap().updated);
+    assert!(fs::read_to_string(file).unwrap().contains("version2"));
+}
+
+#[test]
+fn mcp_collision_offline_project_keeps_previous_snapshot_for_retry() {
+    let (tmp, env) = make_env();
+    let project = tmp.path().join("site");
+    let moved = tmp.path().join("site-offline");
+    fs::create_dir(&project).unwrap();
+    mark_project_used(&env, &project, &["claude-code"]);
+    let src = tmp.path().join("demo");
+    write_mcp(&src, "demo");
+    ops::import_package(&env, &src.to_string_lossy(), None, None).unwrap();
+    let graph = ops::connect_config_to_project(&env, "demo", &project.to_string_lossy()).unwrap();
+    let node = graph.agents.iter().find(|a| a.id.contains(":project:")).unwrap();
+    let agent_id = node.id.strip_prefix("agent:").unwrap();
+    let stored = env.paths.store_dir().join("demo/mcp.toml");
+    let native = project.join(".mcp.json");
+    let original = fs::read(&native).unwrap();
+    let manifest = fs::read(&stored).unwrap();
+    fs::rename(&project, &moved).unwrap();
+    fs::write(src.join("mcp.toml"), "command = 'version2'\n").unwrap();
+    assert!(ops::check_package_update(&env, "demo").is_err());
+    assert!(ops::import_package(&env, &src.to_string_lossy(), None, None).is_err());
+    assert_eq!(fs::read(&stored).unwrap(), manifest);
+    assert_eq!(fs::read(moved.join(".mcp.json")).unwrap(), original);
+    assert!(!project.exists());
+    fs::rename(&moved, &project).unwrap();
+    assert!(ops::apply_all(&env).unwrap().errors.is_empty());
+    assert_eq!(fs::read(&native).unwrap(), original);
+    let update = ops::check_package_update(&env, "demo").unwrap();
+    assert!(update.updated && update.snapshot.apply_errors.is_empty());
+    assert!(fs::read_to_string(&native).unwrap().contains("version2"));
+    ops::set_config_enabled(&env, "demo", false).unwrap();
+    assert!(!native.exists());
+    ops::set_config_enabled(&env, "demo", true).unwrap();
+    assert!(fs::read_to_string(&native).unwrap().contains("version2"));
+    ops::unbind_agent_config(&env, agent_id, "demo").unwrap();
+    assert!(!native.exists());
+}
+
+#[test]
+fn mcp_collision_preflights_every_project_client_before_writing() {
+    let (tmp, env) = make_env();
+    let project = tmp.path().join("project");
+    fs::create_dir(&project).unwrap();
+    mark_project_used(&env, &project, &["claude-code", "kimi-code"]);
+    let src = tmp.path().join("demo");
+    write_mcp(&src, "demo");
+    ops::import_package(&env, &src.to_string_lossy(), None, None).unwrap();
+    let file = project.join(".mcp.json");
+    let user = r#"{"mcpServers":{"icydog-demo":{"command":"manual"}}}"#;
+    fs::write(&file, user).unwrap();
+    let graph = ops::connect_config_to_project(&env, "demo", &project.to_string_lossy()).unwrap();
+    assert!(!graph.apply_errors.is_empty());
+    assert_eq!(fs::read_to_string(&file).unwrap(), user);
+    assert!(!project.join(".kimi-code/mcp.json").exists());
+    fs::write(&file, "{}").unwrap();
+    assert!(ops::apply_all(&env).unwrap().errors.is_empty());
+    assert!(fs::read_to_string(&file).unwrap().contains("icydog-demo"));
+
+    // The client stops using the project immediately before the package update.
+    fs::write(env.real_home.join(".claude.json"), r#"{"projects":{}}"#).unwrap();
+    fs::write(src.join("mcp.toml"), "command = 'updated'\n").unwrap();
+    let update = ops::check_package_update(&env, "demo").unwrap();
+    assert!(update.snapshot.apply_errors.is_empty());
+    assert!(!file.exists());
+    assert!(fs::read_to_string(project.join(".kimi-code/mcp.json")).unwrap().contains("updated"));
+}
+
+#[test]
+fn snapshot_collision_preserves_unregistered_directory() {
+    let (tmp, env) = make_env();
+    let prior = env.paths.store_dir().join("demo");
+    write_skill(&prior, "original");
+    let original = fs::read(prior.join("SKILL.md")).unwrap();
+    let src = tmp.path().join("demo");
+    write_skill(&src, "replacement");
+    assert!(ops::import_package(&env, &src.to_string_lossy(), None, None).is_err());
+    assert_eq!(fs::read(prior.join("SKILL.md")).unwrap(), original);
+    assert!(ops::get_state(&env).unwrap().packages.is_empty());
+}
+
+#[test]
+fn snapshot_collision_self_registration_does_not_replace_an_unknown_manifest() {
+    let (_tmp, env) = make_env();
+    fs::create_dir_all(env.real_home.join(".codex")).unwrap();
+    let prior = env.paths.store_dir().join("icydog");
+    write_mcp(&prior, "other");
+    let original = fs::read(prior.join("mcp.toml")).unwrap();
+    let command = env.home.join("icydog-desktop.exe");
+    assert!(ops::bind_self_mcp(&env, &command, "codex").is_err());
+    assert_eq!(fs::read(prior.join("mcp.toml")).unwrap(), original);
+    assert!(!env.home.join(".codex/config.toml").exists());
+}
+
+#[test]
+fn snapshot_collision_preserves_case_alias_on_insensitive_volumes() {
+    let (tmp, env) = make_env();
+    let src = tmp.path().join("Demo");
+    write_skill(&src, "original");
+    ops::import_package(&env, &src.to_string_lossy(), None, None).unwrap();
+    let alias = env.paths.store_dir().join("demo/SKILL.md");
+    if !alias.exists() {
+        return;
+    }
+    let original = fs::read(&alias).unwrap();
+    write_skill(&src, "replacement");
+    assert!(ops::import_package(&env, &src.to_string_lossy(), Some("demo".into()), None).is_err());
+    assert_eq!(fs::read(alias).unwrap(), original);
+    assert_eq!(ops::get_state(&env).unwrap().packages.len(), 1);
+}
+
+#[test]
+fn doctor_ignores_intentionally_disabled_last_binding() {
+    let (tmp, env) = make_env();
+    fs::create_dir_all(env.real_home.join(".claude")).unwrap();
+    let src = tmp.path().join("demo");
+    write_mcp(&src, "demo");
+    ops::import_package(&env, &src.to_string_lossy(), None, None).unwrap();
+    ops::bind_agent_config(&env, "claude-code:global", "demo").unwrap();
+    let graph = ops::set_config_enabled(&env, "demo", false).unwrap();
+    assert!(graph.apply_errors.is_empty());
+    assert_eq!(graph.agents[0].status, "empty");
+    assert!(ops::doctor(&env, false).unwrap().diagnostics.is_empty());
 }
 
 #[test]

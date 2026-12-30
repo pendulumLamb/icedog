@@ -1,4 +1,6 @@
 mod updates;
+#[cfg(windows)]
+mod window_signal;
 
 use icydog_core::adapters::AdapterEnv;
 use icydog_core::error::CoreError;
@@ -601,6 +603,12 @@ fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let env = AdapterEnv::current();
+    // This entry point is GUI-only. MCP workers and uninstall cleanup run
+    // independently, even while the main window is hidden in the tray.
+    #[cfg(windows)]
+    let Some(signal) = window_signal::claim(&env.paths.root).transpose() else {
+        return;
+    };
     icydog_core::logging::clear(&env.paths);
     icydog_core::logging::init(&env.paths);
     tracing::info!("icydog desktop started");
@@ -608,11 +616,17 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
-        .setup(|app| {
+        .setup(move |app| {
             #[cfg(target_os = "macos")]
             setup_macos_menu(app)?;
             #[cfg(windows)]
-            show_main_window(app.handle());
+            {
+                show_main_window(app.handle());
+                match signal {
+                    Ok(signal) => signal.listen(app.handle().clone()),
+                    Err(err) => tracing::warn!("window activation unavailable: {err}"),
+                }
+            }
             if let Err(err) = setup_tray(app) {
                 tracing::warn!("tray unavailable: {err}");
                 if let Some(tray) = app.get_webview_window("tray") {

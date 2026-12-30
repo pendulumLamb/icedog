@@ -906,6 +906,26 @@ struct DesiredMcp {
     entry: serde_json::Value,
 }
 
+/// Only an update of this particular package may replace its old native value.
+/// An unrelated package can have identical arguments, so compare the key too.
+pub(crate) struct PreviousMcp {
+    pub key: String,
+    pub manifest: serde_json::Value,
+}
+
+impl PreviousMcp {
+    fn matches(&self, agent: &Agent, style: EntryStyle, key: &str, value: &serde_json::Value) -> bool {
+        if self.key != key {
+            return false;
+        }
+        let matches = |entry: &serde_json::Value| {
+            mcp_config::render_entry(style, key, entry).is_ok_and(|expected| expected == *value)
+        };
+        matches(&self.manifest)
+            || (key == SELF_MCP_KEY && matches(&for_agent(self.manifest.clone(), agent)))
+    }
+}
+
 struct Desired {
     skills: Vec<DesiredSkill>,
     mcps: Vec<DesiredMcp>,
@@ -1261,15 +1281,9 @@ fn inspect_mcp_config(
                             messages.push(format!("MCP 可执行文件不存在: {}", item.key));
                         }
                     }
-                    Some(_) if item.key == SELF_MCP_KEY => {
+                    Some(_) => {
                         local = Status::Conflict;
                         messages.push(format!("refusing to overwrite unmanaged MCP entry: {}", item.key));
-                    }
-                    Some(_) => {
-                        if local < Status::Drifted {
-                            local = Status::Drifted;
-                        }
-                        messages.push(format!("MCP 条目与期望不一致: {}", item.key));
                     }
                 }
             }
@@ -1403,7 +1417,7 @@ pub(crate) fn inspect_agent_with_clients(
 /// 清理多余的托管链接和 MCP 条目、按需合并写入 MCP 配置。
 /// 写入前先整体校验冲突并渲染全部 MCP 条目，任何冲突都会在任何写入前中止。
 pub fn apply_agent(env: &AdapterEnv, state: &State, agent: &Agent) -> Result<Vec<String>> {
-    let report = apply_agent_with_previous_self(env, state, agent, None)?;
+    let report = apply_agent_with_previous_mcp(env, state, agent, None)?;
     if report.errors.is_empty() {
         Ok(report.changed)
     } else {
@@ -1411,13 +1425,158 @@ pub fn apply_agent(env: &AdapterEnv, state: &State, agent: &Agent) -> Result<Vec
     }
 }
 
-/// A moved executable may replace its previous exact entry. An edited bare
-/// key is never owned just because a binding still exists in state.
-pub(crate) fn apply_agent_with_previous_self(
+/// Shared by ordinary apply and the read-only check before replacing a
+/// snapshot. A conflict on *any* binding aborts an agent's entire write.
+fn validate_target(
+    store_dir: &Path,
+    state: &State,
+    agent: &Agent,
+    target: &TargetPaths,
+    target_desired: &Desired,
+    old_mcp: Option<&serde_json::Map<String, serde_json::Value>>,
+    previous: Option<&PreviousMcp>,
+) -> Result<Vec<(String, serde_json::Value)>> {
+    target.managed_shared_dir(state)?;
+    for item in &target_desired.skills {
+        let link_path = target.skill_root(item).join(&item.name);
+        if path_lexists(&link_path) && managed_link_target(&link_path, store_dir).is_none() {
+            return Err(CoreError::msg(format!(
+                "refusing to overwrite unmanaged skill entry: {}",
+                link_path.display()
+            )));
+        }
+    }
+    let mut rendered = Vec::with_capacity(target_desired.mcps.len());
+    for item in &target_desired.mcps {
+        let expected = mcp_config::render_entry(target.mcp.style, &item.key, &item.entry)?;
+        if agent.scope == AgentScope::Global
+            && agent.client == CLIENT_CODEX
+            && item.key == "icydog-node_repl"
+            && state.adopted_mcps.get(CLIENT_CODEX).is_some_and(|m| m.contains_key("node_repl"))
+            && crate::codex_repl::bundled(CLIENT_CODEX, "node_repl", &item.entry)
+            && old_mcp.is_some_and(|m| match m.get(&item.key) {
+                Some(entry) => entry != &expected,
+                None => m.contains_key("node_repl"),
+            })
+        {
+            return Err(CoreError::msg("Codex node_repl registration changed"));
+        }
+        if let Some(existing) = old_mcp.and_then(|m| m.get(&item.key))
+            && existing != &expected
+            && !previous.is_some_and(|old| {
+                old.matches(agent, target.mcp.style, &item.key, existing)
+            })
+        {
+            return Err(CoreError::msg(format!(
+                "refusing to overwrite unmanaged MCP entry: {}",
+                item.key
+            )));
+        }
+        rendered.push((item.key.clone(), expected));
+    }
+    Ok(rendered)
+}
+
+/// The old manifest proves ownership until *all* bound agents can migrate.
+/// Do not lose it while a project is offline or one of its clients is broken.
+pub(crate) fn preflight_mcp_snapshot(
+    env: &AdapterEnv,
+    state: &State,
+    package: &str,
+    staged: &Path,
+) -> Result<Option<PreviousMcp>> {
+    let key = mcp_key_for(package);
+    let incoming = store::mcp_manifest(staged)?;
+    let store_dir = env.paths.store_dir();
+    let is_bound = |agent: &Agent| {
+        agent.configs.iter().any(|name| {
+            state.configs.get(name).is_some_and(|config| config.package == package)
+        })
+    };
+    // An unbound package can be reimported to repair a missing snapshot.
+    let previous = if state.agents.values().any(is_bound) {
+        Some(PreviousMcp {
+            key: key.clone(),
+            manifest: store::mcp_manifest(&store_dir.join(package))?,
+        })
+    } else {
+        None
+    };
+    // Restore and uninstall also inspect clients that have been hidden from
+    // the graph. Their pre-existing entries must not become stale by import.
+    let unlisted: Vec<_> = supported_clients()
+        .iter()
+        .filter(|client| !state.agents.contains_key(&format!("{client}:global")))
+        .map(|client| global_agent(client))
+        .collect();
+    for agent in state.agents.values().chain(&unlisted) {
+        let bound = is_bound(agent);
+        let (targets, desired) = if bound {
+            let mut errors = Vec::new();
+            let targets = detected_targets(env, agent, &mut errors)?;
+            if !errors.is_empty() {
+                return Err(CoreError::msg(errors.join("；")));
+            }
+            let mut desired = desired_for_agent(env, state, agent)?;
+            if let Some(item) = desired.mcps.iter_mut().find(|mcp| mcp.key == key) {
+                item.entry = incoming.clone();
+            }
+            (targets, Some(desired))
+        } else {
+            // An unrelated missing project must not block a new import.
+            let Ok(targets) = target_paths(env, agent) else { continue };
+            (targets, None)
+        };
+        for target in targets {
+            // DeepSeek Harness writes several separate profile files.
+            for native in mcp_config::cleanup_targets(&target.mcp) {
+                if bound {
+                    native.path.try_exists()?;
+                }
+                let entries = match mcp_config::read_entries(&native) {
+                    Ok(entries) => entries,
+                    Err(_) if !bound => continue,
+                    Err(err) => return Err(err),
+                };
+                if let Some(existing) = entries.as_ref().and_then(|map| map.get(&key)) {
+                    // A matching new value alone would make stale-entry cleanup
+                    // erase a manual entry, even without an active binding.
+                    let owned = bound && previous.as_ref().is_some_and(|old| {
+                        old.matches(agent, native.style, &key, existing)
+                    });
+                    if !owned && mcp_config::render_entry(native.style, &key, &incoming)
+                        .is_ok_and(|value| value == *existing)
+                    {
+                        return Err(CoreError::msg(format!(
+                            "refusing to overwrite unmanaged MCP entry: {key}"
+                        )));
+                    }
+                }
+                if target.active
+                    && let Some(desired) = &desired
+                {
+                    validate_target(
+                        &store_dir,
+                        state,
+                        agent,
+                        &target,
+                        desired,
+                        entries.as_ref(),
+                        previous.as_ref(),
+                    )?;
+                }
+            }
+        }
+    }
+    Ok(previous)
+}
+
+/// Stale bindings never authorize overwriting an entry edited by the user.
+pub(crate) fn apply_agent_with_previous_mcp(
     env: &AdapterEnv,
     state: &State,
     agent: &Agent,
-    previous_self: Option<&serde_json::Value>,
+    previous: Option<&PreviousMcp>,
 ) -> Result<AgentReport> {
     let mut report = AgentReport::default();
     if agent.scope == AgentScope::Project && project_target(agent).is_err() {
@@ -1440,58 +1599,14 @@ pub(crate) fn apply_agent_with_previous_self(
     let mut mcp_snapshots = Vec::with_capacity(targets.len());
     for target in &targets {
         let target_desired = if target.active { &desired } else { &empty };
-        target.managed_shared_dir(state)?;
-        for item in &target_desired.skills {
-            let link_path = target.skill_root(item).join(&item.name);
-            if path_lexists(&link_path) && managed_link_target(&link_path, &store_dir).is_none() {
-                return Err(CoreError::msg(format!(
-                    "refusing to overwrite unmanaged skill entry: {}",
-                    link_path.display()
-                )));
-            }
-        }
         let old_mcp = match mcp_config::read_entries(&target.mcp) {
             Ok(entries) => entries,
             Err(_) if !target.active => None,
             Err(err) => return Err(err),
         };
-        let mut rendered = Vec::with_capacity(target_desired.mcps.len());
-        for item in &target_desired.mcps {
-            let expected = mcp_config::render_entry(target.mcp.style, &item.key, &item.entry)?;
-            if agent.scope == AgentScope::Global
-                && agent.client == CLIENT_CODEX
-                && item.key == "icydog-node_repl"
-                && state.adopted_mcps.get(CLIENT_CODEX).is_some_and(|m| m.contains_key("node_repl"))
-                && crate::codex_repl::bundled(CLIENT_CODEX, "node_repl", &item.entry)
-                && old_mcp.as_ref().is_some_and(|m| match m.get(&item.key) {
-                    Some(entry) => entry != &expected,
-                    None => m.contains_key("node_repl"),
-                })
-            {
-                return Err(CoreError::msg("Codex node_repl registration changed"));
-            }
-            if item.key == SELF_MCP_KEY
-                && let Some(existing) = old_mcp.as_ref().and_then(|m| m.get(SELF_MCP_KEY))
-                && existing != &expected
-            {
-                // Only migrate an exact previous registration of our own
-                // executable. Changed args, env or other user edits conflict.
-                let owned = previous_self.is_some_and(|manifest| {
-                    [manifest.clone(), for_agent(manifest.clone(), agent)]
-                        .iter()
-                        .any(|entry| {
-                            mcp_config::render_entry(target.mcp.style, SELF_MCP_KEY, entry)
-                                .is_ok_and(|value| &value == existing)
-                        })
-                });
-                if !owned {
-                    return Err(CoreError::msg(format!(
-                        "refusing to overwrite unmanaged MCP entry: {SELF_MCP_KEY}"
-                    )));
-                }
-            }
-            rendered.push((item.key.clone(), expected));
-        }
+        let rendered = validate_target(
+            &store_dir, state, agent, target, target_desired, old_mcp.as_ref(), previous,
+        )?;
         mcp_snapshots.push((old_mcp, rendered));
     }
 
@@ -1570,12 +1685,18 @@ pub(crate) fn apply_agent_with_previous_self(
         });
         let mut servers = old_mcp.clone().unwrap_or_default();
         let mut mcp_changed = false;
+        // A project can stop using this client in the same operation that
+        // replaces its manifest. Clean only the exact previously bound value.
+        let retired = previous.filter(|old| {
+            !target.active && desired.mcps.iter().any(|item| item.key == old.key)
+        });
         let extra_keys: Vec<String> = servers
             .iter()
             .filter(|(key, value)| {
                 !desired_keys.contains(&key.as_str())
                     && (owned_prefixed_entry(env, state, target.mcp.style, key, value)
-                        || (key.as_str() == SELF_MCP_KEY && self_native.as_ref() == Some(*value)))
+                        || (key.as_str() == SELF_MCP_KEY && self_native.as_ref() == Some(*value))
+                        || retired.is_some_and(|old| old.matches(agent, target.mcp.style, key, value)))
             })
             .map(|(key, _)| key.clone())
             .collect();
@@ -1593,6 +1714,13 @@ pub(crate) fn apply_agent_with_previous_self(
         }
         // 只在托管条目实际变化时才写用户的 MCP 配置文件，避免无意义重写。
         if mcp_changed {
+            // Skill linking and preflight of other targets may have taken time.
+            if mcp_config::read_entries(&target.mcp)? != old_mcp {
+                return Err(CoreError::msg(format!(
+                    "MCP config changed during apply: {}",
+                    target.mcp.path.display()
+                )));
+            }
             mcp_config::write_entries(&target.mcp, old_mcp.as_ref(), &servers)?;
             if agent.scope == AgentScope::Project
                 && servers.is_empty()

@@ -15,6 +15,7 @@ import {
   type StateInfo,
 } from "@/api";
 import { buildFlowGraph, type NewNodeAnchor } from "@/lib/layout";
+import { inspectorNode, summarizeTargets } from "@/lib/agentState";
 import { localizeError, t } from "@/lib/i18n";
 
 type BindingTarget = { agentId: string } | { project: string; config: string };
@@ -49,6 +50,7 @@ export const useGraphStore = defineStore("graph", () => {
   const stateInfo = ref<StateInfo | null>(null);
   const stateDir = computed(() => stateInfo.value?.path || "");
   const viewport = ref({ x: 0, y: 0, zoom: 1 });
+  const fitRevision = ref(0);
   let pendingAnchor: NewNodeAnchor | null = null;
   const busy = ref(false);
   const operation = ref("");
@@ -70,23 +72,13 @@ export const useGraphStore = defineStore("graph", () => {
     operation.value = "";
   }
 
-  function structureSignature(snapshot: GraphSnapshot): string {
-    const nodes = [
-      ...snapshot.packages.map((p) => p.id),
-      ...snapshot.configs.map((c) => c.id),
-      ...snapshot.agents.map((a) => a.id),
-    ].sort();
-    const edges = snapshot.edges.map((e) => e.id).sort();
-    return `${nodes.join("|")}#${edges.join("|")}`;
-  }
-
   function setPendingAnchor(anchor: NewNodeAnchor | null) {
     pendingAnchor = anchor;
   }
 
   const selectedNode = computed(() => {
     if (selectedType.value !== "node" || !selectedId.value || !snapshot.value) return null;
-    return nodes.value.find((n) => n.id === selectedId.value) ?? null;
+    return inspectorNode(snapshot.value, nodes.value, selectedId.value);
   });
 
   const selectedEdge = computed<GraphEdge | null>(() => {
@@ -108,7 +100,7 @@ export const useGraphStore = defineStore("graph", () => {
           layout.value = { ...layout.value, nodes: pruned };
           void saveLayout(layout.value).catch(() => undefined);
         }
-        clearSelection();
+        if (!selectedNode.value) clearSelection();
       }
       return false;
     }
@@ -147,6 +139,9 @@ export const useGraphStore = defineStore("graph", () => {
       };
     }
     layout.value = { ...layout.value, nodes: positions };
+    // Internal writes also rebuild before the state watcher sees the change.
+    // Fit exactly once for a new graph or a repair, keeping valid pans intact.
+    if (flow.arranged || !nodes.value.length) fitRevision.value++;
     nodes.value = flow.nodes;
     edges.value = flow.edges;
     void saveLayout(layout.value).catch(() => undefined);
@@ -222,13 +217,9 @@ export const useGraphStore = defineStore("graph", () => {
     try {
       const next = await fetchGraph();
       if (version !== readVersion) return null;
-      const prev = snapshot.value;
-      const structureChanged =
-        prev !== null &&
-        pendingAnchor === null &&
-        !busy.value &&
-        structureSignature(prev) !== structureSignature(next);
-      return applySnapshot(next, { relayout: options.relayout === true || structureChanged });
+      // A watcher may report an addition, deletion or binding from an MCP
+      // client. Let the layout engine preserve usable positions in every case.
+      return applySnapshot(next, options);
     } catch (err) {
       if (version === readVersion) toast.error(t("toast.loadFailed", { message: localizeError(err) }));
       return null;
@@ -290,17 +281,15 @@ export const useGraphStore = defineStore("graph", () => {
       return;
     }
     const targets = next.agents.filter((agent) => agent.configs.includes(name));
-    const pending = targets.filter((agent) => agent.status === "pending").length;
-    if (pending) {
+    const { pending, unresolved } = summarizeTargets(targets);
+    if (unresolved) {
+      toast.warning(t("toast.unresolved", { count: unresolved }));
+    } else if (pending) {
       toast.warning(t("project.applyPending", { count: pending }), {
         description: t("project.activationHint"),
       });
     } else if (!targets.length) {
       toast.info(title, { description: t("config.noTargets") });
-    } else if (targets.some((agent) => agent.status !== "ok")) {
-      toast.warning(t("toast.unresolved", {
-        count: targets.filter((agent) => agent.status !== "ok").length,
-      }));
     } else {
       toast.success(title, {
         description: t(enabled ? "config.mcpWritten" : "config.mcpRemoved", {
@@ -352,6 +341,7 @@ export const useGraphStore = defineStore("graph", () => {
     stateDir,
     stateInfo,
     viewport,
+    fitRevision,
     setViewport,
     setPendingAnchor,
     init,

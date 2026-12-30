@@ -132,7 +132,11 @@ The desktop app follows the host OS for window controls, shortcuts and path exam
 1. **Open Agent guide** and select **Connect** next to a global agent. Quit and reopen that client after connecting or upgrading.
 2. **Copy the prompt** into the connected agent’s chat. Ask it to use icydog’s `refresh` tool to organize skills and MCP entries across all detected global agents. The graph updates automatically. **Apply** only syncs existing bindings.
 3. **Add packages.** Right-click the canvas to import a local folder, a GitHub repository, or a launch command. Skills and MCP servers are stored once under `~/.icydog/store/`.
-4. **Create a config and connect it.** Create an atomic config, then drag from the config node to a global agent or a project to create an `apply` edge.
+4. **Connect a config.** Importing an MCP package creates a config with the same name. For a skill package, create a config first. Drag from the config to a global agent or project to bind it.
+
+On Windows, launching the same configuration center again brings its existing window forward. Before importing your first package, you can select an agent on the welcome screen to inspect its plugins. New nodes avoid existing nodes and preserve manual positions where possible.
+
+Unbound agents and agents with all configs disabled are valid. Before updating an MCP package, icydog checks its targets. If a project is offline or a matching entry has been edited, restore access or resolve the conflict and retry **Update package**. Choose another package name if its directory is already in use.
 
 Codex discovery checks `~/.agents/skills/` and `$CODEX_HOME/skills/` (default `~/.codex/skills/`). Shared skills link back in place. Built-ins, hidden folders, links and duplicate names across both roots are skipped.
 
