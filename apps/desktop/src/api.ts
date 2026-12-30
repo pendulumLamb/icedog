@@ -145,6 +145,7 @@ export function openAgentDir(agentId: string): Promise<void> {
 export interface ImportOutcome {
   snapshot: GraphSnapshot;
   alreadyImportedInto: string | null;
+  createdConfig: string | null;
   updated: boolean;
 }
 

@@ -1,4 +1,4 @@
-use crate::adapters::{self, AdapterEnv};
+use crate::adapters::{self, AdapterEnv, PreviousMcp};
 use crate::classify;
 use crate::{artifacts, legacy, mcp_config, uninstall};
 use crate::error::{CoreError, Result};
@@ -39,6 +39,7 @@ pub struct RestoreReport {
 pub struct ImportOutcome {
     pub snapshot: GraphSnapshot,
     pub already_imported_into: Option<String>,
+    pub created_config: Option<String>,
     pub updated: bool,
 }
 
@@ -114,10 +115,10 @@ fn apply_to_report(
     state: &State,
     id: &str,
     agent: &Agent,
-    previous_self: Option<&serde_json::Value>,
+    previous: Option<&PreviousMcp>,
     report: &mut ApplyReport,
 ) {
-    match adapters::apply_agent_with_previous_self(env, state, agent, previous_self) {
+    match adapters::apply_agent_with_previous_mcp(env, state, agent, previous) {
         Ok(result) => {
             report.changed.extend(
                 result
@@ -136,7 +137,7 @@ fn apply_to_report(
 fn apply_state(
     env: &AdapterEnv,
     state: &mut State,
-    previous_self: Option<&serde_json::Value>,
+    previous: Option<&PreviousMcp>,
     include: impl Fn(&Agent) -> bool,
 ) -> Result<ApplyReport> {
     let selected = state.agents.iter().filter(|(_, agent)| include(agent));
@@ -146,7 +147,7 @@ fn apply_state(
         errors: Vec::new(),
     };
     for (id, agent) in selected {
-        apply_to_report(env, state, id, agent, previous_self, &mut report);
+        apply_to_report(env, state, id, agent, previous, &mut report);
     }
     if !report.changed.is_empty() || !report.errors.is_empty() {
         tracing::info!(
@@ -165,10 +166,19 @@ fn apply_state(
 /// 保存 state 后按需 apply：调用方必须持有 state 锁，保证“保存 + 写入 Agent 产物”原子串行。
 /// apply 的单项错误记录在 `state.apply_errors` 里随快照返回，不阻止其他 Agent 继续应用。
 fn save_and_apply(env: &AdapterEnv, state: &mut State, auto_apply: bool) -> Result<()> {
+    save_and_apply_with_previous(env, state, auto_apply, None)
+}
+
+fn save_and_apply_with_previous(
+    env: &AdapterEnv,
+    state: &mut State,
+    auto_apply: bool,
+    previous: Option<&PreviousMcp>,
+) -> Result<()> {
     state::save_state_to(&env.paths, state)?;
     state.apply_errors.clear();
     if auto_apply {
-        state.apply_errors = apply_state(env, state, None, |_| true)?.errors;
+        state.apply_errors = apply_state(env, state, previous, |_| true)?.errors;
     }
     Ok(())
 }
@@ -387,7 +397,9 @@ fn adopt_skill_group(
 ) {
     let package_name = group.package_name.as_str();
     // 兜底：同名包或 skill 已被前面的分组占用时跳过，避免覆盖 state 或写冲突链接。
-    if state.packages.contains_key(package_name)
+    if package_name.eq_ignore_ascii_case(adapters::SELF_MCP_PACKAGE)
+        || state.packages.contains_key(package_name)
+        || env.paths.store_dir().join(package_name).try_exists().unwrap_or(true)
         || group
             .items
             .iter()
@@ -604,7 +616,9 @@ fn adopt_existing_mcps(
             }
         };
         for (name, entry) in entries {
-            if store::validate_package_name(&name).is_err() {
+            if store::validate_package_name(&name).is_err()
+                || name.eq_ignore_ascii_case(adapters::SELF_MCP_PACKAGE)
+            {
                 continue;
             }
             let result = if state.packages.contains_key(&name) {
@@ -965,10 +979,22 @@ fn import_source(input: &str, subpath: Option<String>) -> Result<PackageSource> 
 
 fn replace_store_snapshot(
     env: &AdapterEnv,
+    state: &State,
     package_name: &str,
     staged: store::StagedPackage,
-) -> Result<()> {
+) -> Result<Option<PreviousMcp>> {
     let dest = env.paths.store_dir().join(package_name);
+    let previous = if staged.kind == PackageKind::Mcp {
+        match adapters::preflight_mcp_snapshot(env, state, package_name, &staged.dir) {
+            Ok(previous) => previous,
+            Err(err) => {
+                staged.discard();
+                return Err(err);
+            }
+        }
+    } else {
+        None
+    };
     let mut backup: Option<PathBuf> = None;
     if dest.exists() {
         let backup_dir = env.paths.cache_dir().join("tmp").join(format!(
@@ -994,7 +1020,7 @@ fn replace_store_snapshot(
     if let Some(backup_dir) = backup {
         let _ = fs::remove_dir_all(backup_dir);
     }
-    Ok(())
+    Ok(previous)
 }
 
 pub fn import_package(
@@ -1022,7 +1048,7 @@ pub fn import_package(
         staged.discard();
         return Err(err);
     }
-    if package_name == adapters::SELF_MCP_PACKAGE {
+    if package_name.eq_ignore_ascii_case(adapters::SELF_MCP_PACKAGE) {
         staged.discard();
         return Err(CoreError::msg(
             "package name icydog is reserved for icydog's own MCP server",
@@ -1040,6 +1066,15 @@ pub fn import_package(
     let mut pending = Some(staged);
     let locked = state::with_state_lock(&env.paths, |state| {
         ensure_detected_agents(env, state);
+        // State keys are case-sensitive but the store volume may not be.
+        // Another spelling of a package, or an unregistered directory, must
+        // never be moved aside and then discarded as an update backup.
+        let updated = state.packages.contains_key(&package_name);
+        if !updated && env.paths.store_dir().join(&package_name).try_exists()? {
+            return Err(CoreError::msg(format!(
+                "refusing to overwrite unregistered package directory: {package_name}"
+            )));
+        }
         if let Some(existing) = state.packages.get(&package_name)
             && existing.kind != kind
         {
@@ -1056,11 +1091,9 @@ pub fn import_package(
                 staged,
                 &staged_skill_names,
             ) {
-                return Ok((Some(owner), false, state.clone()));
+                return Ok((Some(owner), false, None, state.clone()));
             }
         }
-        let staged = pending.take().expect("staged package present");
-        let updated = state.packages.contains_key(&package_name);
         let needs_mcp_config = kind == PackageKind::Mcp
             && !state
                 .configs
@@ -1071,9 +1104,10 @@ pub fn import_package(
                 "config already exists: {package_name}"
             )));
         }
+        let staged = pending.take().expect("staged package present");
         let digest = staged.digest.clone();
         let commit = staged.commit.clone();
-        replace_store_snapshot(env, &package_name, staged)?;
+        let previous = replace_store_snapshot(env, state, &package_name, staged)?;
         state.packages.insert(
             package_name.clone(),
             Package {
@@ -1093,13 +1127,14 @@ pub fn import_package(
                 },
             );
         }
-        save_and_apply(env, state, true)?;
-        Ok((None, updated, state.clone()))
+        save_and_apply_with_previous(env, state, true, previous.as_ref())?;
+        let created_config = needs_mcp_config.then(|| package_name.clone());
+        Ok((None, updated, created_config, state.clone()))
     });
     if let Some(staged) = pending {
         staged.discard();
     }
-    let (already_imported_into, updated, state) = locked?;
+    let (already_imported_into, updated, created_config, state) = locked?;
     let snapshot = build_graph(env, &state)?;
     match &already_imported_into {
         Some(owner) => tracing::info!("import {input}: skill already imported into {owner}"),
@@ -1108,6 +1143,7 @@ pub fn import_package(
     Ok(ImportOutcome {
         snapshot,
         already_imported_into,
+        created_config,
         updated,
     })
 }
@@ -1158,14 +1194,14 @@ pub fn check_package_update(env: &AdapterEnv, package_name: &str) -> Result<Upda
             return Ok((false, state.clone()));
         }
         let staged = pending.take().expect("staged package present");
-        replace_store_snapshot(env, package_name, staged)?;
+        let previous = replace_store_snapshot(env, state, package_name, staged)?;
         let package = state
             .packages
             .get_mut(package_name)
             .ok_or_else(|| CoreError::msg(format!("package not found: {package_name}")))?;
         package.digest = digest.clone();
         package.commit = commit.clone();
-        save_and_apply(env, state, true)?;
+        save_and_apply_with_previous(env, state, true, previous.as_ref())?;
         Ok((true, state.clone()))
     });
     if let Some(staged) = pending {
@@ -1648,7 +1684,9 @@ pub fn doctor(env: &AdapterEnv, fix: bool) -> Result<DoctorReport> {
     // Report what is still wrong, not stale findings from before the repair.
     let mut snapshot = get_graph(env)?;
     for agent in &snapshot.agents {
-        if let Some(message) = &agent.message {
+        if agent.status != "empty"
+            && let Some(message) = &agent.message
+        {
             snapshot.diagnostics.push(Diagnostic {
                 level: if agent.status == "ok" { "info" } else { "warning" }.to_string(),
                 message: format!("{}: {}", agent.label, message),
@@ -1790,6 +1828,13 @@ fn ensure_self_mcp_package_inner(env: &AdapterEnv, command: &Path, mode: Registr
         let previous = store::mcp_manifest(&dest).ok();
         let needs_write = previous.as_ref() != Some(&manifest);
         let had_package = state.packages.contains_key(adapters::SELF_MCP_PACKAGE);
+        // An exact existing manifest is sufficient to recover lost state.
+        // Never replace an unrelated snapshot while recreating the self package.
+        if !had_package && needs_write && dest.try_exists()? {
+            return Err(CoreError::msg(format!(
+                "refusing to overwrite unregistered package directory: {config_name}"
+            )));
+        }
         if automatic && !needs_write {
             // Migrate the old unscoped launch command in place. No re-apply
             // here: missing registrations and unrelated files stay untouched.
@@ -1873,11 +1918,16 @@ fn ensure_self_mcp_package_inner(env: &AdapterEnv, command: &Path, mode: Registr
             }
             tracing::info!("bound self mcp config {config_name} to {agent_id}");
         }
-        let previous = previous.as_ref().filter(|_| had_package && needs_write);
+        let previous = previous
+            .filter(|_| had_package && needs_write)
+            .map(|manifest| PreviousMcp {
+                key: adapters::SELF_MCP_KEY.to_string(),
+                manifest,
+            });
         // Connecting one client must not reapply other agents or projects.
         // A resumed config or a moved executable affects its existing bindings.
         save_and_apply(env, state, false)?;
-        state.apply_errors = apply_state(env, state, previous, |agent| {
+        state.apply_errors = apply_state(env, state, previous.as_ref(), |agent| {
             let selected = match mode {
                 Registration::One(client) => agent.scope == AgentScope::Global && agent.client == client,
                 Registration::All => true,

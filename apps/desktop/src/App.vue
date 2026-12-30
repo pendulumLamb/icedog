@@ -52,6 +52,8 @@ import {
   type DoctorReport,
 } from "@/api";
 import { useGraphStore } from "@/stores/graph";
+import { summarizeTargets } from "@/lib/agentState";
+import { useActionDialog } from "@/lib/actionDialog";
 import { agentDisplayLabel, localizeError, openFolderLabel, t } from "@/lib/i18n";
 import { isMac, nativeWindow, platform, shortcut } from "@/lib/platform";
 import {
@@ -343,19 +345,16 @@ const importOpen = ref(false);
 const importForm = ref({ source: "", name: "" });
 const creatingImport = ref(false);
 
-const createOpen = ref(false);
+const { open: createOpen, pending: creatingConfig, submit: saveConfig } = useActionDialog();
 const createForm = ref({ name: "" });
 const createPackage = ref("");
-const creatingConfig = ref(false);
 
-const projectOpen = ref(false);
+const { open: projectOpen, pending: addingProject, submit: saveProject } = useActionDialog();
 const projectForm = ref({ project: "" });
 const projectTargetConfig = ref<string | null>(null);
-const addingProject = ref(false);
-const agentConnectOpen = ref(false);
+const { open: agentConnectOpen, pending: connectingAgent, submit: saveAgentBinding } = useActionDialog();
 const agentConnectConfig = ref<string | null>(null);
 const agentConnectTarget = ref("");
-const connectingAgent = ref(false);
 const refreshingAgents = ref(false);
 
 const applying = ref(false);
@@ -421,6 +420,10 @@ const agentConnectCandidates = computed(() => {
   });
 });
 
+const selectedCandidate = computed(() =>
+  agentConnectCandidates.value.find((agent) => agent.id === agentConnectTarget.value),
+);
+
 const directTargetAction = computed<{ label: string; run: () => Promise<void> } | null>(() => {
   const source = actionNodeData.value;
   const target = actionTargetData.value;
@@ -469,15 +472,19 @@ function syncEdgeHighlight() {
 }
 
 watch([hoveredNodeId, edges], syncEdgeHighlight, { flush: "post" });
+watch(() => store.fitRevision, fitCanvasView, { flush: "post" });
 
 let queuedRefresh = false;
+let queuedAgent: string | null = null;
 async function handleStateChanged() {
   queuedRefresh = store.busy || store.loading;
-  if (!queuedRefresh && await store.refresh()) fitCanvasView();
+  if (!queuedRefresh) await store.refresh();
 }
 
 watch(() => store.busy || store.loading, (blocked) => {
-  if (!blocked && queuedRefresh) void handleStateChanged();
+  if (blocked) return;
+  if (queuedRefresh) void handleStateChanged();
+  else if (queuedAgent) void focusAgentNode(queuedAgent);
 });
 
 onMounted(async () => {
@@ -496,7 +503,7 @@ onMounted(async () => {
     // 外部进程（CLI / icydog mcp）改动 state.toml 后重新拉取快照；结构变化会重排并适配视口。
     unlistenState = await listen("state-changed", handleStateChanged);
     unlistenOpenAgent = await listen<string>("open-agent", (event) => {
-      focusAgentNode(event.payload);
+      void focusAgentNode(event.payload);
     });
   } catch {
     // ignore when not running inside Tauri
@@ -720,10 +727,21 @@ function openNodePanel() {
   closeMenus();
 }
 
-function focusAgentNode(nodeId: string) {
+async function focusAgentNode(nodeId: string) {
+  if (store.loading || store.busy) {
+    queuedAgent = nodeId;
+    return;
+  }
+  queuedAgent = null;
+  // The tray detects agents on every opening, even if state.toml hasn't changed.
+  const detected = () => store.snapshot?.agents.some((agent) => agent.id === nodeId);
+  if (!detected()) {
+    await store.refresh();
+    if (!detected()) return;
+  }
+  store.selectNode(nodeId);
   const node = store.nodes.find((n) => n.id === nodeId);
   if (!node) return;
-  store.selectNode(nodeId);
   flowRef.value?.setCenter?.(
     node.position.x + 112,
     node.position.y + 39,
@@ -790,7 +808,9 @@ async function submitImport() {
       );
     } else if (!outcome.snapshot.applyErrors?.length) {
       toast.success(t(outcome.updated ? "import.updated" : "import.imported"), {
-        description: outcome.updated ? undefined : t("import.nextStep"),
+        description: outcome.createdConfig
+          ? t("import.mcpCreated", { name: outcome.createdConfig })
+          : outcome.updated ? undefined : t("import.nextStep"),
       });
     }
     importOpen.value = false;
@@ -805,29 +825,22 @@ async function submitImport() {
 }
 
 async function submitCreateConfig() {
+  if (store.busy || store.loading) return;
   const { name } = createForm.value;
   const pkg = createPackage.value;
   if (!name.trim() || !pkg) {
     toast.error(t("config.required"));
     return;
   }
-  creatingConfig.value = true;
-  try {
+  await saveConfig(() => {
     if (pointerWorld.value) {
       store.setPendingAnchor({ kind: "config", ...pointerWorld.value });
     }
-    const ok = await store.runAction(
+    return store.runAction(
       () => createConfig(name.trim(), pkg),
       t("config.created"),
     );
-    if (!ok) store.setPendingAnchor(null);
-    if (ok) createOpen.value = false;
-  } catch (err) {
-    store.setPendingAnchor(null);
-    toast.error(localizeError(err));
-  } finally {
-    creatingConfig.value = false;
-  }
+  });
 }
 
 async function pickProjectFolder() {
@@ -846,14 +859,14 @@ async function pickProjectFolder() {
 }
 
 async function submitAddProject() {
+  if (store.busy || store.loading) return;
   const { project } = projectForm.value;
   const targetConfig = projectTargetConfig.value;
   if (!project.trim() || !targetConfig) {
     toast.error(t("project.required"));
     return;
   }
-  addingProject.value = true;
-  try {
+  await saveProject(async () => {
     if (pointerWorld.value) {
       store.setPendingAnchor({ kind: "agent", ...pointerWorld.value });
     }
@@ -862,18 +875,12 @@ async function submitAddProject() {
       t("project.connected"),
       { project: project.trim(), config: targetConfig },
     );
-    if (!ok) store.setPendingAnchor(null);
     if (ok) {
-      projectOpen.value = false;
       projectTargetConfig.value = null;
       projectForm.value = { project: "" };
     }
-  } catch (err) {
-    store.setPendingAnchor(null);
-    toast.error(localizeError(err));
-  } finally {
-    addingProject.value = false;
-  }
+    return ok;
+  });
 }
 
 async function menuToggleConfig() {
@@ -969,30 +976,26 @@ async function confirmRestoreAll() {
 }
 
 async function submitConnectAgent() {
+  if (store.busy || store.loading) return;
   const configName = agentConnectConfig.value;
-  const targetId = agentConnectTarget.value;
+  const targetId = selectedCandidate.value?.id;
   if (!configName) return;
   if (!targetId) {
     toast.error(t("agentConnect.required"));
     return;
   }
-  connectingAgent.value = true;
-  try {
+  await saveAgentBinding(async () => {
     const ok = await store.runAction(
       () => bindAgentConfig(targetId.replace("agent:", ""), configName),
       t("agentConnect.connected"),
       { agentId: targetId },
     );
     if (ok) {
-      agentConnectOpen.value = false;
       agentConnectConfig.value = null;
       agentConnectTarget.value = "";
     }
-  } catch (err) {
-    toast.error(localizeError(err));
-  } finally {
-    connectingAgent.value = false;
-  }
+    return ok;
+  });
 }
 
 async function revealStateDir() {
@@ -1024,12 +1027,7 @@ async function applyEverything() {
       return;
     }
     if (refreshed === null || writeErrorsReported) return;
-    const pending = store.snapshot?.agents.filter(
-      (agent) => agent.scope === "project" && agent.status === "pending",
-    ).length;
-    const unresolved = store.snapshot?.agents.filter(
-      (agent) => agent.status !== "ok" && agent.status !== "pending",
-    ).length;
+    const { pending, unresolved } = summarizeTargets(store.snapshot?.agents ?? []);
     if (unresolved) {
       toast.warning(t("toast.unresolved", { count: unresolved }));
     } else if (pending) {
@@ -1292,7 +1290,7 @@ async function checkDoctor(fix = false) {
                 class="vue-flow__controls-button"
                 :aria-label="t('tooltip.arrange')"
                 :disabled="store.busy || store.loading || !nodes.length"
-                @click="store.arrange(); fitCanvasView()"
+                @click="store.arrange()"
               >
                 <LayoutGrid />
               </button>
@@ -1322,7 +1320,7 @@ async function checkDoctor(fix = false) {
         v-if="store.snapshot && store.snapshot.packages.length === 0"
         class="pointer-events-none absolute inset-0 flex items-center justify-center bg-muted/40"
       >
-        <div class="pointer-events-auto flex max-w-sm flex-col items-center gap-3 rounded-2xl border bg-background p-7 text-center shadow-sm">
+        <div class="pointer-events-auto flex max-h-[90%] max-w-sm flex-col items-center gap-3 overflow-y-auto rounded-2xl border bg-background p-7 text-center shadow-sm">
           <BotMessageSquare class="size-7" />
           <h2 class="text-lg font-semibold">{{ t("setup.title") }}</h2>
           <p class="text-sm leading-relaxed text-muted-foreground">{{ t("setup.intro") }}</p>
@@ -1330,6 +1328,23 @@ async function checkDoctor(fix = false) {
             <Link2 class="size-4" /> {{ t("setup.start") }}
           </Button>
           <p class="text-xs text-muted-foreground">{{ t(isMac ? "canvas.emptyHintMac" : "canvas.emptyHint") }}</p>
+          <section v-if="store.snapshot.agents.length" class="w-full border-t pt-3">
+            <h3 class="mb-2 text-xs font-medium">{{ t("setup.inspectAgents") }}</h3>
+            <div class="flex flex-wrap justify-center gap-1.5">
+              <Button
+                v-for="agent in store.snapshot.agents"
+                :key="agent.id"
+                variant="outline"
+                size="sm"
+                class="max-w-full text-xs"
+                :title="agent.target || agentDisplayLabel(agent)"
+                @click="focusAgentNode(agent.id)"
+              >
+                <AgentLogo :client="agent.client" :scope="agent.scope" class="size-3.5 shrink-0" />
+                <span class="truncate">{{ agent.scope === "global" ? agent.clientLabel : agentDisplayLabel(agent) }}</span>
+              </Button>
+            </div>
+          </section>
         </div>
       </div>
     </main>
@@ -1463,7 +1478,7 @@ async function checkDoctor(fix = false) {
     </Dialog>
 
     <Dialog :open="importOpen" @update:open="(open) => { if (!creatingImport) importOpen = open }">
-      <DialogContent class="sm:max-w-md" :show-close-button="!creatingImport">
+      <DialogContent class="max-h-[90vh] overflow-y-auto sm:max-w-md" :show-close-button="!creatingImport">
         <DialogHeader>
           <DialogTitle>{{ t("import.title") }}</DialogTitle>
           <DialogDescription>{{ t("import.description") }}</DialogDescription>
@@ -1483,9 +1498,10 @@ async function checkDoctor(fix = false) {
             <span>{{ t("import.hintInfer") }}</span>
           </div>
           <div class="space-y-1.5">
-            <label class="text-xs font-medium">{{ t("import.source") }}</label>
+            <label for="import-source" class="text-xs font-medium">{{ t("import.source") }}</label>
             <div class="flex gap-2">
               <Input
+                id="import-source"
                 v-model="importForm.source"
                 :disabled="creatingImport"
                 class="flex-1"
@@ -1497,8 +1513,8 @@ async function checkDoctor(fix = false) {
             </div>
           </div>
           <div class="space-y-1.5">
-            <label class="text-xs font-medium">{{ t("import.name") }}</label>
-            <Input v-model="importForm.name" :disabled="creatingImport" :placeholder="t('import.namePlaceholder')" />
+            <label for="import-name" class="text-xs font-medium">{{ t("import.name") }}</label>
+            <Input id="import-name" v-model="importForm.name" :disabled="creatingImport" :placeholder="t('import.namePlaceholder')" />
           </div>
         </form>
         <DialogFooter>
@@ -1512,20 +1528,19 @@ async function checkDoctor(fix = false) {
     </Dialog>
 
     <Dialog v-model:open="createOpen">
-      <DialogContent class="sm:max-w-md">
+      <DialogContent class="max-h-[90vh] overflow-y-auto sm:max-w-md" :show-close-button="!creatingConfig">
         <DialogHeader>
           <DialogTitle>{{ t("config.title") }}</DialogTitle>
-          <DialogDescription>{{ t("config.description", { package: createPackage }) }}</DialogDescription>
+          <DialogDescription class="break-words">{{ t("config.description", { package: createPackage }) }}</DialogDescription>
         </DialogHeader>
-        <div class="space-y-3">
-          <div class="space-y-1.5">
-            <label class="text-xs font-medium">{{ t("config.name") }}</label>
-            <Input v-model="createForm.name" :placeholder="t('config.namePlaceholder')" />
-          </div>
-        </div>
+        <form id="create-config" class="space-y-1.5" @submit.prevent="submitCreateConfig">
+          <label for="config-name" class="text-xs font-medium">{{ t("config.name") }}</label>
+          <Input id="config-name" v-model="createForm.name" :disabled="creatingConfig" :placeholder="t('config.namePlaceholder')" />
+        </form>
         <DialogFooter>
-          <Button variant="outline" size="sm" @click="createOpen = false">{{ t("config.cancel") }}</Button>
-          <Button size="sm" :disabled="creatingConfig" @click="submitCreateConfig">
+          <Button variant="outline" size="sm" :disabled="creatingConfig" @click="createOpen = false">{{ t("config.cancel") }}</Button>
+          <Button type="submit" form="create-config" size="sm"
+            :disabled="creatingConfig || store.busy || store.loading || !createForm.name.trim()">
             {{ creatingConfig ? t("config.creating") : t("config.create") }}
           </Button>
         </DialogFooter>
@@ -1533,12 +1548,12 @@ async function checkDoctor(fix = false) {
     </Dialog>
 
     <Dialog v-model:open="projectOpen">
-      <DialogContent class="sm:max-w-md">
+      <DialogContent class="max-h-[90vh] overflow-y-auto sm:max-w-md" :show-close-button="!addingProject">
         <DialogHeader>
           <DialogTitle>
             {{ projectTargetConfig ? t("project.connectTitle") : t("project.title") }}
           </DialogTitle>
-          <DialogDescription>
+          <DialogDescription class="break-words">
             {{
               projectTargetConfig
                 ? t("project.connectDescription", { config: projectTargetConfig })
@@ -1546,24 +1561,25 @@ async function checkDoctor(fix = false) {
             }}
           </DialogDescription>
         </DialogHeader>
-        <div class="space-y-3">
-          <div class="space-y-1.5">
-            <label class="text-xs font-medium">{{ t("project.path") }}</label>
-            <div class="flex gap-2">
-              <Input
-                v-model="projectForm.project"
-                class="flex-1"
-                :placeholder="isMac ? '/Users/you/work/my-project' : 'D:\\work\\my-project'"
-              />
-              <Button type="button" variant="outline" size="sm" @click="pickProjectFolder">
-                <FolderOpen class="size-3.5" /> {{ t("project.pickFolder") }}
-              </Button>
-            </div>
+        <form id="connect-project" class="space-y-1.5" @submit.prevent="submitAddProject">
+          <label for="project-path" class="text-xs font-medium">{{ t("project.path") }}</label>
+          <div class="flex gap-2">
+            <Input
+              id="project-path"
+              v-model="projectForm.project"
+              :disabled="addingProject"
+              class="flex-1"
+              :placeholder="isMac ? '/Users/you/work/my-project' : 'D:\\work\\my-project'"
+            />
+            <Button type="button" variant="outline" size="sm" :disabled="addingProject" @click="pickProjectFolder">
+              <FolderOpen class="size-3.5" /> {{ t("project.pickFolder") }}
+            </Button>
           </div>
-        </div>
+        </form>
         <DialogFooter>
-          <Button variant="outline" size="sm" @click="projectOpen = false">{{ t("project.cancel") }}</Button>
-          <Button size="sm" :disabled="addingProject" @click="submitAddProject">
+          <Button variant="outline" size="sm" :disabled="addingProject" @click="projectOpen = false">{{ t("project.cancel") }}</Button>
+          <Button type="submit" form="connect-project" size="sm"
+            :disabled="addingProject || store.busy || store.loading || !projectForm.project.trim()">
             {{
               addingProject
                 ? t(projectTargetConfig ? "project.connecting" : "project.adding")
@@ -1575,7 +1591,7 @@ async function checkDoctor(fix = false) {
     </Dialog>
 
     <Dialog v-model:open="agentConnectOpen">
-      <DialogContent class="sm:max-w-md">
+      <DialogContent class="max-h-[90vh] overflow-y-auto sm:max-w-md" :show-close-button="!connectingAgent">
         <DialogHeader>
           <DialogTitle class="flex items-center gap-1">
             {{ t("agentConnect.title") }}
@@ -1591,22 +1607,25 @@ async function checkDoctor(fix = false) {
               </button>
             </HintTooltip>
           </DialogTitle>
-          <DialogDescription>
+          <DialogDescription class="break-words">
             {{ t("agentConnect.description", { config: agentConnectConfig ?? "" }) }}
           </DialogDescription>
         </DialogHeader>
-        <div v-if="agentConnectCandidates.length > 0" class="space-y-1.5">
-          <button
+        <form
+          v-if="agentConnectCandidates.length"
+          id="connect-agent"
+          class="max-h-[48vh] space-y-1.5 overflow-y-auto"
+          @submit.prevent="submitConnectAgent"
+        >
+          <label
             v-for="agent in agentConnectCandidates"
             :key="agent.id"
-            type="button"
-            class="flex w-full items-center justify-between gap-3 rounded-md border px-3 py-2 text-left transition-colors"
+            class="flex w-full cursor-pointer items-center justify-between gap-3 rounded-md border px-3 py-2 text-left transition-colors has-disabled:cursor-default"
             :class="
               agentConnectTarget === agent.id
                 ? 'border-primary bg-accent'
                 : 'border-border hover:bg-accent/60'
             "
-            @click="agentConnectTarget = agent.id"
           >
             <span class="flex min-w-0 items-center gap-2">
               <AgentLogo
@@ -1621,17 +1640,17 @@ async function checkDoctor(fix = false) {
                 </span>
               </span>
             </span>
-            <span
-              class="flex size-4 shrink-0 items-center justify-center rounded-full border"
-              :class="agentConnectTarget === agent.id ? 'border-primary' : 'border-border'"
-            >
-              <span
-                v-if="agentConnectTarget === agent.id"
-                class="size-2 rounded-full bg-primary"
-              />
-            </span>
-          </button>
-        </div>
+            <input
+              v-model="agentConnectTarget"
+              type="radio"
+              name="agent"
+              :value="agent.id"
+              :disabled="connectingAgent || refreshingAgents"
+              class="size-4 shrink-0 accent-primary"
+              @keydown.enter.prevent="submitConnectAgent"
+            />
+          </label>
+        </form>
         <div
           v-else
           class="rounded-md border border-dashed border-border px-3 py-4 text-center text-xs text-muted-foreground"
@@ -1639,13 +1658,14 @@ async function checkDoctor(fix = false) {
           {{ t("menu.noBindableAgents") }}
         </div>
         <DialogFooter>
-          <Button variant="outline" size="sm" @click="agentConnectOpen = false">
+          <Button variant="outline" size="sm" :disabled="connectingAgent" @click="agentConnectOpen = false">
             {{ t("agentConnect.cancel") }}
           </Button>
           <Button
+            type="submit"
+            form="connect-agent"
             size="sm"
-            :disabled="connectingAgent || !agentConnectTarget"
-            @click="submitConnectAgent"
+            :disabled="connectingAgent || store.busy || store.loading || !selectedCandidate"
           >
             {{ connectingAgent ? t("agentConnect.connecting") : t("agentConnect.connect") }}
           </Button>
