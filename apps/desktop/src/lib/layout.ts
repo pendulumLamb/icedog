@@ -4,6 +4,7 @@ import type { GraphSnapshot, LayoutData } from "@/api";
 
 const NODE_SEP = 56;
 const COLUMN_GAP = 240;
+const EDGE_GAP = 16;
 
 const SIZES: Record<string, { width: number; height: number }> = {
   package: { width: 224, height: 90 },
@@ -26,17 +27,19 @@ function needsArrangement(
   edges: GraphSnapshot["edges"],
   saved: Record<string, Point>,
 ) {
-  // Mixing viewport-centered additions with a previous layout can put a
-  // configuration behind its agents. Repair partial and broken saved layouts.
+  // Missing positions are new nodes. Only validate positions we actually have.
   const rects = new Map<string, { left: number; top: number; right: number; bottom: number }>();
   for (const node of nodes) {
     const p = saved[node.id];
-    if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.y)) return true;
+    if (!p) continue;
+    if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) return true;
     const size = SIZES[node.type ?? "package"];
     rects.set(node.id, { left: p.x, top: p.y, right: p.x + size.width, bottom: p.y + size.height });
   }
   for (const edge of edges) {
-    if (rects.get(edge.source)!.right + 16 > rects.get(edge.target)!.left) return true;
+    const source = rects.get(edge.source);
+    const target = rects.get(edge.target);
+    if (source && target && source.right + EDGE_GAP > target.left) return true;
   }
   const ordered = [...rects.values()].sort((a, b) => a.top - b.top);
   for (let i = 0; i < ordered.length; i++) {
@@ -47,6 +50,89 @@ function needsArrangement(
     }
   }
   return false;
+}
+
+function median(values: number[]) {
+  return values.sort((a, b) => a - b)[Math.floor(values.length / 2)];
+}
+
+// Pick the nearest free row in the desired column. Merging blocked intervals
+// lets a batch grow above or below existing nodes without shifting any of them.
+function freeRow(placed: Node[], node: Node, x: number, y: number, gap: number) {
+  const size = SIZES[node.type!];
+  const blocked = placed.flatMap((other) => {
+    const p = other.position;
+    const box = SIZES[other.type!];
+    if (p.x + box.width + EDGE_GAP <= x || x + size.width + EDGE_GAP <= p.x) return [];
+    return [{ top: p.y - size.height - gap, bottom: p.y + box.height + gap }];
+  }).sort((a, b) => a.top - b.top);
+  let top = -Infinity;
+  let bottom = -Infinity;
+  for (const row of blocked) {
+    if (row.top >= bottom) {
+      if (y <= row.top) break;
+      top = row.top;
+    }
+    bottom = Math.max(bottom, row.bottom);
+  }
+  if (y <= top || y >= bottom) return y;
+  return y - top < bottom - y ? top : bottom;
+}
+
+// Reserve enough room for a future config between a package and an agent,
+// including when the package has just been imported and has no edges yet.
+const MIN_X: Record<string, number> = {
+  package: 0,
+  config: SIZES.package.width + EDGE_GAP,
+  agent: SIZES.package.width + SIZES.config.width + 2 * EDGE_GAP,
+};
+
+function placeAdditions(
+  placed: Node[], additions: Node[], anchor: NewNodeAnchor | null,
+  lanePosition: (node: Node) => Point, edges: GraphSnapshot["edges"],
+) {
+  const dx = median(placed.map((node) => node.position.x - COLUMN_X[node.type!]));
+  const dy = median(placed.map((node) => node.position.y - lanePosition(node).y));
+  const target = anchor && Number.isFinite(anchor.x) && Number.isFinite(anchor.y)
+    ? additions.find((node) => node.type === anchor.kind) : undefined;
+  let needsFit = !target || additions.length > 1;
+  for (const node of additions) {
+    const type = node.type!;
+    const size = SIZES[type];
+    const drop = node === target ? anchor : null;
+    const column = placed.filter((other) => other.type === type);
+    const lane = column.length ? median(column.map((other) => other.position.x)) : COLUMN_X[type] + dx;
+    let left = -Infinity;
+    let right = Infinity;
+    for (const other of placed) {
+      const delta = MIN_X[type] - MIN_X[other.type!];
+      if (delta > 0) left = Math.max(left, other.position.x + delta);
+      if (delta < 0) right = Math.min(right, other.position.x + delta);
+    }
+    if (left > right) {
+      // Hand-positioned lanes may interleave. Only linked nodes impose hard limits.
+      left = -Infinity;
+      right = Infinity;
+      for (const edge of edges) {
+        if (edge.target === node.id) {
+          const src = placed.find((other) => other.id === edge.source);
+          if (src) left = Math.max(left, src.position.x + SIZES[src.type!].width + EDGE_GAP);
+        } else if (edge.source === node.id) {
+          const dst = placed.find((other) => other.id === edge.target);
+          if (dst) right = Math.min(right, dst.position.x - size.width - EDGE_GAP);
+        }
+      }
+    }
+    const dropX = drop ? drop.x - size.width / 2 : undefined;
+    const x = dropX !== undefined && dropX >= left && dropX <= right
+      ? dropX : Math.max(left, Math.min(right, lane));
+    const desiredY = drop ? drop.y - size.height / 2 : node.position.y + dy;
+    const y = freeRow(placed, node, x, desiredY, drop ? EDGE_GAP : NODE_SEP);
+    node.position = { x, y };
+    placed.push(node);
+    if (x !== dropX || y !== desiredY) needsFit = true;
+  }
+  return needsFit;
 }
 
 export interface ViewportView {
@@ -178,30 +264,34 @@ export function buildFlowGraph(
 
   const configById = new Map(snapshot.configs.map((c) => [c.id, c]));
   const cached = layout.nodes ?? {};
-  const arranged = relayout || (
-    !anchor && nodeDefs.some((node) => cached[node.id]) &&
-    needsArrangement(nodeDefs, visibleEdges, cached)
-  );
+  let arranged = relayout || needsArrangement(nodeDefs, visibleEdges, cached);
   const savedPositions = arranged ? {} : cached;
 
-  const nodes: Node[] = nodeDefs.map((node) => {
-    const saved = savedPositions[node.id];
-    if (saved) {
-      return { ...node, position: { x: saved.x, y: saved.y } };
-    }
+  function lanePosition(node: Node) {
     const pos = positions.get(node.id);
     const size = SIZES[node.type ?? "package"] ?? SIZES.package;
     const x = pos ? pos.x - size.width / 2 : 0;
     const y = pos ? pos.y - size.height / 2 : 0;
-    return { ...node, position: { x, y } };
+    return { x, y };
+  }
+  const nodes: Node[] = nodeDefs.map((node) => {
+    const saved = savedPositions[node.id];
+    return { ...node, position: saved ? { x: saved.x, y: saved.y } : lanePosition(node) };
   });
 
-  // Newly added nodes (no saved position) are translated together so their
-  // bounding box is centered in the current viewport without changing the
-  // user's zoom or pan. A full relayout keeps the dagre origin instead and
-  // lets the caller fit the view.
+  // A full fit can be useful after adding rows without moving saved nodes.
+  // Only an entirely new graph needs to be centered from the viewport.
   const newNodes = nodes.filter((node) => !savedPositions[node.id]);
-  if (!arranged && newNodes.length > 0) {
+  if (newNodes.length && newNodes.length < nodes.length) {
+    const placed = nodes.filter((node) => savedPositions[node.id]);
+    arranged = placeAdditions(placed, newNodes, anchor, lanePosition, visibleEdges);
+    const proposed = Object.fromEntries(nodes.map(({ id, position }) => [id, position]));
+    // Two pinned endpoints may have no space between them for a new middle node.
+    if (needsArrangement(nodes, visibleEdges, proposed)) {
+      for (const node of nodes) node.position = lanePosition(node);
+      arranged = true;
+    }
+  } else if (!arranged && newNodes.length > 0) {
     let minX = Infinity;
     let minY = Infinity;
     let maxX = -Infinity;

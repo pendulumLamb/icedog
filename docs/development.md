@@ -294,7 +294,10 @@ Codex 全局 Skill 扫描包括 `$CODEX_HOME/skills/`（默认 `~/.codex/skills/
 ### 5.4 Tauri 桌面端
 
 - 前端只通过 `invoke` 调用命令，不直接读写文件；目录选择用 `dialog` 插件，打开目录由 Rust 端 `opener` 插件完成。前端能力只授予 `dialog:allow-open` 与窗口控制权限（`core:default` 已含事件监听），不授予未在前端使用的 `opener:*` 权限。
-- 后台线程每 800ms 检查 `state.toml` 的修改时间与大小，变化时发出 `state-changed` 事件，前端收到后重新拉取快照；因此 CLI 或 `icydog mcp` 改动状态后画布自动刷新。若快照的节点或连线集合发生变化（例如 Agent 调用 MCP `refresh` 接管/整理了本机配置），前端会自动用 dagre 重新布局全部节点并适配视口；结构不变时保留有效的手动布局。缓存仅有部分节点、卡片重叠或有边回折时，用 dagre 的纵向排序和固定的包、配置、Agent 三列修复位置，再适配视口。「重新排列节点」可强制重排。写入期间的文件事件合并到操作结束后处理。
+- 后台每 800ms 检查 `state.toml` 的修改时间与大小，通过 `state-changed` 通知前端重新读取。写入期间的事件合并到操作结束后处理。文件变动与交互操作共用增量布局。保留有效的坐标，新节点按列寻找空位。原布局重叠、连线反向或无合法插入空间时才会自动重排。「重新排列节点」可手动重排。
+- Windows 桌面入口按配置中心的规范路径创建会话内命名事件。再次打开相同目录会通知已有进程显示主窗口。MCP 与卸载清理命令在桌面入口前分流。空库引导页与托盘都能从快照打开 Agent 详情。
+- 导入结果的 `createdConfig` 只在新建 MCP 配置时返回名称。应用与诊断将 `empty` 视为正常状态，`pending` 单独提示。写入期间，创建配置和连接弹窗阻止重复提交及关闭，失败后保留输入。
+- 替换 MCP 快照前检查绑定目标的可达性与同组配置冲突。写入只接受目标值或可核实的旧值，保留手动修改的同名条目。未登记的同名目录和 Windows 大小写别名不得用作更新目录。预检无法保证跨文件事务性，写入期间仍要处理磁盘故障和并发修改。
 - 常驻托盘：关闭主窗口（包括标题栏关闭按钮）只隐藏窗口不退出；Windows 上托盘图标左键恢复主窗口、右键打开面板；macOS 上菜单栏图标左键和右键都打开面板，点击 Dock 图标通过 `RunEvent::Reopen` 恢复主窗口；macOS 启用 `app.macOSPrivateApi`（`tauri` 的 `macos-private-api` 特性）以支持透明托盘窗口，并注册最小 app / Edit 菜单让 Cmd+C/V/X/A/Z/Q 在 WebView 内生效。右键不弹原生菜单，而是弹出独立的面板窗口 `tray`（`index.html?view=tray`，无边框、透明画布、无系统阴影、置顶、不进任务栏，前端 `TrayPanel.vue` 渲染，样式参考 cc-switch：卡片实色 `#ebebed`/`#242428` + 1px 内描边，12px 圆角）。弹出流程：点击事件记录托盘图标物理矩形并通知前端 `tray-shown`，前端刷新 `get_graph` 并回报内容高度（`tray_resize`），Rust 按图标所在显示器的工作区和图标矩形居中定位到图标正上方（6px 间距，向上/向下及左右均做边界钳制），Windows 用 `SetWindowRgn` 把窗口裁剪成与卡片一致的圆角区域（macOS 依赖透明窗口 + CSS 圆角）后再显示并聚焦，避免出现未裁剪的透明画布或闪烁；内容变化时只更新尺寸和区域。失焦或 Esc 自动隐藏；350ms 内的失焦隐藏后的右键抬起视为关闭（右键开/关切换）。点击某个 Agent 调用 `tray_open_agent`：隐藏面板、恢复主窗口并发出 `open-agent` 事件，前端选中该节点、居中画布并展开检查抽屉。主题和语言通过 localStorage 的 storage 事件在主窗口与面板窗口间同步。
 - 涉及文件系统、锁等待或 git 的命令统一使用 `async` + `spawn_blocking`，避免阻塞主线程/WebView。
 - 生产与开发 CSP 在 `tauri.conf.json` 的 `app.security` 中配置：仅允许自身脚本/样式（`style-src` 含 `unsafe-inline` 以支持 Vue Flow 与动态样式）、本地字体、`data:` 光标图片，以及 Tauri IPC（`ipc: http://ipc.localhost`）与 Vite HMR 连接。
